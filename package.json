@@ -5,11 +5,15 @@
 	"scripts": {
 		"build": "./scripts/build.sh",
 		"start": "pnpm run build && cf build && vite preview",
-		"typecheck": "cf workers types && tsc"
+		"typecheck": "cf workers types && tsc",
+		"test": "node --test --test-force-exit tests/"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "^2.2.3",
+		"@electric-sql/pglite": "^0.6.4",
 		"cf": "^1.4.0",
+		"fake-indexeddb": "^6.2.9",
+		"miniflare": "^5.20261217.1",
 		"typescript": "^7.1.2",
 		"vite": "^8.4.5"
 	},

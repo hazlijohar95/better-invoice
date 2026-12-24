@@ -54,6 +54,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `bill` | Adds up the sample invoices on `/` and `/blood` with `core`, built to wasm. `public/app/bill.js` calls it |
 | `web` | The browser app, built to wasm. Holds the state and writes the HTML |
 | `public/app` | The JavaScript a wasm app can't do without: DOM updates, IndexedDB, fetch, files, pointer input |
+| `tests` | Tests of the Worker, with a real Postgres |
 | `content/blogs` | Blog posts in Markdown |
 
 The browser and the server run the same validation and totals from `core`. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
@@ -80,7 +81,9 @@ The same file is kept once per account, whatever it's called. The browser compar
 
 `viewer.js` shows a document: PDFs with [pdf.js](https://mozilla.github.io/pdf.js/), and Word, Excel and PowerPoint files with [Extend's viewers](https://www.extend.ai/ui). Both are fetched only when such a file is opened, from this site. No file is sent to anyone else.
 
-The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at; nobody can reach it, and nothing cleans it up.
+The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if they outnumber the files that do have a document, since that means something is wrong with the database; the Worker's log then says so.
+
+Documents kept in the browser are only as safe as the browser's storage. The app asks it not to clear them when it's short of room, and the browser may refuse.
 
 ## Check it
 
@@ -89,6 +92,7 @@ blood check
 blood lint
 blood test core      # or bill, liquid, paper, server, site, web
 pnpm typecheck
+pnpm test            # after a build: the Worker on Cloudflare's runtime
 ```
 
 ## Different from the original

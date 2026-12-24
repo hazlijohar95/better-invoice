@@ -78,4 +78,5 @@ test "every address of the app gets the app's page" {
     assert !text.contains("\n/dashboard ")
     let page = app_page("https://x.test")
     assert page.as_str().contains("data-screens=\"/dashboard /invoices ")
+    assert page.as_str().contains("data-file-head=\"${invoice.HEAD}\" data-max-file=\"${invoice.MAX_FILE}\"")
 }

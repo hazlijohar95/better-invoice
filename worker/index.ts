@@ -42,6 +42,8 @@ const UPLOAD_MS = 600_000;
 const FILE_HEADER = "X-File";
 /** The most files R2 deletes in one go. */
 const DROP_SIZE = 1000;
+/** How old a file without a document has to be before it's swept up. Its row may still be coming. */
+const STRAY_MS = 24 * 60 * 60 * 1000;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -53,6 +55,9 @@ export default {
 		const body = await read(request);
 		if (!body) return refuse(413, "This is too large to save. Try a smaller logo or signature.");
 		return handle(request, body);
+	},
+	async scheduled({ scheduledTime }) {
+		await sweep(scheduledTime - STRAY_MS);
 	},
 } satisfies ExportedHandler;
 
@@ -173,13 +178,44 @@ async function storeFile({ name, size, head }: { name: string; size: number; hea
 	}
 }
 
-/** Nothing points at these files any more, so one that stays behind is only logged. */
+/** Nothing points at these files any more, so one that stays behind is only logged, and swept up later. */
 async function dropFiles(names: string[]): Promise<void> {
 	try {
 		for (let i = 0; i < names.length; i += DROP_SIZE) await env.DOCUMENTS.delete(names.slice(i, i + DROP_SIZE));
 	} catch (error) {
 		console.error(`deleting files: ${error}`);
 	}
+}
+
+/**
+ * Deletes the files from before `before` that belong to no document. One is left behind when the
+ * Worker stops, or R2 or Postgres doesn't answer, between a file and its row.
+ */
+async function sweep(before: number): Promise<void> {
+	const sql = neon(env.DATABASE_URL);
+	const strays: string[] = [];
+	let kept = 0;
+	let cursor: string | undefined;
+	do {
+		const page = await env.DOCUMENTS.list({ cursor });
+		cursor = page.truncated ? page.cursor : undefined;
+		const names = page.objects.filter((file) => file.uploaded.getTime() < before).map((file) => file.key);
+		if (!names.length) continue;
+		// A name is `documents/` or `thumbs/`, then the owner's id and the document's.
+		const known = await sql.query(
+			`SELECT name FROM jsonb_array_elements_text($1::jsonb) AS name
+			JOIN documents ON user_id = split_part(name, '/', 2) AND id = split_part(name, '/', 3)`,
+			[JSON.stringify(names)],
+			{ fetchOptions: { signal: AbortSignal.timeout(WAIT_MS) } },
+		);
+		const owned = new Set(known.map((row) => row.name));
+		kept += owned.size;
+		strays.push(...names.filter((name) => !owned.has(name)));
+	} while (cursor);
+	// Strays are rare. This many means that it's the wrong database, or one that lost its rows.
+	if (strays.length > kept) throw new Error(`${strays.length} files have no document and only ${kept} do, so none were deleted`);
+	console.log(`sweeping up ${strays.length} files, keeping ${kept}`);
+	await dropFiles(strays);
 }
 
 /** The API's answer with a file from R2 as its body, unless the browser has that file already. */

@@ -4,10 +4,11 @@
 import { checked, reach, saveFile } from "./net.js"
 import { all, changeDocument, dayOf, documentFile, dropDocuments, putDocument } from "./store.js"
 
-/** As many of a file's first bytes as `invoice.HEAD`, which tell what it is. */
-const HEAD = 1024
-/** As `invoice.MAX_FILE`. A bigger file is refused, so it isn't read. */
-const MAX_FILE = 25_000_000
+// From `core/vault.blood`, by way of the page: how many of a file's first bytes tell what it is, and
+// the biggest file that can be kept. A bigger one is refused, so it isn't read.
+const { fileHead, maxFile } = document.getElementById("app").dataset
+const HEAD = Number(fileHead)
+const MAX_FILE = Number(maxFile)
 const AT_ONCE = 3
 /** The size of a document's picture, and how long making one may hold up its upload. */
 const THUMB_WIDTH = 480
@@ -171,6 +172,8 @@ async function send(d) {
     await putDocument(saved, { id: d.id, file, thumb }).catch((error) => {
       throw error?.name === "QuotaExceededError" ? new Error("This browser has no room left. Delete some documents, or log in to keep them in your account.") : error
     })
+    // Without this, a browser that's short of room may delete what's kept here. It may also say no.
+    navigator.storage?.persist?.().catch(() => {})
   } else saved = await upload(d.id, d.fileName, file, making)
   held.delete(d.id)
   return JSON.stringify(dated(saved))

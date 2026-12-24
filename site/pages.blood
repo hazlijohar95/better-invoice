@@ -137,7 +137,7 @@ const THEME_SWITCH: str = "<button class=\"switch theme-switch\" type=\"button\"
 
 fn app_page(origin: str) -> http.SafeHtml {
     let b = begin(origin, TITLE, SUMMARY, "/dashboard", BANNER, STYLE)
-    b.raw("$APP_FILES<div id=\"app\" data-screens=\"${std.text.join([s.clone() for s in invoice.SCREENS], " ")}\"><noscript>$NAME needs JavaScript to run.</noscript></div><script type=\"module\" src=\"/app/host.js\"></script></body></html>")
+    b.raw("$APP_FILES<div id=\"app\" data-screens=\"${std.text.join([s.clone() for s in invoice.SCREENS], " ")}\" data-file-head=\"${invoice.HEAD}\" data-max-file=\"${invoice.MAX_FILE}\"><noscript>$NAME needs JavaScript to run.</noscript></div><script type=\"module\" src=\"/app/host.js\"></script></body></html>")
     b.finish()
 }
 

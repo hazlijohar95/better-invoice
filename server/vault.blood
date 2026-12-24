@@ -180,12 +180,7 @@ fn take_document(req: http.Request) -> http.Response needs { sql.Db, Files, std.
 
     let .Some(file) = Files.store(file_name(owner, id), size) else { return refuse(502, "The file didn't arrive whole. Try again.") }
     let name = invoice.clean_file_name(query_value(req, "name"))
-    let added = try { add_document(who, id, name, file, size)? } catch {
-        e => {
-            drop_files(owner, [id])
-            fail e
-        }
-    }
+    let added = add_document(who, id, name, file, size)?
     if added.found is .Some(row) {
         if row.id == id { return document(201, row) }
         drop_files(owner, [id])
@@ -248,7 +243,7 @@ fn give_thumb(req: http.Request, id: str) -> http.Response needs { sql.Db, std.s
     let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
     let .Some(row) = asked.known()? else { return refuse(404, NO_DOCUMENT) }
     if row.thumb == 0 { return refuse(404, "This document has no picture.") }
-    send_file(thumb_name(owner, id), "image/webp", "attachment", "private, max-age=86400")
+    send_file(thumb_name(owner, id), "image/webp", "attachment", "private, max-age=31536000, immutable")
 }
 
 fn change_document(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
