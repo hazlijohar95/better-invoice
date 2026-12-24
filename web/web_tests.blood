@@ -609,3 +609,165 @@ test "the star is asked for until the link is followed" {
     tell(mut app, "star.recalled", "", "yes")
     assert !app.view().contains("Star us")
 }
+
+test "documents are found by the words inside, once the page has looked" {
+    let app = with_papers("/vault")
+    tell(mut app, "vault.filter", "text", "Sdn ACME")
+    assert (asked(app, "later") ?? { return assert false }).key == "vault.look"
+    assert shown(app).is_empty()
+    tell(mut app, "vault.look", "", "")
+    let look = asked(app, "docs.search") ?? { return assert false }
+    assert look.key == "server" && look.value == "[[\"sdn\",\"acme\"]]" && look.then == "vault.found"
+    tell(mut app, "vault.found", "sdn", "[\"local/ccc\"]")
+    assert shown(app).is_empty()
+    tell(mut app, "vault.found", look.tag, "[\"server/a\"]")
+    assert shown(app) == "server/a" && app.view().contains("Found in its text")
+    // An address looks by itself, and what's written needs no looking.
+    assert asked(with_papers("/vault?query=acme"), "docs.search") is .Some(_)
+    tell(mut app, "vault.filter", "text", "invoice zed")
+    assert shown(app) == "server/a" && !app.view().contains("Found in its text")
+    refuse(mut app, "vault.found", "invoice zed", "Offline")
+    assert asked(app, "toast") is .Some(_) && shown(app) == "server/a"
+}
+
+test "documents from before the search are read when asked" {
+    let app = with_papers("/vault")
+    assert app.view().contains("3 documents aren't searchable yet")
+    tell(mut app, "vault.readall", "", "")
+    assert app.commands.len() == 3 && app.view().contains("Reading 3 documents…")
+    tell(mut app, "vault.readall", "", "")
+    assert app.commands.is_empty()
+    tell(mut app, "vault.read", "server/a", "\"\"")
+    tell(mut app, "vault.read", "server/bb", "\"x\"")
+    refuse(mut app, "vault.read", "local/ccc", "Offline")
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("1 document couldn't be read")
+    assert app.view().contains("1 document isn't searchable yet")
+}
+
+test "documents are narrowed by their date and amount" {
+    let app = with_papers("/vault")
+    tell(mut app, "papers", "server/1", "[${paper("server", "a", "a", ",\"day\":\"2026-03-01\",\"amount\":\"500\",\"currency\":\"MYR\"")},${paper("server", "b", "b", ",\"day\":\"2026-03-31\",\"amount\":\"1250.5\"")},${paper("server", "c", "c", ",\"day\":\"2026-04-01\"")}]")
+    tell(mut app, "vault.sort", "day", "")
+    assert shown(app) == "server/c server/b server/a local/ccc"
+    tell(mut app, "vault.sort", "amount", "")
+    assert shown(app).starts_with("server/b server/a")
+    assert app.view().contains("500.00") && app.view().contains(">1,250.50<")
+    tell(mut app, "vault.filter", "from", "2026-03-01")
+    tell(mut app, "vault.filter", "to", "2026-03-31")
+    assert shown(app) == "server/b server/a" && app.view().contains("From Mar 1, 2026")
+    tell(mut app, "vault.filter", "least", "1,000")
+    assert shown(app) == "server/b"
+    let same = with_papers(app.address())
+    assert same.vault.filter == app.vault.filter
+    tell(mut app, "vault.filter", "least", "off")
+    tell(mut app, "vault.filter", "most", "500.00")
+    assert shown(app) == "server/a"
+    // What isn't a number yet narrows nothing.
+    tell(mut app, "vault.filter", "most", "RM")
+    assert shown(app) == "server/b server/a"
+}
+
+test "a document's text suggests what nobody has written yet" {
+    let app = with_papers("/vault/file/server/a")
+    let ask = asked(app, "docs.read") ?? { return assert false }
+    assert ask.tag == "server/a" && ask.then == "vault.opened"
+    tell(mut app, "vault.edit", "currency", "USD")
+    tell(mut app, "vault.opened", "server/a", std.json.encode("Receipt\nMaju <b> Sdn Bhd\nDate: 12/03/2026\nPaid 13/03/2026\nTotal RM 1,250.50"))
+    assert app.library.papers.server[0].read
+    let page = app.view()
+    // The type is known from the name.
+    assert page.contains("Use all 3 suggestions") && page.contains("Use Mar 12, 2026") && page.contains("Use Maju &lt;b&gt; Sdn Bhd") && !page.contains("Use Receipt")
+    assert app.library.papers.server[0].amount.is_empty()
+    tell(mut app, "vault.take", "amount", "")
+    let d = app.library.papers.server[0].clone()
+    assert d.amount == "1250.50" && d.currency == "MYR" && d.day.is_empty()
+    tell(mut app, "vault.edit", "party", "Someone else")
+    tell(mut app, "vault.take", "all", "")
+    let d = app.library.papers.server[0].clone()
+    assert d.day == "2026-03-12" && d.party == "Someone else" && d.category == "invoice"
+    assert !app.view().contains("vault.take")
+    tell(mut app, "vault.edit", "amount", "lots")
+    assert asked(app, "docs.edit") is .None && asked(app, "toast") is .Some(_)
+    // A text that comes late says nothing about another document.
+    tell(mut app, "go", "/vault/file/server/bb", "")
+    tell(mut app, "vault.opened", "server/a", "\"Total RM 9.00\"")
+    assert app.vault.opened.text is .None && !app.view().contains("vault.take")
+    refuse(mut app, "vault.opened", "server/bb", "Offline")
+    assert app.vault.opened.key.is_empty()
+}
+
+/// An account with the saved invoice `inv1`, `Invoice INV-0041` over 100.00, and documents.
+fn with_invoice(path: str) -> App {
+    let app = with_papers(path)
+    let inv = invoice.Invoice.starter("2026-12-01")
+    inv.invoice_details.serial_number = "0041"
+    inv.items = [invoice.Item { name: "Work", unit_price: decimal.Decimal.parse("1000") ?? decimal.Decimal.ZERO }]
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "inv1", storage: .Local, invoice_fields: move inv, created_at: 5 }))
+    app
+}
+
+test "documents go with an invoice, from either side" {
+    let app = with_invoice("/vault/file/server/a")
+    tell(mut app, "vault.opened", "server/a", "\"Payment for INV-0041\"")
+    assert app.view().contains("Attach to Invoice INV-0041")
+    tell(mut app, "vault.linking", "", "")
+    assert app.view().contains("Choose") && app.view().contains("data-on=\"vault.link\"")
+    tell(mut app, "find", "", "nobody")
+    assert app.view().contains("No invoices match")
+    tell(mut app, "vault.link", "local/inv1", "")
+    assert app.library.papers.server[0].invoice == "inv1" && app.prompt.dialog is .None
+    assert app.view().contains("href=\"/edit/local/inv1\"")
+
+    tell(mut app, "go", "/edit/local/inv1", "")
+    assert app.view().contains("Zed invoice.pdf") && app.view().contains("Download with 1 document")
+    tell(mut app, "vault.choose", "", "")
+    let look = asked(app, "docs.search") ?? { return assert false }
+    assert look.value == "[[\"inv-0041\"],[\"1000.00\"],[\"1,000.00\"]]"
+    tell(mut app, "vault.matches", "", "[\"local/ccc\"]")
+    let page = app.view()
+    assert page.contains("Mentions this invoice") && page.contains("data-key=\"server/bb\"") && !page.contains("data-on=\"vault.attach\" data-key=\"server/a\"")
+    tell(mut app, "vault.attach", "local/ccc", "")
+    assert app.attached("inv1").len() == 2
+    tell(mut app, "vault.detach", "server/a", "")
+    assert app.attached("inv1").len() == 1 && app.library.papers.server[0].invoice.is_empty()
+
+    // An invoice that has gone leaves its documents where they are.
+    tell(mut app, "go", "/vault/file/local/ccc", "")
+    app.library.local.rows = []
+    assert app.view().contains("An invoice that isn't here")
+}
+
+test "files dropped on a saved invoice go with it, even ones that were in the vault" {
+    let app = with_invoice("/invoices")
+    tell(mut app, "go", "/edit/local/inv1", "")
+    assert app.view().contains("Drop files to attach them to this invoice")
+    let known = app.library.papers.server[0].clone()
+    known.hash = "h1"
+    app.library.papers.put(known, mut app.commands)
+    tell(mut app, "vault.add", "", "[{\"id\":\"n1\",\"name\":\"Bill.pdf\",\"size\":9,\"hash\":\"h2\"},{\"id\":\"n2\",\"name\":\"z.pdf\",\"size\":9,\"hash\":\"h1\"}]")
+    assert app.library.papers.server[0].invoice == "inv1"
+    tell(mut app, "vault.sent", "n1", paper("server", "n1", "Bill.pdf", ""))
+    let edit = asked(app, "docs.edit") ?? { return assert false }
+    assert edit.key == "server/n1" && edit.value.contains("inv1") && app.attached("inv1").len() == 2
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("1 document added to your vault")
+    // On other screens they only go to the vault.
+    tell(mut app, "go", "/invoices", "")
+    assert app.view().contains("Drop files to add them to your vault")
+    tell(mut app, "vault.add", "", "[{\"id\":\"n3\",\"name\":\"x.pdf\",\"size\":9}]")
+    tell(mut app, "vault.sent", "n3", paper("server", "n3", "x.pdf", ""))
+    assert asked(app, "docs.edit") is .None && app.attached("inv1").len() == 2
+}
+
+test "chosen documents get a type together, and an open one leads to its neighbours" {
+    let app = with_papers("/vault")
+    tell(mut app, "vault.pick", "server/bb", "on")
+    tell(mut app, "vault.pick", "local/ccc", "on")
+    tell(mut app, "vault.type", "", "receipt")
+    let edit = asked(app, "docs.edit") ?? { return assert false }
+    assert edit.key == "server/bb local/ccc" && app.library.papers.local[0].category == "receipt" && app.library.papers.server[0].category == "invoice"
+    tell(mut app, "go", "/vault/file/server/bb", "")
+    let first = app.view()
+    assert first.contains("1 of 3") && !first.contains("data-step=\"previous\"") && first.contains("href=\"/vault/file/server/a\" data-step=\"next\"")
+    tell(mut app, "go", "/vault/file/local/ccc", "")
+    assert app.view().contains("data-step=\"previous\"") && !app.view().contains("data-step=\"next\"")
+}

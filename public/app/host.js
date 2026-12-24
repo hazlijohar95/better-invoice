@@ -1,7 +1,7 @@
 // Runs the app, which is written in Blood and built to app.wasm. The app holds all the state and
 // writes all the HTML; this file sends it what happened and carries out what it asks for.
 
-import { describe, documentCommands, dropped, showThumbs } from "./documents.js"
+import { describe, documentCommands, dropped, pasted, saveBundle, showThumbs } from "./documents.js"
 import { morphChildren } from "./morph.js"
 import { checked, reach, saveFile } from "./net.js"
 import { all, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
@@ -107,6 +107,10 @@ const commands = {
     const file = new File([read(FILE, wasm.inv_file_size(app) >>> 0)], value, { type: "application/pdf" })
     if (key === "view-pdf") openFile(file)
     else saveFile(file, value)
+  },
+  bundle({ key, value }) {
+    const { pdf, documents } = JSON.parse(value)
+    return saveBundle(new File([read(FILE, wasm.inv_file_size(app) >>> 0)], pdf, { type: "application/pdf" }), documents, key)
   },
   copy: saveCopy,
   png: ({ value }, pages) => savePictures(pages, value),
@@ -305,12 +309,15 @@ root.addEventListener("change", async (e) => {
   send(name, { key, value: await dataUrl(file) })
 })
 
-// Dropping files anywhere on a screen that takes them.
-const takesFiles = (e) => e.dataTransfer?.types.includes("Files") && root.querySelector("[data-drop]") && !root.querySelector("dialog[open]")
+// Dropping or pasting files, on any screen without an open dialog. A button that chooses files takes
+// what's dropped on it by itself.
+const takesFiles = (transfer) => transfer?.types.includes("Files") && root.querySelector("[data-drop]") && !root.querySelector("dialog[open]")
 const dropping = (on) => document.documentElement.classList.toggle("dropping", on)
 
+const isChooser = (e) => e.target instanceof Element && e.target.matches('input[type="file"]')
 document.addEventListener("dragover", (e) => {
-  if (!takesFiles(e)) return
+  if (isChooser(e)) return dropping(false)
+  if (!takesFiles(e.dataTransfer)) return
   e.preventDefault()
   e.dataTransfer.dropEffect = "copy"
   dropping(true)
@@ -321,10 +328,28 @@ document.addEventListener("dragleave", (e) => {
 })
 document.addEventListener("drop", async (e) => {
   dropping(false)
-  if (!takesFiles(e)) return
+  if (isChooser(e) || !takesFiles(e.dataTransfer)) return
   e.preventDefault()
   const files = dropped(e.dataTransfer)
   if (files.length) send("vault.add", { value: await describe(files) })
+})
+const isField = (target) => target instanceof Element && target.closest("input, textarea, select")
+document.addEventListener("paste", async (e) => {
+  // Cells copied from a spreadsheet come with a picture of them, but a field wants the text.
+  if (isField(e.target) || !takesFiles(e.clipboardData)) return
+  e.preventDefault()
+  const files = pasted(e.clipboardData)
+  if (files.length) send("vault.add", { value: await describe(files) })
+})
+
+// The arrow keys go to the document before or after the open one.
+document.addEventListener("keydown", (e) => {
+  const which = { ArrowLeft: "previous", ArrowRight: "next" }[e.key]
+  if (!which || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isField(e.target) || root.querySelector("dialog[open], .menu:popover-open")) return
+  // In a preview that's wider than its window they scroll.
+  const preview = e.target instanceof Element && e.target.closest(".viewer-body")
+  if (preview && (preview.matches(".sheet-view") || preview.scrollWidth > preview.clientWidth)) return
+  root.querySelector(`[data-step="${which}"]`)?.click()
 })
 
 root.addEventListener("submit", (e) => {

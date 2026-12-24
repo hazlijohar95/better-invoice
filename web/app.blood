@@ -192,6 +192,16 @@ fn App.handle(mut app: App, e: Event) {
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
+    match e.name {
+        "papers" => {
+            app.read_open()
+            // Someone may have been logged in since the last search.
+            if app.route is .Vault { app.seek() }
+        }
+        // They name people that a document may be from.
+        "local" | "server" | "defaults" => app.interpret()
+        _ => {}
+    }
     app.settle()
 }
 
@@ -222,8 +232,10 @@ fn App.arrive(mut app: App, address: str) {
     let route = route_of(address)
     if route is .Vault {
         app.vault.filter = VaultFilter.read(query)
+        app.vault.found = Set.new<str>()
         app.vault.chosen = []
         app.vault.page = 0
+        app.seek()
     }
     app.open(route)
 }
@@ -238,5 +250,6 @@ fn App.open(mut app: App, route: Route) {
     app.route = route.clone()
     if keep { return }
     app.editor.close()
+    app.read_open()
     if route is .Edit(place) && fetch_invoice(place) is .Some(ask) { app.commands.push(ask.clone().then("opened", place.id)) }
 }

@@ -54,7 +54,8 @@ fn App.on_editor(mut app: App, e: Event) -> bool {
         "remove" => app.change_form("300") { form => form.remove_row(e.key) }
         "move" => app.change_form("300") { form => form.move_item(std.num.parse_u64(e.key) ?? 0, std.num.parse_u64(e.value) ?? 0) }
         "preview" => app.draw(e.name)
-        "view-pdf" | "download-pdf" | "download-png" => {
+        "view-pdf" | "download-pdf" | "download-png" | "download-bundle" => {
+            if e.name == "download-bundle" && app.vault.saving { return true }
             app.draw(e.name)
             let changed = if app.editor.form is .Some(form) { form.issues.is_empty() && (form.saved is .None || form.unsaved()) } else { false }
             if e.name != "view-pdf" && changed && e.key != "again" { app.save(e) }
@@ -189,6 +190,15 @@ fn App.draw(mut app: App, what: str) {
         "view-pdf" | "download-pdf" => {
             app.file = doc.pdf(app.editor.fonts)
             app.commands.push(Command { name: "pdf", key: what.clone(), value: form.invoice.file_name("pdf") })
+        }
+        "download-bundle" => {
+            let list: Vec<Fetched> = []
+            if form.saved is .Some(place) {
+                for d in app.attached(place.id) { list.push(Fetched { place: paper_place(d).key(), name: d.file_name.clone() }) }
+            }
+            app.file = doc.pdf(app.editor.fonts)
+            app.vault.saving = true
+            app.commands.push(Command { name: "bundle", key: form.invoice.file_name("zip"), value: std.json.encode(Bundle { pdf: form.invoice.file_name("pdf"), documents: move list }), then: "vault.saved" })
         }
         _ => {
             for i in 0..doc.pages.len() { app.pages.push(doc.svg(i, app.editor.fonts, "p$i-")) }

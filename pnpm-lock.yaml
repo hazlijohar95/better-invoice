@@ -27,9 +27,18 @@ importers:
       '@cloudflare/vite-plugin':
         specifier: ^2.2.3
         version: 2.2.3(@types/node@26.6.12)(vite@8.4.5(@types/node@26.6.12))(workerd@1.20261217.1)
+      '@electric-sql/pglite':
+        specifier: ^0.6.4
+        version: 0.6.4
       cf:
         specifier: ^1.4.0
         version: 1.4.0(@types/node@26.6.12)
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
+      miniflare:
+        specifier: ^5.20261217.1
+        version: 5.20261217.1(@types/node@26.6.12)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -101,6 +110,9 @@ packages:
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
+
+  '@electric-sql/pglite@0.6.4':
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -663,6 +675,10 @@ packages:
   error-stack-parser-es@1.0.5:
     resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
 
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
+
   fast-png@8.0.0:
     resolution: {integrity: sha512-gCysNasJ8KEMgfdYIKd/wTDo6ENK1PWT0RJO7O+0pgmuHPw2O6tA1WvdxFRJoLf9V8yFYpG0FA1YgI8X97OhJA==}
 
@@ -991,6 +1007,8 @@ snapshots:
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
+
+  '@electric-sql/pglite@0.6.4': {}
 
   '@emnapi/runtime@1.11.3':
     dependencies:
@@ -1336,6 +1354,8 @@ snapshots:
   detect-libc@2.1.2: {}
 
   error-stack-parser-es@1.0.5: {}
+
+  fake-indexeddb@6.2.9: {}
 
   fast-png@8.0.0:
     dependencies:

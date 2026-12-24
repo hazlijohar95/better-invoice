@@ -2,6 +2,8 @@
 // a text.
 
 import { fileOf } from "./documents.js"
+import { drawPage, layText, openPdf } from "./pdfs.js"
+import { decoded } from "./texts.js"
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
 const FIT = ZOOMS.indexOf(1)
@@ -83,7 +85,6 @@ function zooming({ box, body, signal }, apply) {
 
 async function showPdf(view) {
   const { box, body, file, signal } = view
-  const { drawPage, layText, openPdf } = await import("./pdfs.js")
   const { pdf, close } = await openPdf(file)
   if (signal.aborted) return close()
   signal.addEventListener("abort", close)
@@ -326,17 +327,6 @@ function sheetTabs(body, viewer) {
   })
 }
 
-/** The start of a text, in the encoding it's most likely in. */
-async function textOf(file) {
-  const part = await file.slice(0, MOST_TEXT).arrayBuffer()
-  try {
-    // `stream` doesn't mind a letter that's cut in half at the end.
-    return new TextDecoder("utf-8", { fatal: true }).decode(part, { stream: true })
-  } catch {
-    return new TextDecoder("windows-1252").decode(part)
-  }
-}
-
 function note(text) {
   const p = document.createElement("p")
   p.className = "viewer-note"
@@ -345,7 +335,7 @@ function note(text) {
 }
 
 async function showText({ body, file, signal }) {
-  const text = await textOf(file)
+  const text = await decoded(file, MOST_TEXT)
   if (signal.aborted) return
   const pre = document.createElement("pre")
   pre.textContent = text
@@ -385,7 +375,7 @@ export function parseTable(text, most) {
 }
 
 async function showTable({ body, file, signal }) {
-  const text = await textOf(file)
+  const text = await decoded(file, MOST_TEXT)
   if (signal.aborted) return
   const rows = parseTable(text, MOST_ROWS + 2)
   const more = file.size > MOST_TEXT || rows.length > MOST_ROWS + 1

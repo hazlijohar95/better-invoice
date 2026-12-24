@@ -152,8 +152,18 @@ fn send_document(d: invoice.Document) -> Command {
     Command { name: "docs.send", key: d.storage.name(), value: std.json.encode(d) }.then("vault.sent", d.id)
 }
 
-fn edit_document(place: Place, edit: invoice.DocumentEdit) -> Command {
-    Command { name: "docs.edit", key: place.key(), value: std.json.encode(edit) }
+/// Makes one change to several documents, each named like `server/9f2c`.
+fn edit_documents(keys: [str], edit: invoice.DocumentEdit) -> Command {
+    Command { name: "docs.edit", key: std.text.join([k.clone() for k in keys], " "), value: std.json.encode(edit) }
+}
+
+/// Fetches a document's text, which is read from its file when it hasn't been yet.
+fn read_document(d: invoice.Document) -> Command { Command { name: "docs.read", value: std.json.encode(d) } }
+
+/// Looks for documents that match one of `searches`, in this browser and, for someone who's logged
+/// in, in their account.
+fn find_documents(searches: Vec<Vec<str>>, signed_in: bool) -> Command {
+    Command { name: "docs.search", key: if signed_in { "server" } else { "local" }, value: std.json.encode(searches) }
 }
 
 /// Copies one of this browser's documents to the account, and deletes it here once it's there.

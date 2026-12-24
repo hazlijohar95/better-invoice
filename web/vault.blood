@@ -84,7 +84,7 @@ const KINDS: [(invoice.FormatGroup, str, str); 4] = [
     (.Images, "images", "Images"),
 ]
 
-const SORTS: [(str, str); 4] = [("created", "Uploaded On"), ("name", "Document Name"), ("size", "File Size"), ("category", "Document Type")]
+const SORTS: [(str, str); 6] = [("created", "Uploaded On"), ("day", "Document Date"), ("name", "Document Name"), ("amount", "Amount"), ("size", "File Size"), ("category", "Document Type")]
 
 /// What the list shows, and in what order. The address holds all of it, so a link or going back
 /// shows the same list.
@@ -95,11 +95,19 @@ pub struct VaultFilter {
     pub categories: Vec<str> = []
     /// Who uploaded them: `server` for the account, `local` for this browser.
     pub by: Vec<str> = []
+    /// The first and last date on a document, and its least and most amount, as typed.
+    pub from: str = ""
+    pub to: str = ""
+    pub least: str = ""
+    pub most: str = ""
     pub sort: str = "created"
     pub descending: bool = true
 }
 
-fn VaultFilter.narrows(f: VaultFilter) -> bool { !(f.text.trim().is_empty() && f.kinds.is_empty() && f.categories.is_empty() && f.by.is_empty()) }
+/// Whether the date or the amount matters.
+fn VaultFilter.measures(f: VaultFilter) -> bool { !(f.from.is_empty() && f.to.is_empty() && f.least.is_empty() && f.most.is_empty()) }
+
+fn VaultFilter.narrows(f: VaultFilter) -> bool { !(f.text.trim().is_empty() && f.kinds.is_empty() && f.categories.is_empty() && f.by.is_empty() && !f.measures()) }
 
 fn VaultFilter.sorted(f: VaultFilter) -> bool { f.sort != "created" || !f.descending }
 
@@ -127,6 +135,10 @@ fn VaultFilter.address(f: VaultFilter) -> str {
     push_part(mut query, "file", joined(f.kinds))
     push_part(mut query, "type", joined(f.categories))
     push_part(mut query, "by", joined(f.by))
+    push_part(mut query, "from", f.from)
+    push_part(mut query, "to", f.to)
+    push_part(mut query, "least", f.least)
+    push_part(mut query, "most", f.most)
     if f.sort != "created" { push_part(mut query, "sort", f.sort) }
     if !f.descending { push_part(mut query, "order", "ascending") }
     "/vault$query"
@@ -146,11 +158,39 @@ fn VaultFilter.read(query: str) -> VaultFilter {
         kinds: known_parts(std.url.query_param(query, "file") ?? "", { k => !kind_name(k).is_empty() })
         categories: known_parts(std.url.query_param(query, "type") ?? "", { c => !invoice.category_name(c).is_empty() })
         by: known_parts(std.url.query_param(query, "by") ?? "", { b => b == "server" || b == "local" })
+        from: std.url.query_param(query, "from") ?? ""
+        to: std.url.query_param(query, "to") ?? ""
+        least: std.url.query_param(query, "least") ?? ""
+        most: std.url.query_param(query, "most") ?? ""
         sort: if sort_name(sort).is_empty() { "created" } else { sort }
         descending: (std.url.query_param(query, "order") ?? "") != "ascending"
     }
 }
 
+/// An amount as a number, if it's one.
+fn number_in(text: str) -> Option<decimal.Decimal> { (try decimal.Decimal.parse(invoice.clean_amount(text)?)).ok() }
+
+/// Whether the document's date and amount are inside the limits. One without is outside of any.
+fn VaultFilter.spans(f: VaultFilter, d: invoice.Document) -> bool {
+    if !(f.from.is_empty() && f.to.is_empty()) && d.day.is_empty() { return false }
+    if !f.from.is_empty() && std.text.cmp(d.day, f.from) is .Less { return false }
+    if !f.to.is_empty() && std.text.cmp(d.day, f.to) is .Greater { return false }
+    let (least, most) = (number_in(f.least), number_in(f.most))
+    if least is .None && most is .None { return true }
+    let amount = number_in(d.amount) ?? { return false }
+    if least is .Some(x) && decimal.Decimal.cmp(amount, x) is .Less { return false }
+    if most is .Some(x) && decimal.Decimal.cmp(amount, x) is .Greater { return false }
+    true
+}
+
+/// Whether what's written about a document has all of these words.
+fn has_words(d: invoice.Document, words: [str]) -> bool {
+    let all = std.text.lower("${d.title} ${d.file_name} ${d.summary} ${d.party} ${d.amount}")
+    for word in words { if !all.contains(word) { return false } }
+    true
+}
+
+/// Whether the filter lets a document through, apart from the words that are looked for.
 fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document) -> bool {
     if !f.by.is_empty() && !f.by.contains(d.storage.name()) { return false }
     if !f.categories.is_empty() && !f.categories.contains(d.category) { return false }
@@ -159,14 +199,15 @@ fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document) -> bool {
         for (group, key, _) in KINDS { if d.format.group() == .Some(group) && f.kinds.contains(key) { kept = true } }
         if !kept { return false }
     }
-    let text = std.text.lower(f.text.trim())
-    text.is_empty() || std.text.lower("${d.title}\n${d.file_name}\n${d.summary}").contains(text)
+    f.spans(d)
 }
 
 fn compare_papers(a: invoice.Document, b: invoice.Document, by: str) -> Ordering {
     let order = match by {
         "name" => std.text.cmp(std.text.lower(a.name()), std.text.lower(b.name()))
         "size" => in_order(a.size, b.size)
+        "day" => std.text.cmp(a.day, b.day)
+        "amount" => decimal.Decimal.cmp(number_in(a.amount) ?? decimal.Decimal.ZERO, number_in(b.amount) ?? decimal.Decimal.ZERO)
         "category" => std.text.cmp(invoice.category_name(a.category), invoice.category_name(b.category))
         _ => in_order(a.created_at, b.created_at)
     }
@@ -184,11 +225,29 @@ pub struct Vault {
     pub page: u64 = 0
     /// The chosen documents, as `server/9f2c`. Only ones that are shown.
     pub chosen: Vec<str> = []
+    /// The documents whose text has the words that are looked for. The page finds them.
+    pub found: Set<str> = Set.new<str>()
     pub sending: Vec<Sending> = []
+    /// How many files were stored since the last message about it, on another screen than the vault.
+    pub arrived: u64 = 0
+    /// How many documents are still being read, of those someone asked for, and how many failed.
+    pub reading: u64 = 0
+    pub unreadable: u64 = 0
+    pub opened: Opened = Opened {}
     /// Files are being fetched to be saved.
     pub saving: bool = false
     /// Whether the panel beside a document is folded away.
     pub folded: bool = false
+}
+
+/// The text of the document that's open, and what it seems to say.
+pub struct Opened {
+    /// The document, like `server/9f2c`, or "" when no text was asked for.
+    pub key: str = ""
+    /// None until it's here.
+    pub text: Option<str> = .None
+    pub says: invoice.Reading = invoice.Reading {}
+    pub mentions: Option<invoice.Mentions> = .None
 }
 
 /// Whether closing the page would lose a file that's still on its way.
@@ -214,16 +273,21 @@ struct NewFile {
 @derive(std.Json)
 struct Fetched { place: str, name: str }
 
+/// An invoice for the page to save in one zip with its documents.
+@derive(std.Json)
+struct Bundle { pdf: str, documents: Vec<Fetched> }
+
 fn App.papers_shown(app: App) -> Vec<view invoice.Document> {
     let f = app.vault.filter
+    let words = invoice.search_words(f.text)
     let rows: Vec<view invoice.Document> = []
     for d in app.library.papers.server {
         let one: view invoice.Document = d
-        if f.keeps(d) { rows.push(one) }
+        if f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) { rows.push(one) }
     }
     for d in app.library.papers.local {
         let one: view invoice.Document = d
-        if f.keeps(d) { rows.push(one) }
+        if f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) { rows.push(one) }
     }
     rows.sort_by { a, b => if f.descending { compare_papers(b, a, f.sort) } else { compare_papers(a, b, f.sort) } }
     rows
@@ -259,8 +323,21 @@ fn toggle(mut list: Vec<str>, value: str, on: bool) {
 fn App.filter_papers(mut app: App, key: str, value: str) {
     let on = value == "on"
     let parts = key.splitn(":", 2)
+    // Taking one of these away comes as "off", like the rest.
+    let typed: str = if value == "off" { "" } else { value }
     if key == "text" {
         app.vault.filter.text = value.clone()
+        app.vault.found = Set.new<str>()
+        // Once the typing stops.
+        app.commands.push(Command { name: "later", key: "vault.look", value: "250" })
+    } else if key == "from" {
+        app.vault.filter.from = typed.clone()
+    } else if key == "to" {
+        app.vault.filter.to = typed.clone()
+    } else if key == "least" {
+        app.vault.filter.least = typed.clone()
+    } else if key == "most" {
+        app.vault.filter.most = typed.clone()
     } else if key == "clear" {
         app.vault.filter = VaultFilter {}
     } else if key == "sort" {
@@ -284,12 +361,13 @@ fn App.taken_names(app: App, storage: invoice.Storage) -> Vec<str> {
     names
 }
 
-/// What the file with this hash is called where files go now, if it's there or on its way.
-fn App.twin(app: App, hash: str) -> Option<str> {
+/// The file with this hash where files go now, if it's there or on its way: its document's place, or
+/// "" while it has none, and what it's called.
+fn App.twin(app: App, hash: str) -> Option<(str, str)> {
     if hash.is_empty() { return .None }
     let storage = app.library.target()
-    for d in app.library.papers.rows(storage) { if d.hash == hash { return .Some(d.name()) } }
-    for s in app.vault.sending { if s.paper.storage == storage && s.paper.hash == hash { return .Some(s.paper.file_name.clone()) } }
+    for d in app.library.papers.rows(storage) { if d.hash == hash { return .Some((paper_place(d).key(), d.name())) } }
+    for s in app.vault.sending { if s.paper.storage == storage && s.paper.hash == hash { return .Some(("", s.paper.file_name.clone())) } }
     .None
 }
 
@@ -304,6 +382,11 @@ fn App.say_twins(mut app: App, twins: [(str, str)]) {
     app.good(if twins.len() == 1 { "Already in your vault" } else { "${twins.len()} files are already in your vault" }, std.text.join(lines, " "))
 }
 
+/// The id of the invoice that's being written, if it's saved. Files added then go with it.
+fn App.open_invoice(app: App) -> str {
+    if app.route is .Edit(_) && app.editor.form is .Some(form) && form.saved is .Some(place) { place.id.clone() } else { "" }
+}
+
 /// Takes in the files someone chose. Each is listed at once, and settles when it's stored.
 fn App.add_files(mut app: App, e: Event) {
     let files = e.read<Vec<NewFile>>() ?? { return }
@@ -314,6 +397,7 @@ fn App.add_files(mut app: App, e: Event) {
     let refused: Vec<str> = []
     let twins: Vec<(str, str)> = []
     let before: i64 = 0
+    let target = app.open_invoice()
     for f in files {
         let name = invoice.clean_file_name(f.name)
         if f.folder {
@@ -324,8 +408,9 @@ fn App.add_files(mut app: App, e: Event) {
             refused.push("$name: $problem")
             continue
         }
-        if app.twin(f.hash) is .Some(has) {
+        if app.twin(f.hash) is .Some((key, has)) {
             twins.push((move name, has))
+            app.go_with(key, target)
             app.commands.push(Command { name: "docs.forget", key: f.id.clone() })
             continue
         }
@@ -342,6 +427,7 @@ fn App.add_files(mut app: App, e: Event) {
             // The first one chosen comes first among them.
             created_at: e.now - before
             created_day: e.today.clone()
+            invoice: target.clone()
         }
         before += 1
         app.commands.push(send_document(paper))
@@ -360,7 +446,9 @@ fn App.add_files(mut app: App, e: Event) {
 fn App.on_sent(mut app: App, e: Event) {
     let i = app.vault.sending.find_index({ s => s.paper.id == e.key })
     let stored = e.read<invoice.Document>()
+    let target: str = ""
     if i is .Some(at) {
+        target = app.vault.sending[at].paper.invoice.clone()
         if stored is .Some(d) {
             // Another tab or device was first with the same file.
             if d.id != e.key { app.say_twins([(app.vault.sending[at].paper.file_name.clone(), d.name())]) }
@@ -374,7 +462,22 @@ fn App.on_sent(mut app: App, e: Event) {
         // It went to an account that's since been left.
         if d.storage is .Server && app.library.user is .None { return }
         app.library.papers.put(d, mut app.commands)
+        app.go_with(paper_place(d).key(), target)
+        if !(app.route is .Vault) { app.vault.arrived += 1 }
     }
+    // The vault shows them itself.
+    if app.vault.arrived > 0 && !app.vault.busy() {
+        app.good("${plural(app.vault.arrived, "document", "documents")} added to your vault", when(!target.is_empty() && target == app.open_invoice(), "Attached to this invoice."))
+        app.vault.arrived = 0
+    }
+}
+
+/// Attaches a document to an invoice, unless it goes with one already.
+fn App.go_with(mut app: App, key: str, target: str) {
+    if target.is_empty() { return }
+    let place = place_of(key) ?? { return }
+    let free = if app.library.papers.find(place) is .Some(d) { d.invoice.is_empty() } else { false }
+    if free { app.change_papers([key.clone()], invoice.DocumentEdit { invoice: .Some(target.clone()) }) }
 }
 
 /// Fetches documents and saves them: one as it is, more in a zip.
@@ -413,21 +516,199 @@ fn App.load_papers(mut app: App) {
     if app.library.user is .Some(_) { app.library.papers.load(.Server, mut app.commands) }
 }
 
-/// Writes something about the open document. It shows at once, and the stored copy follows.
-fn App.edit_paper(mut app: App, e: Event) {
-    let place = if app.route is .Paper(at) { at.clone() } else { return }
-    let edit = match e.key {
-        "title" => invoice.DocumentEdit { title: .Some(e.value.clone()) }
-        "summary" => invoice.DocumentEdit { summary: .Some(e.value.clone()) }
-        _ => invoice.DocumentEdit { category: .Some(e.value.clone()) }
-    }
+/// Makes one change to documents. It shows at once, and the stored copies follow.
+fn App.change_papers(mut app: App, keys: [str], edit: invoice.DocumentEdit) {
     let clean = edit.clean()
-    let old = (app.library.papers.find(place) ?? { return }).to_owned()
-    let new = old.clone()
-    new.apply(clean)
-    if new == old { return }
-    app.library.papers.put(new, mut app.commands)
-    app.commands.push(edit_document(place, clean).then("vault.edited", place.key()))
+    let changed: Vec<str> = []
+    for key in keys {
+        let place = place_of(key) ?? { continue }
+        let old = (app.library.papers.find(place) ?? { continue }).to_owned()
+        let new = old.clone()
+        new.apply(clean)
+        if new == old { continue }
+        app.library.papers.put(new, mut app.commands)
+        changed.push(key.clone())
+    }
+    if !changed.is_empty() { app.commands.push(edit_documents(changed, clean).then("vault.edited", "")) }
+}
+
+/// The open document, like `server/9f2c`, or "".
+fn App.open_paper(app: App) -> str { if app.route is .Paper(place) { place.key() } else { "" } }
+
+/// Writes something about the open document.
+fn App.edit_paper(mut app: App, e: Event) {
+    let value = e.value.clone()
+    let edit = match e.key {
+        "title" => invoice.DocumentEdit { title: .Some(value) }
+        "summary" => invoice.DocumentEdit { summary: .Some(value) }
+        "day" => invoice.DocumentEdit { day: .Some(value) }
+        "party" => invoice.DocumentEdit { party: .Some(value) }
+        "amount" => invoice.DocumentEdit { amount: .Some(value) }
+        "currency" => invoice.DocumentEdit { currency: .Some(value) }
+        _ => invoice.DocumentEdit { category: .Some(value) }
+    }
+    if e.key == "amount" && invoice.clean_amount(e.value) is .None {
+        app.bad("This isn't an amount", "Enter a number, such as 1,250.50.")
+        return
+    }
+    let key = app.open_paper()
+    app.change_papers([key], edit)
+}
+
+// What's in documents
+
+/// Looks for the words in the search field in the documents' texts, which only the page can reach.
+fn App.seek(mut app: App) {
+    let words = invoice.search_words(app.vault.filter.text)
+    if words.is_empty() { return }
+    app.commands.push(find_documents([move words], app.library.user is .Some(_)).then("vault.found", app.vault.filter.text))
+}
+
+/// Asks for the text of the open document, once.
+fn App.read_open(mut app: App) {
+    let key = app.open_paper()
+    if key.is_empty() { return }
+    if app.vault.opened.key == key {
+        app.interpret()
+        return
+    }
+    let place = place_of(key) ?? { return }
+    let d = (app.library.papers.find(place) ?? { return }).to_owned()
+    if !d.format.readable() { return }
+    app.vault.opened = Opened { key: key.clone() }
+    app.commands.push(read_document(d).then("vault.opened", key))
+}
+
+/// Works out what the open document says, by its text and the names that are known here.
+fn App.interpret(mut app: App) {
+    let text = if app.vault.opened.text is .Some(t) { t.clone() } else { return }
+    let names: Set<str> = Set.new<str>()
+    for r in app.library.records() { names.insert(r.invoice_fields.client_details.name.clone()) }
+    for storage in [invoice.Storage.Server, invoice.Storage.Local] {
+        for d in app.library.papers.rows(storage) { names.insert(d.party.clone()) }
+    }
+    // What a new invoice starts with isn't anybody.
+    names.remove(invoice.Invoice.starter("").client_details.name)
+    app.vault.opened.says = invoice.Reading.of(text, app.library.defaults.company_details.name, names.items_view())
+    app.vault.opened.mentions = .Some(invoice.Mentions.of(text))
+}
+
+/// Takes the answer to `docs.read`, and gives the text, which is stored now.
+fn App.take_text(mut app: App, e: Event) -> Option<str> {
+    let text = e.read<str>()?
+    if place_of(e.key) is .Some(place) && app.library.papers.find(place) is .Some(d) {
+        let known = d.to_owned()
+        known.read = true
+        app.library.papers.put(known, mut app.commands)
+    }
+    .Some(text)
+}
+
+/// The documents that can be read and haven't been: ones from before there was a search, and ones
+/// whose upload was cut short.
+fn App.unread(app: App) -> Vec<view invoice.Document> {
+    let out: Vec<view invoice.Document> = []
+    for d in app.library.papers.server {
+        let one: view invoice.Document = d
+        if !d.read && d.format.readable() { out.push(one) }
+    }
+    for d in app.library.papers.local {
+        let one: view invoice.Document = d
+        if !d.read && d.format.readable() { out.push(one) }
+    }
+    out
+}
+
+fn App.read_all(mut app: App) {
+    if app.vault.reading > 0 { return }
+    let asks: Vec<Command> = []
+    for d in app.unread() { asks.push(read_document(d).then("vault.read", paper_place(d).key())) }
+    app.vault.reading = asks.len()
+    app.vault.unreadable = 0
+    for ask in asks { app.commands.push(ask.clone()) }
+}
+
+/// What the open document seems to say, where nothing has been written yet.
+fn App.suggested(app: App, d: invoice.Document) -> invoice.DocumentEdit {
+    let out = invoice.DocumentEdit {}
+    if app.vault.opened.key != paper_place(d).key() { return out }
+    let says = app.vault.opened.says
+    if d.category.is_empty() && !says.category.is_empty() { out.category = .Some(says.category.clone()) }
+    if d.day.is_empty() && !says.day.is_empty() { out.day = .Some(says.day.clone()) }
+    if d.party.is_empty() && !says.party.is_empty() { out.party = .Some(says.party.clone()) }
+    if d.amount.is_empty() && !says.amount.is_empty() {
+        out.amount = .Some(says.amount.clone())
+        // An amount is only right with its own currency.
+        if !says.currency.is_empty() { out.currency = .Some(says.currency.clone()) }
+    }
+    out
+}
+
+/// Writes down one of the suggestions, or all of them.
+fn App.take_suggestion(mut app: App, which: str) {
+    let key = app.open_paper()
+    let place = place_of(key) ?? { return }
+    let all = if app.library.papers.find(place) is .Some(d) { app.suggested(d) } else { return }
+    let edit = match which {
+        "all" => all
+        "category" => invoice.DocumentEdit { category: all.category.clone() }
+        "day" => invoice.DocumentEdit { day: all.day.clone() }
+        "party" => invoice.DocumentEdit { party: all.party.clone() }
+        _ => invoice.DocumentEdit { amount: all.amount.clone(), currency: all.currency.clone() }
+    }
+    app.change_papers([key], edit)
+}
+
+// Which invoice they go with
+
+/// The documents that go with the invoice `id`.
+fn App.attached(app: App, id: str) -> Vec<view invoice.Document> {
+    let out: Vec<view invoice.Document> = []
+    for d in app.library.papers.server {
+        let one: view invoice.Document = d
+        if d.invoice == id { out.push(one) }
+    }
+    for d in app.library.papers.local {
+        let one: view invoice.Document = d
+        if d.invoice == id { out.push(one) }
+    }
+    out
+}
+
+/// Opens the list of documents to attach to the open invoice, and looks for ones that name it.
+fn App.choose_papers(mut app: App) {
+    let place = if app.editor.form is .Some(form) && form.saved is .Some(at) { at.clone() } else { return }
+    let searches: Vec<Vec<str>> = []
+    if app.library.find(place) is .Some(r) {
+        let mark = r.invoice_fields.mark()
+        if !mark.is_empty() { searches.push([mark]) }
+        if (try r.invoice_fields.total_rounded()).ok() is .Some(total) && total.is_positive() {
+            // With commas and without.
+            let text = invoice.format_number(total)
+            let plain = text.replace(",", "")
+            if plain != text { searches.push([plain]) }
+            searches.push([text])
+        }
+    }
+    app.prompt.dialog = .Attach(move place)
+    app.prompt.find = ""
+    app.prompt.matches = []
+    if !searches.is_empty() { app.commands.push(find_documents(searches, app.library.user is .Some(_)).then("vault.matches", "")) }
+}
+
+/// The saved invoices that the open document's text names by number, or else by total.
+fn App.likely_invoices(app: App) -> Vec<view invoice.Record> {
+    let rows = app.library.records()
+    let .Some(m) = app.vault.opened.mentions else {
+        rows.clear()
+        return rows
+    }
+    let numbered = false
+    for r in rows { if m.number(r.invoice_fields) { numbered = true } }
+    // A total may be another invoice's too, so it only counts when no number is there.
+    rows.retain({ r => if numbered { m.number(r.invoice_fields) } else { m.total(r.invoice_fields) } })
+    rows.truncate(3)
+    rows
 }
 
 /// What happens in the vault. Its events all start with `vault.`.
@@ -453,8 +734,8 @@ fn App.on_vault(mut app: App, e: Event) {
                 app.vault.filter.descending = !app.vault.filter.descending
             } else {
                 app.vault.filter.sort = e.key.clone()
-                // Names and types read from A, dates and sizes from the most.
-                app.vault.filter.descending = e.key == "created" || e.key == "size"
+                // Names and types read from A, the rest from the most.
+                app.vault.filter.descending = e.key != "name" && e.key != "category"
             }
             app.refilter()
         }
@@ -485,6 +766,60 @@ fn App.on_vault(mut app: App, e: Event) {
             if !keys.is_empty() { app.prompt.dialog = .DropPapers(move keys) }
         }
         "vault.deleted" => app.on_papers_deleted(e)
+        "vault.look" => app.seek()
+        "vault.found" => {
+            if e.key != app.vault.filter.text { return }
+            let keys = e.read<Vec<str>>() ?? {
+                app.bad("Could not search inside documents", e.value)
+                return
+            }
+            app.vault.found = Set.new<str>()
+            for key in keys { app.vault.found.insert(key.clone()) }
+        }
+        "vault.opened" => {
+            if app.vault.opened.key != e.key { return }
+            app.vault.opened.text = app.take_text(e)
+            // Without it there's only nothing to suggest. Opening the document again asks again.
+            if app.vault.opened.text is .None { app.vault.opened = Opened {} }
+            app.interpret()
+        }
+        "vault.readall" => app.read_all()
+        "vault.read" => {
+            if app.take_text(e) is .None { app.vault.unreadable += 1 }
+            if app.vault.reading > 0 { app.vault.reading -= 1 }
+            if app.vault.reading == 0 && app.vault.unreadable > 0 {
+                app.bad("${plural(app.vault.unreadable, "document", "documents")} couldn't be read", when(!e.ok, e.value))
+                app.vault.unreadable = 0
+            }
+        }
+        "vault.take" => app.take_suggestion(e.key)
+        "vault.type" => {
+            if e.value.is_empty() { return }
+            let keys = app.vault.chosen.clone()
+            app.change_papers(keys, invoice.DocumentEdit { category: .Some(e.value.clone()) })
+            app.good("Type set to ${invoice.category_name(e.value)}", plural(keys.len(), "document", "documents"))
+        }
+        "vault.choose" => app.choose_papers()
+        "vault.matches" => {
+            // Without them the list is only in its usual order.
+            if app.prompt.dialog is .Attach(_) { app.prompt.matches = e.read<Vec<str>>() ?? [] }
+        }
+        "vault.attach" => {
+            let id = app.open_invoice()
+            if !id.is_empty() { app.change_papers([e.key.clone()], invoice.DocumentEdit { invoice: .Some(id) }) }
+        }
+        "vault.detach" => app.change_papers([e.key.clone()], invoice.DocumentEdit { invoice: .Some("") })
+        "vault.linking" => {
+            app.prompt.dialog = .Link
+            app.prompt.find = ""
+            app.prompt.page = 0
+        }
+        "vault.link" => {
+            let place = place_of(e.key) ?? { return }
+            app.prompt.dialog = .None
+            let key = app.open_paper()
+            app.change_papers([key], invoice.DocumentEdit { invoice: .Some(place.id.clone()) })
+        }
         "vault.edit" => app.edit_paper(e)
         "vault.edited" => {
             if e.ok { return }

@@ -8,7 +8,11 @@ export default defineConfig({
 		compatibilityDate: "2026-11-17",
 		entrypoint,
 		// A route, not a custom domain: the domain's redirect rules and DNS records stay as they are.
-		triggers: [triggers.fetch({ pattern: "better-accountant.com/*", zone: "better-accountant.com" })],
+		triggers: [
+			triggers.fetch({ pattern: "better-accountant.com/*", zone: "better-accountant.com" }),
+			// Sweeps up the vault's files that no document has, once a day.
+			triggers.scheduled({ schedule: "0 20 * * *" }),
+		],
 		// One address only: sign-in returns to the address it started from, and Google has to know it.
 		workersDev: false,
 		previewUrls: false,

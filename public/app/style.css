@@ -179,7 +179,7 @@ small.error { color: var(--destructive); }
 .sync-off { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; color: var(--muted-foreground); font-size: 12px; }
 .login .google { border-radius: var(--radius); font-size: 13px; }
 
-.screen { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.screen { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { display: flex; align-items: center; gap: 8px; flex: none; height: 48px; padding: 0 14px 0 8px; border-bottom-width: 1px; }
 .bar-title { display: flex; align-items: center; gap: 8px; flex: 1; font-weight: 500; }
 .bar-title .icon { color: var(--muted-foreground); }
@@ -404,6 +404,8 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 .vault-chosen .button.secondary { background: rgb(255 255 255 / 18%); color: white; }
 .vault-chosen .button:hover { background: rgb(255 255 255 / 30%) !important; }
 .vault-chosen .button.ghost { color: white; }
+.vault-chosen select { width: auto; border-radius: 99px; border-color: transparent; background: rgb(255 255 255 / 18%); color: white; }
+.vault-chosen option { background: var(--popover); color: var(--foreground); }
 @keyframes slide-in { from { opacity: 0; translate: 0 -8px; } }
 .vault-panel { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 14px; border-width: 1px; border-radius: calc(var(--radius) + 6px); background: var(--background); box-shadow: 0 4px 20px rgb(0 0 0 / 7%); }
 .vault-panel > .empty { flex: 1; }
@@ -441,6 +443,10 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 .filter-menu label { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px 0 32px; border-radius: var(--radius-sm); font-size: 13px; cursor: pointer; }
 input[type="checkbox"]:not(.switch-input) { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
 
+.filter-menu .limit { cursor: default; }
+.filter-menu .limit:hover { background: none; }
+.filter-menu .limit input { width: 140px; height: 28px; }
+
 .paper-list { margin: 0 -14px; overflow-x: auto; }
 .paper-list table { font-size: 14px; }
 .paper-list thead th { height: 34px; background: none; font-size: 12px; }
@@ -452,6 +458,7 @@ input[type="checkbox"]:not(.switch-input) { width: 16px; height: 16px; accent-co
 .paper-list .paper-name { width: 45%; max-width: 0; }
 .paper-name > * { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 /* The whole row opens the document. What can be clicked by itself lies above. */
+.paper-name small { color: var(--muted-foreground); font-weight: 400; }
 .paper-name a::after { content: ""; position: absolute; inset: 0; }
 .paper-name a:focus-visible { outline: none; }
 .paper-name a:focus-visible::after { outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent); outline-offset: -2px; }
@@ -514,10 +521,9 @@ thead .mark.some input { opacity: 0.45; }
 
 .vault-drop { position: absolute; z-index: 5; inset: 10px; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; width: auto; max-width: none; border: 2px dashed var(--primary); border-radius: calc(var(--radius) + 6px); background: color-mix(in oklab, var(--background) 72%, transparent); backdrop-filter: blur(6px); font-size: 16px; pointer-events: none; }
 .vault-drop .icon { width: 36px; height: 36px; color: var(--primary); }
-.vault-drop > * { position: sticky; }
 .dropping .vault-drop { display: flex; }
-.vault-progress { position: sticky; bottom: 16px; display: flex; justify-content: center; height: 0; pointer-events: none; }
-.vault-progress p { display: flex; align-items: center; gap: 8px; height: 36px; margin-top: -36px; padding: 0 16px; border-radius: 99px; background: var(--foreground); color: var(--background); box-shadow: 0 6px 20px rgb(0 0 0 / 25%); font-weight: 500; white-space: nowrap; }
+.vault-progress { position: absolute; z-index: 4; inset: auto 0 16px; display: flex; justify-content: center; pointer-events: none; }
+.vault-progress p { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: 99px; background: var(--foreground); color: var(--background); box-shadow: 0 6px 20px rgb(0 0 0 / 25%); font-weight: 500; white-space: nowrap; }
 
 .doomed { display: flex; flex-direction: column; gap: 8px; }
 .doomed li { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -528,6 +534,8 @@ thead .mark.some input { opacity: 0.45; }
 .paper-view { display: flex; flex-direction: column; height: 100%; }
 .paper-view > header { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px 14px; border-bottom-width: 1px; }
 .paper-view > header > span { flex: 1; }
+.paper-steps { display: flex; align-items: center; gap: 2px; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.paper-steps [aria-disabled] { opacity: 0.35; pointer-events: none; }
 .paper-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
 .folded .paper-main { grid-template-columns: minmax(0, 1fr); }
 .viewer { position: relative; min-height: 0; background: var(--secondary); }
@@ -574,7 +582,19 @@ thead .mark.some input { opacity: 0.45; }
 .paper-words textarea:hover { background: var(--accent); }
 .paper-words textarea:focus { border-color: var(--primary); background: var(--input); outline: none; }
 .paper-title { font-size: 17px; font-weight: 600; line-height: 1.3; }
-.paper-words .field { padding: 6px 8px 0; }
+.paper-words > :is(.detail, .button, small) { margin: 6px 8px 0; }
+.detail { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.paper-amount { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px; }
+.button.suggestion { justify-content: flex-start; min-width: 0; height: auto; min-height: 28px; padding: 4px 9px; border: 1px dashed color-mix(in oklab, var(--primary) 45%, transparent); background: color-mix(in oklab, var(--primary) 7%, transparent); color: color-mix(in oklab, var(--primary), var(--ink-mix)); font-size: 13px; text-align: left; white-space: normal; }
+.button.suggestion:hover { background: color-mix(in oklab, var(--primary) 15%, transparent); }
+.button.suggestion span { min-width: 0; overflow-wrap: anywhere; }
+.attached { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.attached > span:not(.file-icon) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.attached a { font-weight: 500; }
+.attached a:hover { text-decoration: underline; }
+.attached small { display: block; color: var(--muted-foreground); }
+.attached-list { display: flex; flex-direction: column; gap: 10px; }
+.attached-list:empty { display: none; }
 .paper-facts { display: flex; flex-direction: column; gap: 12px; padding: 18px 8px 0; border-top-width: 1px; }
 .paper-facts h2 { font-size: 14px; }
 .paper-facts dt { color: var(--muted-foreground); font-size: 12px; }
@@ -585,8 +605,8 @@ thead .mark.some input { opacity: 0.45; }
   .vault-tools { flex-wrap: wrap; }
   .vault-search { flex-basis: 100%; }
   .views { margin-right: auto; }
-  /* The type and who it's from are on the document's own page. */
-  .paper-list :is(th, td):is(:nth-child(3), :nth-child(4)):not([colspan]) { display: none; }
+  /* The type, the amount and who it's from are on the document's own page. */
+  .paper-list :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5)):not([colspan]) { display: none; }
   .paper-list .paper-name { width: 100%; }
   .paper-list .row-actions > .button[data-on] { display: none; }
   .paper-list :is(td, th) { padding-inline: 8px; }
@@ -595,6 +615,7 @@ thead .mark.some input { opacity: 0.45; }
   .paper-face { height: 140px; }
   .paper footer > .file-icon { display: none; }
   .paper-view { height: auto; min-height: 100%; }
+  .paper-view > header { flex-wrap: wrap; }
   .paper-main, .folded .paper-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 65dvh auto; }
   .paper-main > aside { border-left: 0; border-top-width: 1px; }
   .viewer-tools { right: 12px; }

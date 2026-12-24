@@ -1,0 +1,360 @@
+/// What a document's text says about the document. All of it is a guess, for the owner to confirm.
+/// Where a date or an amount could be read in two ways there's no guess: a wrong one is worse.
+namespace invoice
+
+@derive(Eq)
+pub struct Reading {
+    pub category: str = ""
+    pub day: str = ""
+    pub party: str = ""
+    pub amount: str = ""
+    pub currency: str = ""
+}
+
+/// Reads `text`. `own` is what the owner's company is called, and `known` are their clients.
+pub fn Reading.of(text: str, own: str, known: [str]) -> Reading {
+    let lines: Vec<str> = []
+    for line in text.split("\n") { if !line.trim().is_empty() { lines.push(line.trim()) } }
+    let (amount, near) = total_in(lines)
+    let currency = if near.is_empty() { currency_in(lines) } else { near }
+    Reading { category: title_in(lines), day: day_in(lines, currency), party: party_in(text, lines, own, known), amount, currency: move currency }
+}
+
+fn is_digit(c: u8) -> bool { std.text.is_ascii_digit(c) }
+
+/// A word that's nothing but a whole number.
+fn count_of(word: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(word)
+    n
+}
+
+/// A word without the punctuation around it.
+fn bare(word: str) -> str {
+    let marks = "()[]{}:;,.'\"*#|<>"
+    let start: u64 = 0
+    let end = word.len()
+    while start < end && has_byte(marks, word.byte(start)) { start += 1 }
+    while end > start && has_byte(marks, word.byte(end - 1)) { end -= 1 }
+    word[start..end].clone()
+}
+
+fn has_byte(text: str, c: u8) -> bool {
+    for i in 0..text.len() { if text.byte(i) == c { return true } }
+    false
+}
+
+fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in line.replace("\t", " ").split(" ") { if !word.is_empty() { out.push(word.clone()) } }
+    out
+}
+
+fn has_any(text: str, parts: [str]) -> bool {
+    for part in parts { if text.contains(part) { return true } }
+    false
+}
+
+/// The kind of document that one of its first lines names.
+fn title_in(lines: [str]) -> str {
+    for i in 0..std.num.min(lines.len(), 12) {
+        if lines[i].len() > 60 || std.text.lower(lines[i]).contains("bill to") { continue }
+        let found = guess_category(lines[i])
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+// Amounts
+
+/// How amounts are marked, for the marks that stand for one currency. `$` alone and `¥` don't.
+const MARKS: [(str, str); 30] = [
+    ("RM", "MYR"), ("MYR", "MYR"), ("S$$", "SGD"), ("SGD", "SGD"), ("US$$", "USD"), ("USD", "USD"), ("€", "EUR"), ("EUR", "EUR"),
+    ("£", "GBP"), ("GBP", "GBP"), ("A$$", "AUD"), ("AUD", "AUD"), ("HK$$", "HKD"), ("HKD", "HKD"), ("Rp", "IDR"), ("IDR", "IDR"),
+    ("฿", "THB"), ("THB", "THB"), ("₹", "INR"), ("INR", "INR"), ("₱", "PHP"), ("PHP", "PHP"), ("CNY", "CNY"), ("JPY", "JPY"),
+    ("CAD", "CAD"), ("NZD", "NZD"), ("CHF", "CHF"), ("AED", "AED"), ("SAR", "SAR"), ("BND", "BND"),
+]
+
+/// The one currency that's marked in these lines, or "" when there's none or more than one.
+fn currency_in(lines: [str]) -> str {
+    let found: str = ""
+    for line in lines {
+        for word in words_of(line) {
+            let at: u64 = 0
+            while at < word.len() && !is_digit(word.byte(at)) { at += 1 }
+            let mark = bare(word[..at])
+            for (each, code) in MARKS {
+                if each != mark { continue }
+                if !found.is_empty() && found != code { return "" }
+                found = code.clone()
+            }
+        }
+    }
+    found
+}
+
+/// `RM1,234.56`, `1.234,56` or `1234.56` as a number. One without two decimals isn't an amount: it
+/// may as well be a count, a year or a telephone number.
+fn money_of(word: str) -> Option<decimal.Decimal> {
+    let start: u64 = 0
+    let end = word.len()
+    while start < end && !is_digit(word.byte(start)) { start += 1 }
+    while end > start && !is_digit(word.byte(end - 1)) { end -= 1 }
+    let text = word[start..end]
+    if text.len() < 4 { return .None }
+    let point = text.len() - 3
+    let mark = text.byte(point)
+    if (mark != '.' && mark != ',') || !is_digit(text.byte(point + 1)) { return .None }
+    let whole: str = ""
+    let run: u64 = 0
+    let grouped = false
+    for i in 0..point {
+        let c = text.byte(i)
+        if is_digit(c) {
+            whole.push(text[i..i + 1])
+            run += 1
+        } else if (c == ',' || c == '.' || c == '\'') && c != mark {
+            if run == 0 || run > 3 || (grouped && run != 3) { return .None }
+            grouped = true
+            run = 0
+        } else {
+            return .None
+        }
+    }
+    if run == 0 || (grouped && run != 3) { return .None }
+    (try decimal.Decimal.parse("$whole.${text[point + 1..]}")).ok()
+}
+
+/// The last amount in `text`. None when it follows other digits, as in `1 234,56`.
+fn last_money(text: str) -> Option<decimal.Decimal> {
+    let words = words_of(text)
+    let at = words.len()
+    while at > 0 {
+        at -= 1
+        let found = money_of(words[at])
+        if found is .None { continue }
+        if at > 0 && words[at - 1].len() <= 3 && count_of(words[at - 1]) is .Some(_) { return .None }
+        return found
+    }
+    .None
+}
+
+/// What stands before the total, from the surest.
+const TOTALS: [(str, i64); 12] = [
+    ("grand total", 3), ("jumlah besar", 3), ("total due", 2), ("amount due", 2), ("balance due", 2), ("total payable", 2),
+    ("amount payable", 2), ("total amount", 2), ("total paid", 2), ("amount paid", 2), ("total", 1), ("jumlah", 1),
+]
+
+const NOT_TOTALS: [str; 13] = ["subtotal", "sub total", "sub-total", "excl", "before tax", "total tax", "total discount", "total qty", "total quantity", "total item", "total sst", "total gst", "total vat"]
+
+/// The total, and the currency it's marked with.
+fn total_in(lines: [str]) -> (str, str) {
+    let best: i64 = 0
+    let amount: str = ""
+    let currency: str = ""
+    for i in 0..lines.len() {
+        let line = std.text.lower(lines[i])
+        if has_any(line, NOT_TOTALS) { continue }
+        for (label, rank) in TOTALS {
+            let at = (try line.find(label)).ok() ?? { continue }
+            let rest = line[at + label.len()..].clone()
+            let from = i
+            // In a table the amount may be on a line of its own.
+            let digits = false
+            for k in 0..rest.len() { if is_digit(rest.byte(k)) { digits = true } }
+            if !digits && i + 1 < lines.len() && words_of(lines[i + 1]).len() <= 3 {
+                from = i + 1
+                rest = lines[from].clone()
+            }
+            if last_money(rest) is .Some(found) && rank >= best && found.is_positive() {
+                best = rank
+                amount = found.to_str()
+                currency = currency_in(lines[i..from + 1])
+            }
+            break
+        }
+    }
+    (amount, currency)
+}
+
+// Dates
+
+const MONTH_NAMES: [(str, u64); 19] = [
+    ("january", 1), ("february", 2), ("march", 3), ("april", 4), ("may", 5), ("june", 6), ("july", 7), ("august", 8), ("september", 9),
+    ("october", 10), ("november", 11), ("december", 12), ("januari", 1), ("februari", 2), ("mac", 3), ("julai", 7), ("ogos", 8),
+    ("oktober", 10), ("disember", 12),
+]
+
+fn month_of(word: str) -> Option<u64> {
+    let text = std.text.lower(bare(word))
+    if text.len() < 3 { return .None }
+    if text == "sept" { return .Some(9) }
+    for (name, n) in MONTH_NAMES { if name == text || (text.len() == 3 && name.starts_with(text)) { return .Some(n) } }
+    .None
+}
+
+fn year_of(word: str) -> Option<u64> {
+    let n = count_of(word)?
+    if word.len() == 4 && n >= 1990 && n < 2100 { .Some(n) } else { .None }
+}
+
+/// A day of the month: `7`, `07` or `7th`.
+fn date_of(word: str) -> Option<u64> {
+    let text = std.text.lower(word)
+    for end in ["st", "nd", "rd", "th"] { if text.ends_with(end) { text = text[..text.len() - 2].clone() } }
+    if text.len() > 2 { return .None }
+    let n = count_of(text)?
+    if n >= 1 && n <= 31 { .Some(n) } else { .None }
+}
+
+/// A date. When it's written as `3/4/2026`, `sure` is false, and either may be the month.
+@derive(Copy)
+struct Dated { year: u64, month: u64, date: u64, sure: bool }
+
+fn Dated.text(d: Dated) -> str {
+    let text = "${d.year}-${if d.month < 10 { "0" } else { "" }}${d.month}-${if d.date < 10 { "0" } else { "" }}${d.date}"
+    if is_day(text) { text } else { "" }
+}
+
+/// A date that's one word: `2026-03-12`, `12/03/2026`, `12-Mar-2026`.
+fn dated(word: str) -> Option<Dated> {
+    for mark in ["/", "-", "."] {
+        let parts = word.split(mark)
+        if parts.len() != 3 { continue }
+        if year_of(parts[0]) is .Some(year) { return .Some(Dated { year, month: date_of(parts[1])?, date: date_of(parts[2])?, sure: true }) }
+        let short: Option<u64> = if mark == "/" && parts[2].len() == 2 { count_of(parts[2]) } else { .None }
+        let year = if short is .Some(n) { 2000 + n } else { year_of(parts[2])? }
+        let first = date_of(parts[0])?
+        if month_of(parts[1]) is .Some(month) { return .Some(Dated { year, month, date: first, sure: true }) }
+        return .Some(Dated { year, month: date_of(parts[1])?, date: first, sure: false })
+    }
+    .None
+}
+
+fn dates_in(line: str) -> Vec<Dated> {
+    let words: Vec<str> = []
+    for word in words_of(line.replace(",", " ")) { words.push(bare(word)) }
+    let out: Vec<Dated> = []
+    for i in 0..words.len() {
+        if dated(words[i]) is .Some(d) { out.push(d) }
+        if i + 2 >= words.len() { continue }
+        let year = year_of(words[i + 2]) ?? { continue }
+        if date_of(words[i]) is .Some(date) && month_of(words[i + 1]) is .Some(month) { out.push(Dated { year, month, date, sure: true }) }
+        if month_of(words[i]) is .Some(month) && date_of(words[i + 1]) is .Some(date) { out.push(Dated { year, month, date, sure: true }) }
+    }
+    out
+}
+
+/// How likely a date beside this is the document's own. 0 when it's another one, such as when it's due.
+fn date_rank(line: str) -> i64 {
+    let text = std.text.lower(line)
+    if has_any(text, ["invoice date", "bill date", "receipt date", "statement date", "issue date", "date of issue", "document date", "tarikh invois"]) { return 3 }
+    if has_any(text, ["due", "expir", "valid", "birth", "deliver", "ship", "print", "period"]) { return 0 }
+    if has_any(text, ["date", "tarikh", "issued"]) { 2 } else { 1 }
+}
+
+fn day_in(lines: [str], currency: str) -> str {
+    let best: i64 = 0
+    let chosen: Option<Dated> = .None
+    // Whether some date in it can only be read one way, which then goes for all of them.
+    let day_first = false
+    let month_first = false
+    let dated_before = true
+    for i in 0..lines.len() {
+        let dates = dates_in(lines[i])
+        for d in dates {
+            if d.sure { continue }
+            if d.date > 12 { day_first = true }
+            if d.month > 12 { month_first = true }
+        }
+        if !dates.is_empty() {
+            let rank = date_rank(lines[i])
+            // The label may stand above it.
+            if rank == 1 && !dated_before { rank = date_rank(lines[i - 1]) }
+            if rank > best {
+                best = rank
+                chosen = .Some(dates[0])
+            }
+        }
+        dated_before = !dates.is_empty()
+    }
+    let .Some(d) = chosen else { return "" }
+    if d.sure || d.month == d.date { return d.text() }
+    if day_first && month_first { return "" }
+    // Only where dollars are American is the month sure to come first, or anything else in doubt.
+    if day_first || (!month_first && !currency.is_empty() && currency != "USD") { return d.text() }
+    if month_first { return Dated { year: d.year, month: d.date, date: d.month, sure: true }.text() }
+    ""
+}
+
+// Names
+
+const COMPANY_ENDS: [str; 14] = ["bhd", "berhad", "plt", "ltd", "limited", "llc", "llp", "plc", "inc", "corp", "corporation", "gmbh", "enterprise", "enterprises"]
+
+/// A client who's named in it, or else the first company that isn't the owner's.
+fn party_in(text: str, lines: [str], own: str, known: [str]) -> str {
+    let all = std.text.lower(text)
+    let mine = std.text.lower(own.trim())
+    let found: str = ""
+    for name in known {
+        let low = std.text.lower(name.trim())
+        if low.len() >= 4 && low.len() > found.len() && low != mine && all.contains(low) { found = name.trim() }
+    }
+    if !found.is_empty() { return found }
+    for line in lines {
+        if line.len() > 120 { continue }
+        // What's before a colon says whose name it is.
+        let parts = line.splitn(":", 2)
+        let words = words_of(parts[parts.len() - 1])
+        let end: u64 = 0
+        for i in 1..words.len() {
+            let word = std.text.lower(bare(words[i]))
+            for each in COMPANY_ENDS { if each == word { end = i + 1 } }
+        }
+        if end == 0 || end > 8 { continue }
+        let name = bare(std.text.join(words.slice(0, end), " "))
+        // A name starts with a capital or a digit. A sentence that ends in `limited` may too, but is longer.
+        let c = name.byte(0)
+        if c >= 'a' && c <= 'z' { continue }
+        if mine.len() >= 4 && std.text.lower(name).contains(mine) { continue }
+        return name
+    }
+    ""
+}
+
+// Which invoice it goes with
+
+/// What in a text may name an invoice: its words, and its amounts.
+pub struct Mentions { words: Set<str>, amounts: Vec<decimal.Decimal> }
+
+pub fn Mentions.of(text: str) -> Mentions {
+    let words: Set<str> = Set.new<str>()
+    let amounts: Vec<decimal.Decimal> = []
+    for word in words_of(text.replace("\n", " ")) {
+        if money_of(word) is .Some(m) { amounts.push(m) }
+        words.insert(std.text.lower(bare(word)))
+    }
+    Mentions { words: move words, amounts: move amounts }
+}
+
+/// The part of an invoice's number that says which it is: `INV-0041` of `Invoice INV-0041`. "" when
+/// that's too short to mean much.
+pub fn Invoice.mark(inv: Invoice) -> str {
+    let words = words_of(inv.number())
+    if words.is_empty() { return "" }
+    let mark = std.text.lower(bare(words[words.len() - 1]))
+    for i in 0..mark.len() { if is_digit(mark.byte(i)) && mark.len() >= 4 { return mark } }
+    ""
+}
+
+pub fn Mentions.number(m: Mentions, inv: Invoice) -> bool {
+    let mark = inv.mark()
+    !mark.is_empty() && m.words.contains(mark)
+}
+
+pub fn Mentions.total(m: Mentions, inv: Invoice) -> bool {
+    if m.amounts.is_empty() { return false }
+    let total = (try inv.total_rounded()).ok() ?? { return false }
+    if !total.is_positive() { return false }
+    for a in m.amounts { if decimal.Decimal.cmp(a, total) is .Equal { return true } }
+    false
+}
