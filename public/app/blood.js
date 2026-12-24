@@ -3,6 +3,7 @@
 
 import { openBill } from "/app/bill.js"
 import { openVein } from "/app/liquid.js"
+import { fetchPage, hasPage, here, pathNow, swap } from "/app/pages.js"
 
 const all = (selector, from = document) => [...from.querySelectorAll(selector)]
 const one = (selector, from = document) => from.querySelector(selector)
@@ -457,43 +458,7 @@ function bind() {
   })
 }
 
-// In and out. A page here is the nodes in its body, its style sheet and its script, and it's kept
-// when it's left, so what was typed on it is still there on the way back.
-
-const STYLES = { "/": "/app/home.css", "/blood": "/app/blood.css" }
-const pages = {}
-let here = location.pathname.replace(/\/$|\.html$/g, "") || "/"
-
-const sheet = (path) => one(`link[href="${STYLES[path]}"]`)
-const keep = () => ({ nodes: [...document.body.children].filter((n) => n !== canvas && n.tagName !== "SCRIPT"), title: document.title, scroll: scrollY })
-
-async function fetchPage(path) {
-  if (pages[path]) return pages[path]
-  const response = await fetch(path)
-  if (!response.ok) throw new Error(`${path}: ${response.status}`)
-  const doc = new DOMParser().parseFromString(await response.text(), "text/html")
-  const link = document.createElement("link")
-  link.rel = "stylesheet"
-  link.href = STYLES[path]
-  // It's loaded now and takes effect when the page is swapped in.
-  link.media = "not all"
-  await new Promise((resolve, reject) => {
-    link.onload = resolve
-    link.onerror = reject
-    document.head.append(link)
-  })
-  const nodes = [...doc.body.children].filter((n) => n.tagName !== "SCRIPT").map((n) => document.adoptNode(n))
-  return (pages[path] = { nodes, title: doc.title, scroll: 0, fresh: true })
-}
-
-function swap(path, page) {
-  pages[here] = keep()
-  sheet(path).media = "all"
-  sheet(here).media = "not all"
-  document.body.replaceChildren(...page.nodes, canvas)
-  document.title = page.title
-  here = path
-}
+// In and out
 
 /** The whole window, as places for the drops, and the gap between them. */
 function flood() {
@@ -529,7 +494,7 @@ async function cross(path, x, y) {
     const [page] = await Promise.all([fetchPage(path), document.fonts.load('900 100px "OpenMono Kinky"').catch(() => {})])
     if (calm.matches) {
       if (path === "/") sleep()
-      swap(path, page)
+      swap(path, page, canvas)
       scrollTo({ top: path === "/" ? page.scroll : 0, behavior: "instant" })
       stop()
       if (path === "/blood") {
@@ -549,7 +514,7 @@ async function cross(path, x, y) {
     await cover(x, y)
     if (path === "/") sleep()
     const from = scrollY
-    swap(path, page)
+    swap(path, page, canvas)
     scrollTo({ top: path === "/" ? page.scroll : 0, behavior: "instant" })
     vein.carry(0, scrollY - from)
     scrolled = scrollY
@@ -635,10 +600,10 @@ document.addEventListener("click", (e) => {
   if (link) follow(e, link)
 })
 addEventListener("popstate", () => {
-  const path = location.pathname.replace(/\/$|\.html$/g, "") || "/"
+  const path = pathNow()
   // Links to a part of the same page come through here too.
   if (path === here) return
-  if (busy || !STYLES[path]) location.reload()
+  if (busy || !hasPage(path)) location.reload()
   else cross(path, innerWidth / 2, innerHeight / 2)
 })
 
