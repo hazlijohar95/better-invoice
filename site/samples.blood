@@ -36,6 +36,9 @@ fn sample_invoice() -> invoice.Invoice {
         ("Brand identity", "Logo, colours and type", "1", "4800"),
         ("Packaging artwork", "Three bag sizes", "3", "650"),
         ("Press-ready files", "Per label", "6", "75"),
+        ("Menu boards", "A2, wall mounted", "2", "320"),
+        ("Shelf labels", "Printed and cut", "40", "4"),
+        ("Site visits", "Penang, per day", "4", "500"),
     ] {
         inv.items.push(invoice.Item { name: name.clone(), description: about.clone(), quantity: amount(quantity), unit_price: amount(price) })
     }

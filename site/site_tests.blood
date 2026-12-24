@@ -17,12 +17,27 @@ test "the blog posts load with their titles, headings and dark pictures" {
     }
 }
 
-test "the landing page counts what the app has" {
+test "the landing page says what the app has" {
     let page = home_page("https://x.test")
     let html = page.as_str()
-    for (count, name) in [(invoice.CURRENCIES.len(), "currencies"), (FACES.len(), "typefaces"), (TEMPLATES.len(), "templates"), (invoice.STATUSES.len(), "statuses")] {
-        assert html.contains("<b>$count</b><span>$name</span>")
+    assert html.contains("<b>${invoice.CURRENCIES.len()}</b><span>currencies</span>")
+    // The page names these in words.
+    assert invoice.CURRENCIES.len() == 187
+    assert invoice.STATUSES.len() == 5
+}
+
+test "the form in the hero adds up the way the app does" {
+    let page = home_page("https://x.test")
+    let html = page.as_str()
+    let inv = sample_invoice()
+    inv.items = []
+    for (name, quantity, price, _) in LINES {
+        if name.is_empty() { continue }
+        inv.items.push(invoice.Item { name: name.clone(), description: "", quantity: amount(quantity), unit_price: amount(price) })
     }
+    let total = inv.total_rounded()?
+    assert html.contains("data-copy='total'>${invoice.format_money("MYR", total)[5..]}</b>")
+    assert html.contains(">${invoice.amount_in_words(total, "MYR")}</p>")
 }
 
 test "the sample invoice fits one page in every template and typeface" {

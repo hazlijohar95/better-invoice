@@ -22,18 +22,67 @@ const headings = new IntersectionObserver(
 )
 for (const h of all("h2:has(mark)")) headings.observe(h)
 
-// Try a line: the total on the form is the visitor's own.
-const line = document.querySelector("[data-line]")
+// The form in the hero: what's written on the top sheet comes through on the copies, and the total
+// is the visitor's own. Amounts read as they do in the app.
+const pad = document.querySelector("[data-pad]")
 const money = new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-line.addEventListener("submit", (e) => e.preventDefault())
-line.addEventListener("input", () => {
-  const [quantity, price, tax] = ["quantity", "price", "tax"].map((name) => {
-    const field = line.elements[name]
-    return Math.min(Math.max(field.valueAsNumber || 0, 0), Number(field.max))
+const small = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ")
+const tens = "- - Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split(" ")
+const hundreds = (n) => [
+  ...(n >= 100 ? [small[Math.floor(n / 100)], "Hundred"] : []),
+  ...(n % 100 >= 20 ? [tens[Math.floor((n % 100) / 10)], ...(n % 10 ? [small[n % 10]] : [])] : n % 100 ? [small[n % 100]] : []),
+]
+const inWords = (amount) => {
+  const [whole, fraction] = amount.toFixed(2).split(".")
+  const out = ["Billion", "Million", "Thousand", ""].flatMap((scale, i) => {
+    const group = Math.floor(Number(whole) / 1000 ** (3 - i)) % 1000
+    return group ? [...hundreds(group), scale] : []
   })
-  const total = money.format(quantity * price * (1 + tax / 100))
-  for (const el of all("[data-sum]")) el.textContent = total
+  if (!out.length) out.push("Zero")
+  if (fraction !== "00") out.push("Point", ...[...fraction].map((digit) => small[Number(digit)]))
+  out.push(whole === "1" && fraction === "00" ? "Malaysian Ringgit" : "Malaysian Ringgits", "Only")
+  return out.filter(Boolean).join(" ")
+}
+const copy = (name, text) => {
+  for (const el of all(`[data-copy="${name}"]`)) el.textContent = text
+}
+const number = (name) => {
+  const field = pad.elements[name]
+  return Math.min(Math.max(field.valueAsNumber || 0, 0), Number(field.max))
+}
+// Half a cent rounds up, though 1.005 is stored as a little less.
+const cents = (x) => Math.round(x * 100 + 1e-6) / 100
+const fill = () => {
+  for (const field of pad.elements) copy(field.name, field.value)
+  let subtotal = 0
+  for (const i of [0, 1, 2]) {
+    const amount = number(`quantity${i}`) * number(`price${i}`)
+    subtotal += amount
+    copy(`amount${i}`, amount || pad.elements[`item${i}`].value ? money.format(cents(amount)) : "")
+  }
+  const added = (subtotal * number("tax")) / 100
+  const total = cents(subtotal + added)
+  copy("subtotal", money.format(cents(subtotal)))
+  copy("added", money.format(cents(added)))
+  copy("total", money.format(total))
+  copy("words", inWords(total))
+}
+pad.addEventListener("submit", (e) => e.preventDefault())
+pad.addEventListener("input", fill)
+// Shows the number that was counted when the one typed is out of range.
+pad.addEventListener("change", ({ target }) => {
+  if (target.type !== "number" || target.value === "" || target.validity.valid) return
+  target.value = String(number(target.name))
+  fill()
 })
+// A browser may bring back what was typed before a reload.
+fill()
+
+// A sheet that's folded away can't be typed on.
+const top = all("[name=copy]")
+const fold = () => pad.querySelector(".ply.white").toggleAttribute("inert", !top[0].checked)
+for (const el of top) el.addEventListener("change", fold)
+fold()
 
 // How it works: moves on by itself every ten seconds until someone picks a step. Not on narrow
 // screens, where the steps are stacked and the page would shift under the reader.
