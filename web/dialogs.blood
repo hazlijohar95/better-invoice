@@ -5,7 +5,6 @@ pub enum Dialog {
     None
     Errors
     Import
-    Login
     /// Adding or editing the item in `draft`.
     Item
     /// Choosing the picture for a field of the invoice.
@@ -39,7 +38,6 @@ pub struct Prompt {
 
 fn App.on_prompt(mut app: App, e: Event) {
     match e.name {
-        "login" => { app.prompt.dialog = .Login }
         "errors" => { app.prompt.dialog = .Errors }
         "import" => {
             app.prompt.dialog = .Import

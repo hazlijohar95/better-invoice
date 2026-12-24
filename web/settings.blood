@@ -67,12 +67,12 @@ fn App.theme_setting(app: App) -> str {
 fn App.account_settings(app: App) -> str {
     if app.library.user is .Some(u) {
         let sync = "<input type=\"checkbox\" class=\"switch-input\" role=\"switch\" aria-label=\"Allow Data Sync\" data-input=\"sync\"${when(u.syncs, " checked")}>"
-        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices and images are saved to your account. When it's off, they stay in this browser.", sync)}"
+        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices, images and documents are saved to your account. When it's off, they stay in this browser.", sync)}"
     }
     match app.library.me {
         .Waiting => setting("Checking your account...", "", "")
         .Failed => setting("Your account couldn't be checked", "The server didn't answer.", button("outline", "refresh", "", "Retry"))
-        .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.library.can_sign_in, button("", "login", "", "Login")))
+        .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.library.can_sign_in, app.google_button()))
     }
 }
 

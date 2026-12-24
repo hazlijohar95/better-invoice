@@ -583,3 +583,18 @@ test "logging out takes the account's documents off the screen" {
     tell(mut app, "vault.sent", "z", paper("server", "z", "late.pdf", ""))
     assert app.library.papers.server.is_empty()
 }
+
+test "someone who logged in without sync is offered it" {
+    let app = started("/vault", true)
+    assert !app.view().contains("Sync is off")
+    tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":false},\"canSignIn\":true}")
+    assert app.view().contains("Sync is off") && app.view().contains("data-on=\"sync.on\"")
+    tell(mut app, "sync.on", "", "")
+    assert (asked(app, "http") ?? { return assert false }).value.contains("true")
+    refuse(mut app, "synced", "on", "Offline")
+    assert app.view().contains("Sync is off")
+    tell(mut app, "synced", "on", "")
+    assert app.library.syncs() && !app.view().contains("Sync is off")
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("Sync is on")
+    assert !started("/vault", false).view().contains("Sync is off")
+}

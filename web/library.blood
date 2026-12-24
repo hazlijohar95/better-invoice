@@ -231,6 +231,7 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
                 out.push(bad("Caution! Error Occured!", e.value))
             } else if std.mem.take(mut lib.user) is .Some(u) {
                 lib.user = .Some(invoice.Account { syncs: e.key == "on", ..u })
+                if e.key == "on" { out.push(good("Sync is on", "New invoices and documents go to your account. What's already in this browser stays here until you move it.")) }
             }
         }
         _ => return false

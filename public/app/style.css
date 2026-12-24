@@ -86,6 +86,11 @@ h1, h2, h3 { font-weight: 600; line-height: 1.25; }
 .button.white:hover { background: rgb(255 255 255 / 80%); }
 .button.danger { background: oklch(0.6 0.22 25); color: white; }
 .button.danger:hover { background: oklch(0.54 0.21 25); }
+/* The colours Google asks for on its button. */
+.button.google { height: 36px; border: 1px solid #dadce0; background: white; color: #1f1f1f; box-shadow: none; }
+.button.google:hover { background: #f8f9fa; }
+.dark .button.google { border-color: #8e918f; background: #131314; color: #e3e3e3; }
+.dark .button.google:hover { background: #1f1f20; }
 .button.xs { height: 22px; padding: 0 8px; font-size: 12px; border-radius: var(--radius-sm); }
 .button.square { width: 32px; padding: 0; flex: none; }
 .button:has(input[type="file"]) { position: relative; }
@@ -160,14 +165,17 @@ small.error { color: var(--destructive); }
 .sidebar nav a[aria-current] .icon { color: var(--primary); }
 .dark .sidebar nav a[aria-current] .icon { color: var(--light-primary); }
 .sidebar-foot { display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
-.source { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px; border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--muted-foreground); font-size: 12px; }
-.source:hover { color: var(--foreground); }
+.source { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-md); color: var(--muted-foreground); font-size: 12px; }
+.source:hover { background: var(--accent); color: var(--foreground); }
+.source .icon { width: 15px; height: 15px; }
 .user { height: 44px; padding: 0 6px; justify-content: flex-start; }
 .avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-md); background: color-mix(in oklab, var(--primary) 18%, transparent); color: color-mix(in oklab, var(--primary), var(--ink-mix)); font-size: 12px; font-weight: 600; }
 .who { display: flex; flex-direction: column; flex: 1; min-width: 0; text-align: left; line-height: 1.25; }
 .who > * { overflow: hidden; text-overflow: ellipsis; }
-.login-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-width: 1px; border-radius: var(--radius); background: var(--background); }
-.login-card p, .note { color: var(--muted-foreground); font-size: 12px; }
+.login { display: flex; flex-direction: column; gap: 10px; }
+.login p, .note { padding: 0 8px; color: var(--muted-foreground); font-size: 12px; }
+.sync-off { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; color: var(--muted-foreground); font-size: 12px; }
+.login .google { border-radius: var(--radius); font-size: 13px; }
 
 .screen { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bar { display: flex; align-items: center; gap: 8px; flex: none; height: 48px; padding: 0 14px 0 8px; border-bottom-width: 1px; }
@@ -307,7 +315,6 @@ button.tile:hover { border-color: var(--primary); }
 .modal-body:empty { display: none; }
 .modal-body h3 { font-size: 13px; }
 .modal footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border-top-width: 1px; background: var(--card); }
-.google { display: flex; justify-content: center; padding: 12px; }
 .issues { display: flex; flex-direction: column; gap: 8px; }
 .issues li { padding: 8px 12px; border-left: 3px solid var(--destructive); border-radius: var(--radius-sm); background: var(--card); }
 .issues code { color: var(--muted-foreground); font: 12px var(--mono); }

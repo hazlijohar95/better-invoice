@@ -161,7 +161,11 @@ fn App.handle(mut app: App, e: Event) {
                 app.filter.descending = true
             }
         }
-        "sync" => app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: e.value == "on" })).then("synced", e.value))
+        // The switch in Settings, and the button in the sidebar.
+        "sync" | "sync.on" => {
+            let on = e.name == "sync.on" || e.value == "on"
+            app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on })).then("synced", if on { "on" } else { "off" }))
+        }
         "sign-out" => {
             if app.unsaved() {
                 app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
