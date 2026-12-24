@@ -1,0 +1,11 @@
+/// The blood on `/blood`: the landing page after dark. One body of liquid does every job on it. This
+/// package moves each drop and adds up the invoice; `public/app/blood.js` lights the drops and says
+/// what the visitor is doing.
+Package {
+    name: "liquid"
+    ffi: Ffi { symbols: ["liquid_*"] }
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "decimal", source: .Blood }
+    ]
+}

@@ -1,0 +1,56 @@
+/// `/blood`: the landing page after dark, for people who came to see what Blood can do. The words are
+/// here and can be read as they are. `public/app/blood.js` fills everything marked `data-blood` with
+/// the liquid from the `liquid` package.
+namespace site
+
+const BLOOD_TITLE: str = "Blood Invoice"
+const BLOOD_SUMMARY: str = "The same free invoice maker with considerably more blood. A liquid simulation written in the Blood programming language."
+const BLOOD_LANG: str = "https://blood-lang.org"
+
+/// The client, as on the door of a public toilet.
+const CLIENT: str = "<svg viewBox='0 0 200 400' aria-hidden='true'><path data-fill d='M100 4a36 36 0 1 0 0 72a36 36 0 1 0 0-72zM62 86H138a32 32 0 0 1 32 32V222a13 13 0 0 1-26 0V138h-5V380a17 17 0 0 1-34 0V252h-10V380a17 17 0 0 1-34 0V138h-5V222a13 13 0 0 1-26 0V118a32 32 0 0 1 32-32z'/><g class='face'><path class='eyes' d='M88 34v8M112 34v8'/><path class='crosses' d='M84 34l8 8m0-8l-8 8M108 34l8 8m0-8l-8 8'/><path class='smile' d='M86 53q14 11 28 0'/><path class='flat' d='M88 57h24'/><path class='frown' d='M87 60q13-10 26 0'/></g></svg>"
+
+const HEART: str = "<svg viewBox='0 0 400 440' aria-hidden='true'><path data-fill d='M196 428C112 372 34 304 34 206C34 134 84 96 142 104C166 107 186 116 202 132C222 108 256 94 296 100C350 108 378 154 368 214C356 300 274 368 196 428z'/><path data-stroke='46' d='M190 150C176 72 204 34 252 38C296 42 306 74 300 112'/><path data-stroke='20' d='M222 40L212 4M258 38L262 2'/><path data-stroke='38' d='M124 124V28'/><path data-stroke='30' d='M300 118C330 96 352 90 384 92'/></svg>"
+
+fn blood_page(origin: str, source: str) -> http.SafeHtml {
+    let b = begin(origin, BLOOD_TITLE, BLOOD_SUMMARY, "/blood", "/official/blood-banner.png", "/app/blood.css")
+    b.raw("<header class='crypt-top'><a class='logo' href='/' data-leave><b>Blood Invoice</b> <small>by Better-Accountant</small></a><a class='drain' href='/' data-leave>Drain the page</a></header><main>")
+    b.raw("<section class='scene hero' data-scene='title'><h1 data-blood><span>Blood</span> <span>Invoice</span></h1><div class='hero-foot'><p>The same free invoice maker.<br>Considerably more blood.</p><a class='key' href='$CREATE'>Create an invoice</a><p class='aside'>It's wet. You can touch it.</p></div></section>")
+    push_client(mut b)
+    b.raw("<section class='scene types' data-scene='types'><div class='words'><h2>Two blood types</h2><p>Type PDF is for your client. The letters are real, so it can be searched and copied. Type PNG is for a chat.</p><p>Neither has a watermark. We don't leave stains.</p><div class='pick' role='group' aria-label='File type'><button type='button' aria-pressed='true' data-type='PDF'>PDF</button><button type='button' aria-pressed='false' data-type='PNG'>PNG</button></div></div><div class='vat' data-blood data-fit='PDF' aria-hidden='true'></div></section>")
+    push_circulation(mut b)
+    b.raw("<section class='scene jars' data-scene='jars' id='privacy'><div class='words'><h2>It stays in the body</h2><p>Your invoices are kept in this browser. They don't go anywhere until you log in and open the valve yourself.</p><label class='valve'><input type='checkbox' role='switch'><span>Allow Data Sync</span></label><p class='aside' aria-live='polite'>Off. New invoices are saved in this browser and nowhere else.</p></div><div class='glass' aria-hidden='true'><div class='jar' data-box><b>This browser</b></div><div class='pipe' data-box></div><div class='jar' data-box><b>Your account</b></div></div></section>")
+    b.raw("<section class='scene heart' data-scene='heart'><div class='organ' data-blood>$HEART</div><div class='words'><h2>Written in Blood</h2><p>That's a programming language. It works out where every drop on this page goes next, and it adds up the invoice too. JavaScript lights the drops and tells it where your finger is.</p><dl><div><dt>Drops</dt><dd data-vital='drops'>-</dd></div><div><dt>To move them all once</dt><dd data-vital='step'>-</dd></div><div><dt>The program</dt><dd data-vital='size'>-</dd></div></dl><button class='key' type='button' data-stab>Stab it</button><p class='aside' data-wound aria-live='polite'></p></div>")
+    b.raw("<figure><figcaption>liquid/flow.blood</figcaption><pre tabindex='0'><code>")
+    b.text(source)
+    b.raw("</code></pre></figure></section>")
+    b.raw("<section class='scene doubts' data-scene='doubts' id='questions'><div class='mark' data-blood data-fit='?' aria-hidden='true'></div><div class='words'><h2>Last questions</h2>")
+    for (question, answer) in QUESTIONS { b.raw("<details name='questions'><summary>$question</summary><p>$answer</p></details>") }
+    b.raw("</div></section>")
+    b.raw("<section class='scene paid' data-scene='paid'><h2 data-blood><span>Paid</span></h2><p>That's how this ends, if you send the invoice.</p><div class='keys'><a class='key' href='$CREATE'>Create an invoice</a><a class='drain' href='/' data-leave>Drain the page</a></div></section></main>")
+    b.raw("<footer><p>Moved by <a target='_blank' rel='noreferrer noopener' href='$BLOOD_LANG'>Blood</a>. Built on <a target='_blank' rel='noreferrer noopener' href='$GITHUB'>Invoicely</a>, open source under the MIT licence.</p><p>No clients were harmed.</p></footer><script type='module' src='/app/blood.js'></script></body></html>")
+    b.finish()
+}
+
+fn push_client(mut b: http.HtmlBuf) {
+    b.raw("<section class='scene bleed' data-scene='bleed'><div class='words'><h2>Bleed a client</h2><p>Fill in one line. We add it up and take exactly that much.</p><form class='bill' data-bill aria-label='A sample invoice line'><label class='wide'>For<input name='item' value='Packaging artwork' maxlength='32' autocomplete='off'></label><label>Quantity<input name='quantity' type='number' inputmode='decimal' min='0' max='99' step='any' value='3'></label><label>Price, MYR<input name='price' type='number' inputmode='decimal' min='0' max='9999' step='any' value='650'></label><label>Tax, %<input name='tax' type='number' inputmode='decimal' min='0' max='100' step='any' value='8'></label><output class='wide'><b data-total>MYR 2,106.00</b><span data-words>Two Thousand One Hundred Six Malaysian Ringgits Only</span></output></form></div>")
+    b.raw("<div class='ward'><div class='client' data-blood data-mood='fine'>$CLIENT</div><div class='tray' data-box aria-hidden='true'></div><p class='chart' aria-live='polite'><span data-mood-words></span><small>1 ml per ringgit. This one holds 5,000.</small></p></div></section>")
+}
+
+/// Every currency the app knows. Pointing at one turns the blood into its symbol.
+fn push_circulation(mut b: http.HtmlBuf) {
+    b.raw("<section class='scene circulation' data-scene='circulation'><div class='coin' data-blood data-fit='€' aria-hidden='true'></div><div class='words'><h2>${invoice.CURRENCIES.len()} currencies in circulation</h2><p>One per invoice. Point at any of them.</p><p class='aside' data-currency></p></div><ul class='codes' aria-label='Currencies'>")
+    for c in invoice.CURRENCIES {
+        b.open("li", [("data-symbol", c.symbol.clone()), ("data-name", c.many.clone())])
+        b.text(c.code)
+        b.raw("</li>")
+    }
+    b.raw("</ul></section>")
+}
+
+/// The part of the liquid's source between two marks, for the page to show.
+fn excerpt(source: str, from: str, to: str) -> str {
+    let start = source.find(from) ?? { return "" }
+    let end = source.find_from(to, start) ?? { return "" }
+    source[start..end].trim().replace("\n    ", "\n")
+}

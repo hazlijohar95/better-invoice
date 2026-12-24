@@ -25,6 +25,8 @@ fn write_site(origin: str, posts: [Post]) needs { std.sys.Fs } fails { std.sys.I
     put("$OUT/index.html", home_page(origin).as_str())?
     // `_redirects` serves this one at each of the app's addresses.
     put("$OUT/dashboard.html", app_page(origin).as_str())?
+    let flow = std.sys.Fs.read_text("liquid/flow.blood") ?? ""
+    put("$OUT/blood.html", blood_page(origin, excerpt(flow, "    // Held drops only", "\n}\n")).as_str())?
     put("$OUT/404.html", missing_page(origin).as_str())?
     put("$OUT/blogs.html", blogs_page(origin, posts).as_str())?
     if !std.sys.Fs.exists("$OUT/blog")? { std.sys.Fs.create_dir("$OUT/blog")? }

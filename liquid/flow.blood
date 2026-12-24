@@ -1,0 +1,289 @@
+/// The liquid. Every drop feels its neighbours: crowded drops push apart and near ones hold on to
+/// each other (double density relaxation, from Clavet, Beaudoin and Poulin, 2005). On top of that a
+/// drop is either held, with a place of its own in a shape, or loose, and then it falls and fills
+/// whatever it's in.
+///
+/// Distances are CSS pixels on the page, and speeds are pixels per step of 1/60 s.
+namespace liquid
+
+/// The page reads the first five numbers straight out of memory to draw the drop.
+@derive(Copy, Default)
+@repr(C)
+pub struct Drop {
+    x: f32, y: f32, vx: f32, vy: f32
+    /// 1 is a whole drop. One that has dripped off dries up to 0 and grows back in its place.
+    size: f32
+    /// Where it belongs, and how many steps until it sets off.
+    home_x: f32, home_y: f32, wait: f32
+}
+
+/// What the page wants of the liquid, in the order it's written to memory.
+struct Will {
+    /// About how far apart drops sit at rest.
+    gap: f32
+    /// How hard a drop is held to its place. 0 lets go of it.
+    hold: f32
+    gravity: f32
+    /// How much a drop on its way wanders.
+    wander: f32
+    /// How many drops in a thousand let go each second.
+    drip: f32
+    /// How much a held shape trembles.
+    shiver: f32
+    /// The reader's hand: where it is, how it moved since the last step, and how far it reaches.
+    hand_x: f32, hand_y: f32, hand_vx: f32, hand_vy: f32, hand: f32
+    /// Added to every loose drop's speed: the page scrolling under it.
+    tug_x: f32, tug_y: f32
+    /// A drain at `(sink_x, sink_y)`, off at 0.
+    sink_x: f32, sink_y: f32, sink: f32
+    time: f32
+    /// Drops whose place is above this line are let go, whatever `hold` says: the client's level.
+    level: f32
+}
+const WILL_SIZE: u64 = 18
+
+fn Will.read(v: [f32]) -> Will {
+    Will {
+        gap: std.f32.clamp(v[0], 2.0, 64.0), hold: std.f32.clamp(v[1], 0.0, 0.5), gravity: v[2], wander: v[3], drip: v[4], shiver: v[5]
+        hand_x: v[6], hand_y: v[7], hand_vx: v[8], hand_vy: v[9], hand: v[10]
+        tug_x: v[11], tug_y: v[12], sink_x: v[13], sink_y: v[14], sink: v[15], time: v[16], level: v[17]
+    }
+}
+
+@inline fn Drop.loose(d: Drop, will: Will) -> bool { will.hold == 0.0 || d.home_y < will.level }
+
+/// A box loose drops can be in: left, top, right, bottom. Boxes that overlap are one vessel.
+const BOX_SIZE: u64 = 4
+
+/// No drop goes faster than this many times the gap in a step, or it would jump over its neighbours.
+const RUSH: f32 = 7.0
+
+const BINS: u64 = 8192
+
+fn sq(x: f32) -> f32 { x * x }
+fn unit(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+fn finite(x: f32) -> bool { x - x == 0.0 }
+
+/// Sine and cosine good to about a thousandth of a turn.
+fn wave(a: f32) -> f32 {
+    let t = a * 0.15915494 + 0.5
+    let p = t - std.f32.floor(t) - 0.5
+    let y = p * (8.0f32 - 16.0 * std.f32.abs(p))
+    y * (0.775f32 + 0.225 * std.f32.abs(y))
+}
+
+/// A number in 0..1 that is always the same for the same pair.
+fn speck(x: u64, y: u64) -> f32 { (std.rand.splitmix_word(x, y) >> 40).to_f32() / 16777216.0 }
+
+/// Which bin a place on the page falls in. Far places can share one: drops check the distance anyway.
+@inline @overflow(wrap) fn bin(column: i64, row: i64) -> u64 {
+    ((column.to_u64() * 73) ^ (row.to_u64() * 6151)) & (BINS - 1)
+}
+@inline fn cell(x: f32, reach: f32) -> i64 { std.f32.floor(x / reach).to_i64() }
+
+/// Drops by where they are, as chains: `first` starts each bin's chain and `next` carries it on. Both
+/// hold a drop's number plus one, so 0 ends a chain.
+struct Bins { first: Vec<u32>, next: Vec<u32> }
+
+fn Bins.new(drops: u64) -> Bins { Bins { first: [0u32 for _ in 0..BINS], next: [0u32 for _ in 0..drops] } }
+
+fn Bins.sort(mut b: Bins, drops: [Drop], reach: f32) {
+    for i in 0..BINS { b.first[i] = 0 }
+    for i in 0..drops.len() {
+        let at = bin(cell(drops[i].x, reach), cell(drops[i].y, reach))
+        b.next[i] = b.first[at]
+        b.first[at] = i.to_u32() + 1
+    }
+}
+
+fn let_pass(mut drops: [Drop], mut scratch: [f32], move will: Will, boxes: [f32], steps: u64) {
+    let bins = Bins.new(drops.len())
+    let now = will
+    for _ in 0..steps {
+        step(mut drops, mut scratch, mut bins, now, boxes)
+        now.time += 1.0f32 / 60.0
+    }
+}
+
+/// One step of time.
+fn step(mut drops: [Drop], mut was: [f32], mut bins: Bins, will: Will, boxes: [f32]) {
+    let most = will.gap * RUSH
+    for i in 0..drops.len() {
+        let d = drops[i]
+        was[2 * i] = d.x
+        was[2 * i + 1] = d.y
+        d.urge(will, i)
+        let speed = std.f32.sqrt(sq(d.vx) + sq(d.vy))
+        // Held drops may hurry: they're only passing through.
+        let limit = if d.loose(will) { most } else { most * 2.2 }
+        if speed > limit {
+            d.vx *= limit / speed
+            d.vy *= limit / speed
+        }
+        d.x += d.vx
+        d.y += d.vy
+        drops[i] = d
+    }
+    let reach = will.gap * 2.3
+    bins.sort(drops, reach)
+    for i in 0..drops.len() { crowd(mut drops, bins, i, reach, will) }
+    for i in 0..drops.len() {
+        let d = drops[i]
+        if will.sink == 0.0 && d.loose(will) && boxes.len() >= BOX_SIZE { d.keep_in(boxes, will.gap * 0.55) }
+        d.vx = d.x - was[2 * i]
+        d.vy = d.y - was[2 * i + 1]
+        if !finite(d.vx) || !finite(d.vy) { d = Drop { x: d.home_x, y: d.home_y, vx: 0.0, vy: 0.0, ..d } }
+        drops[i] = d
+    }
+}
+
+/// What a drop wants before its neighbours have a say.
+@inline fn Drop.urge(mut d: Drop, will: Will, i: u64) {
+    let seed = i.to_f32()
+    if will.sink > 0.0 {
+        // Round and round, and down.
+        let dx = will.sink_x - d.x
+        let dy = will.sink_y - d.y
+        let r = std.f32.sqrt(dx * dx + dy * dy) + 1.0
+        let pull = will.sink * (0.35f32 + 90.0 / (r + 60.0))
+        d.vx = d.vx * 0.965 + (dx * 0.62 - dy * 0.78) / r * pull
+        d.vy = d.vy * 0.965 + (dy * 0.62 + dx * 0.78) / r * pull
+        if r < 46.0 { d.size = std.f32.max(0.0, d.size - 0.09) }
+        return
+    }
+    // A hand drags what it touches along and pushes the rest aside.
+    let hx = d.x - will.hand_x
+    let hy = d.y - will.hand_y
+    let h2 = hx * hx + hy * hy
+    let touch = if will.hand > 0.0 { unit(1.0f32 - h2 / sq(will.hand)) } else { 0.0 }
+    if touch > 0.0 {
+        let away = touch * touch * will.gap * 0.42 / (std.f32.sqrt(h2) + 1.0)
+        d.vx += hx * away + (will.hand_vx - d.vx) * touch * 0.16
+        d.vy += hy * away + (will.hand_vy - d.vy) * touch * 0.16
+    }
+    if d.loose(will) {
+        d.wait = 0.0
+        d.size = std.f32.min(1.0, d.size + 0.05)
+        d.vx = (d.vx + will.tug_x) * 0.998
+        d.vy = (d.vy + will.tug_y + will.gravity) * 0.998
+        return
+    }
+    if d.wait > 0.0 {
+        d.wait -= 1.0
+        d.size = std.f32.min(1.0, d.size + 0.03)
+        d.vx *= 0.94
+        d.vy = d.vy * 0.97 + will.gravity * 0.10
+        return
+    }
+    // Below 0 it's falling: `wait` counts back up to the end of its life.
+    if d.wait < 0.0 {
+        d.wait += 1.0
+        // It swells before it lets go.
+        d.vy += will.gravity * if d.wait < -95.0 { 0.03f32 } else { 0.5 }
+        d.size = if d.wait < -95.0 { std.f32.min(2.6, d.size + 0.035) } else { std.f32.max(0.0, d.size - 0.028) }
+        if d.wait >= 0.0 {
+            d.wait = 0.0
+            d = Drop { x: d.home_x, y: d.home_y, vx: 0.0, vy: 0.0, size: 0.0, ..d }
+        }
+        return
+    }
+    d.size = std.f32.min(1.0, d.size + 0.03)
+    let dx = d.home_x - d.x
+    let dy = d.home_y - d.y
+    let r = std.f32.sqrt(dx * dx + dy * dy)
+    // Far away it swims in a slow current, close by it settles.
+    let lost = unit((r - 14.0) / 160.0) * will.wander
+    let flow = wave(d.y * 0.0085 + will.time * 0.9) + wave((d.x + d.y) * 0.0051 - will.time * 0.7)
+    let slack = will.hold * std.f32.min(1.0, 260.0 / (r + 1.0))
+    let drag = 2.0f32 * std.f32.sqrt(slack) * 0.92
+    d.vx += dx * slack - d.vx * std.f32.min(drag, 0.9) + flow * lost
+    d.vy += dy * slack - d.vy * std.f32.min(drag, 0.9) + wave(d.x * 0.0092 - will.time * 1.1) * lost
+    if will.shiver > 0.0 {
+        d.vx += will.shiver * wave(will.time * 41.0 + seed * 2.39 + d.home_y * 0.2)
+        d.vy += will.shiver * wave(will.time * 47.0 + seed * 1.71 + d.home_x * 0.2)
+    }
+    if r < 6.0 && will.drip > 0.0 && speck(i, (will.time * 60.0).to_u64()) * 60000.0 < will.drip {
+        d.wait = -150.0
+        d.vy = 0.1
+    }
+}
+
+/// Puts a loose drop back into the vessel: into whichever box it's least outside of.
+@inline fn Drop.keep_in(mut d: Drop, boxes: [f32], skin: f32) {
+    let best = 1.0e12f32
+    let to_x = d.x
+    let to_y = d.y
+    let i: u64 = 0
+    while i + BOX_SIZE <= boxes.len() {
+        let x = std.f32.max(boxes[i] + skin, std.f32.min(d.x, boxes[i + 2] - skin))
+        let y = std.f32.max(boxes[i + 1] + skin, std.f32.min(d.y, boxes[i + 3] - skin))
+        let off = sq(x - d.x) + sq(y - d.y)
+        if off < best {
+            best = off
+            to_x = x
+            to_y = y
+        }
+        i += BOX_SIZE
+    }
+    d.x = to_x
+    d.y = to_y
+}
+
+const CROWD: u64 = 40
+
+/// Moves drop `i` and its neighbours apart or together. Whatever one gets, the others give, so the
+/// liquid as a whole is never pushed by itself.
+fn crowd(mut drops: [Drop], bins: Bins, i: u64, reach: f32, will: Will) {
+    let d = drops[i]
+    if d.size <= 0.05 || d.wait < 0.0 { return }
+    let column = cell(d.x, reach)
+    let row = cell(d.y, reach)
+    let found = [0u32; 40]
+    let close = [0.0f32; 40]
+    let n: u64 = 0
+    let much = 0.0f32
+    let tight = 0.0f32
+    for v in 0..3i64 {
+        for u in 0..3i64 {
+            let slot = bins.first[bin(column + u - 1, row + v - 1)]
+            // Where drops well up they all share a point. Enough neighbours is enough.
+            while slot != 0 && n < CROWD {
+                let j = slot.to_u64() - 1
+                slot = bins.next[j]
+                let dx = drops[j].x - d.x
+                let dy = drops[j].y - d.y
+                let r2 = dx * dx + dy * dy
+                if r2 >= reach * reach || j == i || drops[j].wait < 0.0 { continue }
+                let q = 1.0f32 - std.f32.sqrt(r2) / reach
+                much += q * q
+                tight += q * q * q
+                found[n] = j.to_u32()
+                close[n] = q
+                n += 1
+            }
+        }
+    }
+    // Held drops only need to keep off each other. Loose ones have to be a liquid.
+    let held = !d.loose(will)
+    let rest = 2.6f32
+    let push = if held { std.f32.max(0.0, much - rest * 1.2) * 0.010 } else { std.f32.max((much - rest) * 0.055, -0.045) } * reach * 0.5
+    let shove = tight * (if held { 0.012f32 } else { 0.060 }) * reach
+    let thick = if held { 0.05f32 } else { 0.03 }
+    let mx = 0.0f32
+    let my = 0.0f32
+    for k in 0..n {
+        let j = found[k].to_u64()
+        let e = drops[j]
+        let q = close[k]
+        let r = (1.0f32 - q) * reach + 0.001
+        let by = (push * q + shove * q * q) * 0.5
+        let sx = (e.x - d.x) / r * by - (e.vx - d.vx) * thick * q * 0.5
+        let sy = (e.y - d.y) / r * by - (e.vy - d.vy) * thick * q * 0.5
+        drops[j].x += sx
+        drops[j].y += sy
+        mx -= sx
+        my -= sy
+    }
+    drops[i].x += mx
+    drops[i].y += my
+}

@@ -1,0 +1,62 @@
+/// Giving every drop a place in the next shape.
+namespace liquid
+
+/// Pairs drops with places so that they hardly cross: both are cut into the same number of upright
+/// strips, left to right, and each strip is matched from top to bottom. A shape then pours into the
+/// next one in streams. There can be any number of places; drops share them out evenly.
+///
+/// `places` is x and y in turn. `spread` is how many steps pass between the first drop setting off and
+/// the last, and with `(from_x, from_y)` finite the places nearest to that point fill up first.
+fn assign(mut drops: [Drop], places: [f32], spread: f32, from_x: f32, from_y: f32) {
+    let count = places.len() / 2
+    let n = drops.len()
+    if n == 0 || count == 0 || n > 65536 || count > 65536 { return }
+    let xs = [d.x for d in drops]
+    let ys = [d.y for d in drops]
+    let px = [places[2 * i] for i in 0..count]
+    let py = [places[2 * i + 1] for i in 0..count]
+    let strips = std.f32.sqrt(n.to_f32() * 0.5).to_u64() + 1
+    let mine = in_strips(xs, ys, strips)
+    let theirs = in_strips(px, py, strips)
+    let (top, bottom) = span(ys)
+    let (new_top, new_bottom) = span(py)
+    let falling = new_top + new_bottom > top + bottom
+    let far = 1.0f32
+    for j in 0..count { far = far.max(sq(px[j] - from_x) + sq(py[j] - from_y)) }
+    for k in 0..n {
+        let i = mine[k]
+        let j = theirs[k * count / n]
+        // Drops that share a place stand next to each other in it.
+        let nudge = if n > count { 1.0f32 } else { 0.0 }
+        drops[i].home_x = px[j] + (speck(i, 1) - 0.5) * nudge
+        drops[i].home_y = py[j] + (speck(i, 2) - 0.5) * nudge
+        // What's lowest falls first; what has to climb goes from the top.
+        let late = if finite(from_x) { std.f32.sqrt((sq(px[j] - from_x) + sq(py[j] - from_y)) / far) } else {
+            let height = (ys[i] - top) / (bottom - top + 1.0)
+            if falling { 1.0f32 - height } else { height }
+        }
+        drops[i].wait = std.f32.floor((late * 0.75 + speck(i, 3) * 0.25) * spread)
+    }
+}
+
+fn span(ys: [f32]) -> (f32, f32) {
+    let low = ys[0]
+    let high = ys[0]
+    for y in ys {
+        low = low.min(y)
+        high = high.max(y)
+    }
+    (low, high)
+}
+
+/// The points' numbers, strip by strip and top to bottom in each. There can be 65,536 of them.
+fn in_strips(xs: [f32], ys: [f32], strips: u64) -> Vec<u64> {
+    let across = [(rank(xs[i]) << 16) | i for i in 0..xs.len()]
+    across.sort()
+    let order = [((k * strips / across.len()) << 48) | (rank(ys[across[k] & 65535]) << 16) | (across[k] & 65535) for k in 0..across.len()]
+    order.sort()
+    [k & 65535 for k in order]
+}
+
+/// A distance as a whole number that sorts the same way.
+fn rank(x: f32) -> u64 { (std.f32.clamp(x + 65536.0, 0.0, 262143.0) * 16.0).to_u64() }

@@ -139,3 +139,19 @@ sync.querySelector("input").addEventListener("change", (e) => {
     ? "On. New invoices are saved to your account, so you can open them anywhere you log in."
     : "Off. New invoices are saved in this browser and nowhere else."
 })
+
+// The way to /blood. What it takes to get there is only loaded by someone who reaches for it.
+const sign = document.querySelector("[data-sign]")
+const reach = () => import("/app/blood.js")
+sign.addEventListener("pointerenter", reach, { once: true })
+sign.addEventListener("click", async (e) => {
+  if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  e.preventDefault()
+  sign.classList.add("bleeding")
+  try {
+    const { follow } = await reach()
+    follow(e, sign)
+  } catch {
+    location.href = sign.href
+  }
+})

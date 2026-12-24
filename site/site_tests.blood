@@ -55,3 +55,18 @@ test "the sample invoice fits one page in every template and typeface" {
         }
     }
 }
+
+test "the page after dark bills its line the way the app does" {
+    let page = blood_page("https://x.test", "drops[j].x += sx")
+    let html = page.as_str()
+    let inv = invoice.Invoice.starter("2026-03-02")
+    inv.items = [invoice.Item { name: "", description: "", quantity: amount("3"), unit_price: amount("650") }]
+    inv.invoice_details.billing_details = [invoice.Rate { label: "Tax", value: amount("8") }]
+    let total = inv.total_rounded()?
+    assert html.contains("name='quantity' type='number' inputmode='decimal' min='0' max='99' step='any' value='3'")
+    assert html.contains("max='9999' step='any' value='650'") && html.contains("max='100' step='any' value='8'")
+    assert html.contains("<b data-total>${invoice.format_money("MYR", total).replace("\u{a0}", " ")}</b>")
+    assert html.contains(">${invoice.amount_in_words(total, "MYR")}</span>")
+    assert html.contains("<code>drops[j].x += sx</code>")
+    assert excerpt("a\n    b\n}\n", "a", "\n}\n") == "a\nb"
+}

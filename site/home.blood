@@ -82,6 +82,10 @@ fn section_head(mut b: http.HtmlBuf, count: str, color: str, tag: str, title: st
     b.raw("<div class='row section-head $color'><p class='count' aria-hidden='true'>( <b>$count</b> / 04 )</p><p class='tag'>$tag</p><h2>$title</h2></div>")
 }
 
+/// The way to `/blood`. It's hidden for now: take `hidden` off to show it, and add `/blood` to the
+/// sitemap.
+const SIGNATURE: str = "<section class='row signature' hidden><p id='sign-here'>To see Blood Invoice, sign here</p><a href='/blood' data-sign aria-describedby='sign-here'><i aria-hidden='true'></i>Sign in blood</a></section>"
+
 fn home_page(origin: str) -> http.SafeHtml {
     let b = begin(origin, TITLE, SUMMARY, "/", BANNER, "/app/home.css")
     b.raw("<header class='top'><div class='row'><a class='logo' href='/'>$MARK<span>Invoice <small>by Better-Accountant</small></span></a><nav aria-label='Sections'><a href='#how'>How it works</a><a href='#page'>The invoice</a><a href='#privacy'>Privacy</a><a href='#questions'>Questions</a></nav>${key("small", "/invoices", "Open app")}</div></header><main>")
@@ -90,7 +94,7 @@ fn home_page(origin: str) -> http.SafeHtml {
     push_sample(mut b)
     push_privacy(mut b)
     push_questions(mut b)
-    b.raw("<section class='ending'><div class='slip'><div class='stub'><p>Remittance slip</p><p data-copy='client'>Harbour Pine Coffee</p><p class='serial'>No. 0001</p></div><div class='tear' aria-hidden='true'></div><div class='slip-body'><h2>Who owes you <mark>money?</mark></h2><p>Write it down properly and send it today.</p>${key("solid", CREATE, "Create an invoice")}<span class='stamp' aria-hidden='true'>Unpaid</span></div></div></section></main>")
+    b.raw("<section class='ending'><div class='slip'><div class='stub'><p>Remittance slip</p><p data-copy='client'>Harbour Pine Coffee</p><p class='serial'>No. 0001</p></div><div class='tear' aria-hidden='true'></div><div class='slip-body'><h2>Who owes you <mark>money?</mark></h2><p>Write it down properly and send it today.</p>${key("solid", CREATE, "Create an invoice")}<span class='stamp' aria-hidden='true'>Unpaid</span></div></div></section>$SIGNATURE</main>")
     push_footer(mut b)
     b.raw("<script type='module' src='/app/home.js'></script></body></html>")
     b.finish()

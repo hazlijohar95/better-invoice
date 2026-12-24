@@ -1,0 +1,52 @@
+namespace liquid
+
+fn at(x: f32, y: f32) -> Drop { Drop { x, y, home_x: x, home_y: y, size: 1.0, ..Drop.default() } }
+
+fn still() -> [f32; 18] {
+    let will = [0.0f32; 18]
+    will[0] = 6.0
+    will[1] = 0.03
+    will[17] = -1.0e9
+    will
+}
+
+fn wait(mut drops: [Drop], will: [f32], boxes: [f32], steps: u64) {
+    let scratch = [0.0f32 for _ in 0..2 * drops.len()]
+    let_pass(mut drops, mut scratch, Will.read(will), boxes, steps)
+}
+
+test "every drop gets to its place" {
+    let drops = [at(0.0, 0.0) for _ in 0..400]
+    let places: Vec<f32> = []
+    for i in 0..400u64 {
+        places.push((i % 20).to_f32() * 8.0)
+        places.push((i / 20).to_f32() * 8.0)
+    }
+    assign(mut drops, places, 20.0, std.f32.NAN, std.f32.NAN)
+    wait(mut drops, still(), [], 400)
+    for d in drops { assert std.f32.abs(d.x - d.home_x) < 3.0 && std.f32.abs(d.y - d.home_y) < 3.0 }
+}
+
+test "loose drops stay in the vessel, wherever they start" {
+    let drops = [at((i % 20).to_f32() * 40.0 - 200.0, (i / 20).to_f32() * 40.0 - 200.0) for i in 0..400u64]
+    let will = still()
+    will[1] = 0.0
+    will[2] = 0.3
+    wait(mut drops, will, [0.0, 0.0, 200.0, 200.0, 190.0, 180.0, 400.0, 200.0], 300)
+    for d in drops { assert d.x > 0.0 && d.x < 400.0 && d.y > 0.0 && d.y < 200.0 }
+}
+
+test "only what's above the level is let go" {
+    let drops = [at(100.0, 100.0), at(100.0, 200.0)]
+    let will = still()
+    will[2] = 0.3
+    will[17] = 150.0
+    wait(mut drops, will, [0.0, 0.0, 400.0, 400.0], 200)
+    assert drops[0].y > 350.0
+    assert std.f32.abs(drops[1].y - 200.0) < 3.0
+}
+
+test "a bill is added up the way the app does it" {
+    assert billed(b"3", b"650", b"8")? == "2106.00\nMYR\u{a0}2,106.00\nTwo Thousand One Hundred Six Malaysian Ringgits Only"
+    assert (billed(b"lots", b"650", b"8") ?? "") == ""
+}

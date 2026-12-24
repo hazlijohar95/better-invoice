@@ -48,6 +48,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `worker` | The TypeScript that Cloudflare runs. It passes requests to the wasm and carries out what it asks for |
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
 | `migrations` | The Postgres tables |
+| `liquid` | The blood on `/blood`: a particle liquid, built to wasm. `public/app/liquid.js` draws it and `public/app/blood.js` runs the page |
 | `web` | The browser app, built to wasm. Holds the state and writes the HTML |
 | `public/app` | The JavaScript a wasm app can't do without: DOM updates, IndexedDB, fetch, files, pointer input |
 | `content/blogs` | Blog posts in Markdown |

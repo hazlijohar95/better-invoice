@@ -7,6 +7,7 @@ build/
 
 # Written by scripts/build.sh
 /public/app/app.wasm
+/public/app/liquid.wasm
 /public/*.html
 /public/blog/
 /public/samples/
