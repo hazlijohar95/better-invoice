@@ -1,0 +1,12 @@
+/// The API as a Cloudflare Worker, built to wasm. `worker/index.ts` is the other half: it carries
+/// out what `Host` asks for.
+Package {
+    name: "edge"
+    ffi: Ffi { symbols: ["cf_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+    deps: [
+        Dep { name: "server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+}

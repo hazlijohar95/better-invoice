@@ -1,0 +1,12 @@
+/// The API: signing in, and everyone's invoices and images. It names the services it needs, and
+/// `edge` gives it Cloudflare's.
+Package {
+    name: "server"
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+}

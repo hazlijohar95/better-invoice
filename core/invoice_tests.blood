@@ -1,0 +1,93 @@
+namespace invoice
+
+test "serials keep their padding and the text around them" {
+    assert next_serial("0001") == "0002"
+    assert next_serial("0099") == "0100"
+    assert next_serial("999") == "1000"
+    assert next_serial("2025-009") == "2025-010"
+    assert next_serial("INV-7/b") == "INV-8/b"
+    assert next_serial("draft") == "0001"
+    assert next_serial("") == "0001"
+    assert next_serial("99999999999999999999999999") == "100000000000000000000000000"
+}
+
+fn record(id: str, status: Status, created: i64) -> Record {
+    let inv = Invoice.starter("2026-12-01")
+    inv.items.push(Item { name: "Work", quantity: decimal.Decimal.ONE, unit_price: decimal.Decimal.ONE_HUNDRED })
+    Record { id: id.clone(), storage: .Local, status, invoice_fields: move inv, created_at: created }
+}
+
+test "a new invoice follows the newest one" {
+    let a = record("a", .Pending, 5)
+    a.invoice_fields.invoice_details.serial_number = "0041"
+    a.invoice_fields.invoice_details.prefix = "ACME-"
+    let b = record("b", .Pending, 3)
+    let next = Invoice.starter("2026-12-24").numbered_after([move a, move b])
+    assert next.number() == "ACME-0042"
+    assert Invoice.starter("2026-12-24").numbered_after([]).number() == "Invoice INV-0001"
+}
+
+test "an invoice saved by invoicely still loads" {
+    let old = r##"{"companyDetails":{"name":"A","address":"","metadata":[{"label":"VAT","value":"1"}],"logo":null,"logoBase64":"x"},
+      "clientDetails":{"name":"B","address":"","metadata":[]},
+      "invoiceDetails":{"theme":{"baseColor":"#635CFF","mode":"dark","template":"vercel","font":"jetbrainsmono"},"currency":"USD","prefix":"P","serialNumber":"9","date":"2025-01-02","dueDate":null,"paymentTerms":"","billingDetails":[{"label":"Tax","value":-7.5,"type":"percentage"}]},
+      "items":[{"name":"i","description":"","quantity":2,"unitPrice":19.99}],"metadata":{"notes":"","terms":"","paymentInformation":[]}}"##
+    let inv = std.json.decode<Invoice>(old)?
+    assert inv.invoice_details.theme.template is .Vercel
+    assert inv.invoice_details.theme.font == .Some(.JetbrainsMono)
+    assert inv.total_rounded()?.to_str() == "36.98"
+    assert std.json.decode<Invoice>(std.json.encode(inv))? == inv
+}
+
+test "issues name the field that's wrong" {
+    let inv = Invoice.starter("2026-02-30")
+    inv.company_details.name = ""
+    inv.company_details.logo = .Some("https://example.com/pixel.png")
+    inv.client_details.metadata.push(Field { label: "", value: "x" })
+    inv.items.push(Item { name: "", quantity: decimal.Decimal.ZERO })
+    let paths: Vec<str> = []
+    for i in inv.issues() { paths.push(i.path.clone()) }
+    assert std.text.join(paths, " ") == "companyDetails.name companyDetails.logo clientDetails.metadata.0.label invoiceDetails.date items.0.name items.0.quantity"
+    assert Invoice.starter("2026-12-24").issues().is_empty()
+}
+
+test "a file name can't hold a path" {
+    let inv = Invoice.starter("2026-12-24")
+    inv.invoice_details.prefix = "../a:"
+    assert inv.file_name("pdf") == "Invoice-..-a-0001.pdf"
+}
+
+test "the dashboard separates currencies and leaves refunds out of the amounts" {
+    let paid = record("1", .Success, 1)
+    paid.paid_day = .Some("2026-11-30")
+    let undated = record("2", .Success, 1)
+    let late = record("3", .Pending, 1)
+    late.invoice_fields.invoice_details.due_date = .Some("2026-12-23")
+    let today = record("4", .Pending, 1)
+    today.invoice_fields.invoice_details.due_date = .Some("2026-12-24")
+    today.invoice_fields.client_details.name = " john  DOE "
+    let expired = record("5", .Expired, 1)
+    let refunded = record("6", .Refunded, 1)
+    let euro = record("7", .Pending, 1)
+    euro.invoice_fields.invoice_details.currency = " eur"
+    let out = dashboard([move paid, move undated, move late, move today, move expired, move refunded, move euro], "2026-12-24", 6, 5)
+    assert out.len() == 2 && out[0].currency == "EUR"
+    let usd = out[1]
+    assert usd.invoice_count == 6
+    assert usd.collected == decimal.Decimal.parse("200")?
+    assert usd.undated_count == 1
+    assert usd.outstanding_count == 3 && usd.overdue_count == 2
+    assert usd.monthly.len() == 6 && usd.monthly[0].month == "2026-07" && usd.monthly[5].month == "2026-12"
+    assert usd.monthly[5].billed == decimal.Decimal.parse("500")?
+    assert usd.monthly[4].collected == decimal.Decimal.ONE_HUNDRED
+    assert usd.clients.len() == 1 && usd.clients[0].invoice_count == 5
+}
+
+test "the server's copy wins a merge" {
+    let local = record("1", .Pending, 1)
+    let server = record("1", .Success, 1)
+    let only = record("2", .Pending, 1)
+    let out = merge_records([move local, move only], [move server])
+    assert out.len() == 2
+    assert out[0].id == "2" && out[1].status is .Success
+}

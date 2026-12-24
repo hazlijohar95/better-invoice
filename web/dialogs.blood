@@ -1,0 +1,251 @@
+/// Opening dialogs, what they do, and the answers they wait for.
+namespace web
+
+fn App.on_dialog(mut app: App, e: Event) {
+    match e.name {
+        "login" => { app.dialog = .Login }
+        "errors" => { app.dialog = .Errors }
+        "import" => { app.dialog = .Import }
+        "item" => {
+            app.dialog = .Item
+            app.draft = ItemDraft {}
+            if app.form is .Some(form) && (try std.num.parse_u64(e.key)).ok() is .Some(row) && row < form.invoice.items.len() {
+                app.draft = ItemDraft.edit(form.invoice.items[row], row)
+            }
+        }
+        "item.field" => {
+            match e.key {
+                "name" => { app.draft.name = e.value.clone() }
+                "description" => { app.draft.description = e.value.clone() }
+                "quantity" => { app.draft.quantity = e.value.clone() }
+                _ => { app.draft.price = e.value.clone() }
+            }
+        }
+        "item.done" => app.finish_item()
+        "pick" => { if kind_of(e.key) is .Some(kind) { app.dialog = .Pick(kind) } }
+        "draw" => { app.dialog = .Draw }
+        "picked" => app.pick(e)
+        "import.pick" => app.import(e)
+        "imported" => {
+            app.busy = false
+            if e.ok && (try std.json.decode<invoice.Record>(e.value)).ok() is .Some(r) {
+                app.fill(r.invoice_fields)
+            } else {
+                app.bad("Could not import the invoice", if e.ok { "It could not be read." } else { e.value.clone() })
+            }
+        }
+        "upload" => app.upload(e)
+        "uploaded" => {
+            app.busy = false
+            if e.ok {
+                app.good("Image uploaded successfully", "")
+                if app.dialog is .Draw { app.dialog = .None }
+                app.load_images()
+                app.load_server_images()
+            } else {
+                app.bad("Failed to upload image", e.value)
+            }
+        }
+        "status" | "transfer" | "delete" | "picture" => {
+            let place = place_of(e.key) ?? { return }
+            match e.name {
+                "status" => { if app.find(place) is .Some(r) { app.dialog = .Status(place.clone(), r.status, "") } }
+                "transfer" => { app.dialog = .Move(place.clone()) }
+                "delete" => { app.dialog = .Delete(place.clone()) }
+                _ => { app.dialog = .DropPicture(place.clone()) }
+            }
+        }
+        "status.field" => {
+            if app.dialog is .Status(place, _, _) && invoice.Status.parse(e.value) is .Some(s) {
+                app.dialog = .Status(place.clone(), s, "")
+            }
+        }
+        "confirm" => app.confirm(e)
+        "confirmed" => app.on_confirmed(e)
+        "transferred" => app.on_transferred(e)
+        "cleaned" => {
+            app.busy = false
+            app.dialog = .None
+            if e.ok {
+                app.good("Invoice moved to server", "The invoice is saved to your account and its local copy has been removed.")
+            } else {
+                app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. Delete it manually instead of moving it again.")
+            }
+            app.load_local()
+            app.load_server()
+        }
+        "sync" => {
+            let on = e.value == "on"
+            app.http("PUT /api/me", std.json.encode(Syncs { syncs: on }), "synced", e.value)
+        }
+        "sign-out" => app.http("POST /api/auth/sign-out", "", "signed-out", "")
+        _ => {}
+    }
+}
+
+fn App.finish_item(mut app: App) {
+    let item = app.draft.finish() ?? { return }
+    if std.mem.take(mut app.form) is .Some(open) {
+        let form = open
+        if app.draft.row is .Some(i) && i < form.invoice.items.len() {
+            form.invoice.items[i] = move item
+        } else {
+            form.invoice.items.push(move item)
+        }
+        form.check()
+        app.form = .Some(move form)
+    }
+    app.dialog = .None
+    app.draw_soon("0")
+}
+
+/// Puts a picture in the invoice as a data URL. One from the server is fetched first.
+fn App.pick(mut app: App, e: Event) {
+    let kind = if app.dialog is .Pick(k) { k } else { return }
+    if !e.ok {
+        app.bad("Could not load the image", e.value)
+        return
+    }
+    let url = e.value.clone()
+    if place_of(e.key) is .Some(place) {
+        for p in app.pictures {
+            if p.id == place.id && p.storage == place.storage { url = p.url.clone() }
+        }
+        if place.storage is .Server {
+            app.run(Command { name: "image", key: url, then: "picked" })
+            return
+        }
+    }
+    if std.mem.take(mut app.form) is .Some(open) {
+        let form = open
+        form.set("companyDetails.${kind.name()}", url)
+        app.form = .Some(move form)
+    }
+    app.dialog = .None
+    app.draw_soon("0")
+}
+
+fn App.import(mut app: App, e: Event) {
+    let place = place_of(e.key) ?? { return }
+    if app.busy { return }
+    if place.storage is .Server {
+        app.busy = true
+        app.http("GET /api/invoices/${place.id}", "", "imported", "")
+    } else if app.find(place) is .Some(r) {
+        app.fill(r.invoice_fields)
+    }
+}
+
+/// Replaces what's in the form. It still saves to wherever the form's own invoice is.
+fn App.fill(mut app: App, inv: invoice.Invoice) {
+    let saved: Option<Place> = if app.form is .Some(form) { form.saved.clone() } else { .None }
+    app.dialog = .None
+    app.edit(inv.clone(), saved)
+}
+
+fn App.upload(mut app: App, e: Event) {
+    let kind = kind_of(e.key) ?? { return }
+    if app.busy { return }
+    if !e.ok {
+        app.bad("Failed to upload image", e.value)
+        return
+    }
+    if !invoice.is_image_url(e.value) {
+        app.bad("Failed to upload image", "Only PNG and JPG images can be used.")
+        return
+    }
+    let start = e.value.find(",") ?? 0
+    if (e.value.len() - start) / 4 * 3 > kind.limit() {
+        app.bad("Failed to upload image", "It must be smaller than ${kind.limit() / 1000} KB.")
+        return
+    }
+    app.busy = true
+    if app.target() is .Server {
+        app.http("POST /api/images", std.json.encode(NewPicture { kind: kind.name(), url: e.value.clone() }), "uploaded", "")
+    } else {
+        app.put(IMAGES, std.json.encode(LocalPicture { id: e.id.clone(), kind: kind.name(), created_at: e.now, base64: e.value.clone() }), "uploaded", "")
+    }
+}
+
+/// The main button of the open dialog.
+fn App.confirm(mut app: App, e: Event) {
+    if app.busy { return }
+    match app.dialog {
+        .Status(place, status, _) => {
+            let r = app.find(place) ?? { return }
+            let at = place.clone()
+            let new = status
+            if r.status == new {
+                app.dialog = .Status(move at, new, "Try updating to a different status. Current status is same as the new status.")
+                return
+            }
+            app.busy = true
+            if at.storage is .Server {
+                app.http("PUT /api/invoices/${at.id}/status", std.json.encode(NewStatus { status: new }), "confirmed", "status")
+            } else {
+                r.status = new
+                r.paid_at = if new is .Success { .Some(e.now) } else { .None }
+                r.updated_at = e.now
+                app.put(INVOICES, std.json.encode(r), "confirmed", "status")
+            }
+        }
+        .Move(place) => {
+            let r = app.find(place) ?? { return }
+            if !app.syncs() { return }
+            app.busy = true
+            let made = NewInvoice { invoice_fields: r.invoice_fields.clone(), status: r.status, paid_at: r.paid_at }
+            app.http("POST /api/invoices", std.json.encode(made), "transferred", r.id)
+        }
+        .Delete(place) => {
+            let at = place.clone()
+            app.busy = true
+            if at.storage is .Server {
+                app.http("DELETE /api/invoices/${at.id}", "", "confirmed", "delete")
+            } else {
+                app.run(Command { name: "db.delete", key: INVOICES, value: at.id.clone(), then: "confirmed", tag: "delete" })
+            }
+        }
+        .DropPicture(place) => {
+            let at = place.clone()
+            app.busy = true
+            if at.storage is .Server {
+                app.http("DELETE /api/images/${at.id}", "", "confirmed", "picture")
+            } else {
+                app.run(Command { name: "db.delete", key: IMAGES, value: at.id.clone(), then: "confirmed", tag: "picture" })
+            }
+        }
+        _ => {}
+    }
+}
+
+fn App.on_confirmed(mut app: App, e: Event) {
+    app.busy = false
+    let failure: str = match e.key { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", _ => "Failed to delete image" }
+    if !e.ok {
+        app.bad(failure, e.value)
+        return
+    }
+    app.dialog = .None
+    match e.key {
+        "status" => app.good("Status updated successfully!", "The status of the invoice has been updated successfully.")
+        "delete" => app.good("Invoice deleted successfully!", "")
+        _ => {
+            app.good("Image deleted successfully", "")
+            app.load_images()
+            app.load_server_images()
+            return
+        }
+    }
+    app.load_local()
+    app.load_server()
+}
+
+/// The server has the invoice; only now does the copy in this browser go.
+fn App.on_transferred(mut app: App, e: Event) {
+    if !e.ok {
+        app.busy = false
+        app.bad("Could not move invoice to server", "${e.value} Your local invoice has been kept.")
+        return
+    }
+    app.run(Command { name: "db.delete", key: INVOICES, value: e.key.clone(), then: "cleaned" })
+}

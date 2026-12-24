@@ -1,0 +1,38 @@
+/// The number a new invoice gets.
+namespace invoice
+
+/// Adds one to the last run of digits, keeping its padding and the text around it: `0099` becomes
+/// `0100` and `2025-009` becomes `2025-010`. A serial with no digits starts over at `0001`.
+pub fn next_serial(serial: str) -> str {
+    let end = serial.len()
+    while end > 0 && !std.text.is_ascii_digit(serial.byte(end - 1)) { end -= 1 }
+    if end == 0 { return "0001" }
+    let start = end
+    while start > 0 && std.text.is_ascii_digit(serial.byte(start - 1)) { start -= 1 }
+
+    let digits: Vec<u8> = std.bytes.of_str(serial[start..end])
+    let i = digits.len()
+    let carry = true
+    while carry && i > 0 {
+        i -= 1
+        carry = digits[i] == '9'
+        digits[i] = if carry { '0' } else { digits[i] + 1 }
+    }
+    let head: str = if carry { "1" } else { "" }
+    "${serial[0..start]}$head${std.text.from_utf8_lossy(digits)}${serial[end..]}"
+}
+
+/// A new invoice that carries on from the one created last, wherever that one is stored.
+pub fn Invoice.numbered_after(move inv: Invoice, records: [Record]) -> Invoice {
+    let last: Option<u64> = .None
+    for i in 0..records.len() {
+        let newer = if last is .Some(l) { records[i].created_at > records[l].created_at } else { true }
+        if newer { last = .Some(i) }
+    }
+    if last is .Some(l) {
+        let from = records[l].invoice_fields.invoice_details
+        inv.invoice_details.prefix = from.prefix.clone()
+        inv.invoice_details.serial_number = next_serial(from.serial_number)
+    }
+    inv
+}

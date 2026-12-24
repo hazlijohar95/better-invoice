@@ -1,0 +1,11 @@
+/// `grants` are what the packages behind our dependencies may use: http reads certificates and
+/// opens sockets, the database the tests use opens files.
+Workspace {
+    members: ["core", "paper", "server", "edge", "site", "web"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

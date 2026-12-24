@@ -1,0 +1,130 @@
+/// The pieces every screen is made of. Text that people wrote goes through `esc`.
+///
+/// The page turns these attributes into events: `data-on` on a click, `data-input` on typing or
+/// choosing, `data-file` on picking a file, `data-submit` on a form.
+namespace web
+
+fn esc(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn icon(name: str) -> str { "<svg class=\"icon\" aria-hidden=\"true\"><use href=\"/app/icons.svg#$name\"/></svg>" }
+
+/// `look` is any of the button classes: `secondary`, `outline`, `ghost`, `danger`, `xs`, `square`.
+fn button(look: str, event: str, key: str, inner: str) -> str {
+    "<button type=\"button\" class=\"button $look\" data-on=\"$event\" data-key=\"${esc(key)}\">$inner</button>"
+}
+
+/// A button that is only an icon, with its name for people who can't see it.
+fn icon_button(look: str, event: str, key: str, picture: str, name: str) -> str {
+    "<button type=\"button\" class=\"button square $look\" data-on=\"$event\" data-key=\"${esc(key)}\" aria-label=\"${esc(name)}\" title=\"${esc(name)}\">${icon(picture)}</button>"
+}
+
+fn badge(look: str, inner: str) -> str { "<span class=\"badge $look\">$inner</span>" }
+
+fn when(on: bool, text: str) -> str { if on { text.clone() } else { "" } }
+
+struct Input {
+    label: str
+    path: str
+    value: str
+    placeholder: str = ""
+    hint: str = ""
+    optional: bool = false
+    kind: str = "text"
+    event: str = "field"
+}
+
+fn issue_at(issues: [invoice.Issue], path: str) -> str {
+    for i in issues {
+        if i.path == path { return i.message.clone() }
+    }
+    ""
+}
+
+/// What stands under a field: what's wrong with it, or else its hint.
+fn below(error: str, hint: str) -> str {
+    if !error.is_empty() { return "<small class=\"error\">${icon("triangle-alert")}${esc(error)}</small>" }
+    if !hint.is_empty() { return "<small>${icon("info")}$hint</small>" }
+    ""
+}
+
+fn Input.view(f: Input, issues: [invoice.Issue]) -> str {
+    let error = issue_at(issues, f.path)
+    let state = "data-input=\"${f.event}\" data-key=\"${f.path}\" placeholder=\"${esc(f.placeholder)}\"${when(!error.is_empty(), " aria-invalid=\"true\"")}"
+    let control = if f.kind == "area" {
+        "<textarea rows=\"3\" $state>${esc(f.value)}</textarea>"
+    } else {
+        let mode: str = if f.kind == "number" { "text\" inputmode=\"decimal" } else { f.kind }
+        "<input type=\"$mode\" $state value=\"${esc(f.value)}\">"
+    }
+    "<label class=\"field\"><span>${f.label}${when(f.optional, badge("xs", "Optional"))}</span>$control${below(error, f.hint)}</label>"
+}
+
+fn option(value: str, label: str, chosen: str) -> str {
+    "<option value=\"${esc(value)}\"${when(value == chosen, " selected")}>${esc(label)}</option>"
+}
+
+fn picker(event: str, key: str, name: str, options: str) -> str {
+    "<select data-input=\"$event\" data-key=\"$key\" aria-label=\"$name\">$options</select>"
+}
+
+/// The label and value rows of a list, with a button to add one.
+fn rows_view(title: str, path: str, rows: [invoice.Field], issues: [invoice.Issue]) -> str {
+    let out = "<div class=\"rows\"><strong>$title</strong>"
+    for i in 0..rows.len() {
+        out.push("<div class=\"row\">")
+        out.push(Input { label: "Label", path: "$path.$i.label", value: rows[i].label.clone(), placeholder: "Label" }.view(issues))
+        out.push(Input { label: "Value", path: "$path.$i.value", value: rows[i].value.clone(), placeholder: "Value" }.view(issues))
+        out.push(icon_button("danger", "remove", "$path.$i", "trash", "Remove this field"))
+        out.push("</div>")
+    }
+    out.push(button("outline", "add", path, "${icon("plus")}Add New Field"))
+    out.push("</div>")
+    out
+}
+
+/// A section that folds. The page keeps whether it's open.
+fn fold(picture: str, title: str, inner: str) -> str {
+    "<details class=\"fold\" open><summary>${icon(picture)}<span>$title</span>${icon("chevron-down")}</summary><div class=\"fold-body\">$inner</div></details>"
+}
+
+/// A button whose panel opens next to it. `id` must be unique on the screen.
+fn menu(id: str, look: str, label: str, name: str, items: str) -> str {
+    "<button type=\"button\" class=\"button $look\" popovertarget=\"$id\" aria-label=\"${esc(name)}\">$label</button><div popover id=\"$id\" class=\"menu\">$items</div>"
+}
+
+fn menu_item(event: str, key: str, picture: str, label: str) -> str {
+    "<button type=\"button\" data-on=\"$event\" data-key=\"${esc(key)}\">${icon(picture)}<span>$label</span></button>"
+}
+
+fn empty(picture: str, title: str, text: str, action: str) -> str {
+    "<div class=\"empty\">${icon(picture)}<h2>$title</h2><p>${esc(text)}</p>$action</div>"
+}
+
+fn alert(look: str, title: str, text: str) -> str {
+    "<div class=\"alert $look\" role=\"alert\"><strong>$title</strong><p>$text</p></div>"
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn month_number(day: str) -> Option<u64> {
+    if day.len() < 7 { return .None }
+    let n = std.num.parse_u64(day[5..7]) ?? { return .None }
+    if n >= 1 && n <= 12 { .Some(n - 1) } else { .None }
+}
+
+/// `2026-12-24` as `Dec 24, 2026`.
+fn day_text(day: str) -> str {
+    if day.len() != 10 { return "–" }
+    let m = month_number(day) ?? { return "–" }
+    "${MONTHS[m][0..3]} ${std.num.parse_u64(day[8..10]) ?? 0}, ${day[0..4]}"
+}
+
+/// `2026-12` as `December 2026`.
+fn month_text(month: str) -> str {
+    let m = month_number(month) ?? { return month.clone() }
+    "${MONTHS[m]} ${month[0..4]}"
+}
+
+fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }

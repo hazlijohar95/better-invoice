@@ -1,0 +1,14 @@
+/// Writes the pages that are the same for everyone into `public/`, where Cloudflare serves them
+/// without running any code.
+Package {
+    name: "site"
+    entry: "site.main"
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "paper" }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+}

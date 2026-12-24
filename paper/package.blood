@@ -1,0 +1,11 @@
+/// Lays an invoice out on A4 pages and writes them as PDF or SVG. Pure: fonts and images come in
+/// as bytes.
+Package {
+    name: "paper"
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_caps: [.Fs]
+}

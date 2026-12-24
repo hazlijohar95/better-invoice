@@ -1,0 +1,158 @@
+/// The figures on the dashboard, one set per currency: amounts in different currencies are never
+/// added together.
+namespace invoice
+
+/// What was invoiced and what was paid in one `YYYY-MM` month.
+@derive(Eq)
+pub struct MonthFigures {
+    pub month: str
+    pub billed: decimal.Decimal
+    pub collected: decimal.Decimal
+}
+
+@derive(Eq)
+pub struct ClientFigures {
+    pub key: str
+    pub name: str
+    pub address: str
+    pub invoice_count: u64
+    pub billed: decimal.Decimal
+    pub collected: decimal.Decimal
+    pub outstanding: decimal.Decimal
+}
+
+@derive(Eq)
+pub struct CurrencyFigures {
+    pub currency: str
+    pub invoice_count: u64 = 0
+    pub collected: decimal.Decimal = decimal.Decimal.ZERO
+    pub outstanding: decimal.Decimal = decimal.Decimal.ZERO
+    /// The part of `outstanding` that's past its due date or marked expired.
+    pub overdue: decimal.Decimal = decimal.Decimal.ZERO
+    pub collected_count: u64 = 0
+    pub outstanding_count: u64 = 0
+    pub overdue_count: u64 = 0
+    /// Paid invoices with no payment date. They count as collected but belong to no month.
+    pub undated_count: u64 = 0
+    /// Invoices whose total is too large to calculate. They're in no amount.
+    pub uncounted: u64 = 0
+    pub monthly: Vec<MonthFigures> = []
+    pub clients: Vec<ClientFigures> = []
+}
+
+/// Both lists as one. An invoice in both is the server's.
+pub fn merge_records(local: [Record], server: [Record]) -> Vec<Record> {
+    let out: Vec<Record> = []
+    for r in local {
+        if !std.slice.any(server, { s => s.id == r.id }) { out.push(r.clone()) }
+    }
+    for r in server { out.push(r.clone()) }
+    out
+}
+
+fn squeeze(text: str) -> str {
+    let words: Vec<str> = []
+    for w in text.replace("\n", " ").replace("\t", " ").split(" ") {
+        if !w.is_empty() { words.push(std.text.lower(w)) }
+    }
+    std.text.join(words, " ")
+}
+
+/// The `count` months ending with the one `today` is in, oldest first, as `YYYY-MM`.
+pub fn months_ending(today: str, count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let day = std.time.parse_date(today) ?? { return out }
+    let first = std.time.date(day.year, day.month, 1) ?? { return out }
+    for i in 0..count {
+        let month = std.time.add_months(first, 0 - (count - 1 - i).to_i64())
+        out.push(std.time.format_date(month)[0..7].clone())
+    }
+    out
+}
+
+fn sum(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
+
+/// Refunded invoices are counted but add to no amount. The totals and the clients cover all time;
+/// only `monthly` is limited to `months`.
+pub fn dashboard(records: [Record], today: str, months: u64, client_limit: u64) -> Vec<CurrencyFigures> {
+    let out: Vec<CurrencyFigures> = []
+    let window = months_ending(today, months)
+    for r in records {
+        let d = r.invoice_fields.invoice_details
+        let code = std.text.upper(d.currency.trim())
+        let at = out.find_index({ f => f.currency == code }) ?? out.len()
+        if at == out.len() {
+            let monthly: Vec<MonthFigures> = []
+            for m in window {
+                monthly.push(MonthFigures { month: m.clone(), billed: decimal.Decimal.ZERO, collected: decimal.Decimal.ZERO })
+            }
+            out.push(CurrencyFigures { currency: move code, monthly: move monthly })
+        }
+        out[at].invoice_count += 1
+        if r.status is .Refunded { continue }
+        let amount = r.invoice_fields.total_rounded() ?? {
+            out[at].uncounted += 1
+            continue
+        }
+
+        let paid = r.status is .Success
+        if paid {
+            out[at].collected = sum(out[at].collected, amount)
+            out[at].collected_count += 1
+            if r.paid_day is .Some(day) {
+                for m in mut out[at].monthly {
+                    if day.starts_with(m.month) { m.collected = sum(m.collected, amount) }
+                }
+            } else {
+                out[at].undated_count += 1
+            }
+        } else {
+            out[at].outstanding = sum(out[at].outstanding, amount)
+            out[at].outstanding_count += 1
+            let late = if d.due_date is .Some(due) { is_day(due) && std.text.cmp(due, today) is .Less } else { false }
+            if late || r.status is .Expired {
+                out[at].overdue = sum(out[at].overdue, amount)
+                out[at].overdue_count += 1
+            }
+        }
+        for m in mut out[at].monthly {
+            if d.date.starts_with(m.month) { m.billed = sum(m.billed, amount) }
+        }
+        add_client(mut out[at].clients, r.invoice_fields.client_details, amount, paid)
+    }
+    for f in mut out {
+        f.clients.sort_by { a, b => client_order(a, b) }
+        f.clients.truncate(client_limit)
+    }
+    out.sort_by { a, b => std.text.cmp(a.currency, b.currency) }
+    out
+}
+
+fn add_client(mut clients: Vec<ClientFigures>, client: Client, amount: decimal.Decimal, paid: bool) {
+    let key = "${squeeze(client.name)}\n${squeeze(client.address)}"
+    let at = clients.find_index({ c => c.key == key }) ?? clients.len()
+    if at == clients.len() {
+        clients.push(ClientFigures {
+            key: move key
+            name: client.name.trim()
+            address: client.address.trim()
+            invoice_count: 0
+            billed: decimal.Decimal.ZERO
+            collected: decimal.Decimal.ZERO
+            outstanding: decimal.Decimal.ZERO
+        })
+    }
+    clients[at].invoice_count += 1
+    clients[at].billed = sum(clients[at].billed, amount)
+    if paid {
+        clients[at].collected = sum(clients[at].collected, amount)
+    } else {
+        clients[at].outstanding = sum(clients[at].outstanding, amount)
+    }
+}
+
+fn client_order(a: ClientFigures, b: ClientFigures) -> Ordering {
+    let by_amount = decimal.Decimal.cmp(b.billed, a.billed)
+    if !(by_amount is .Equal) { return by_amount }
+    std.text.cmp(a.key, b.key)
+}

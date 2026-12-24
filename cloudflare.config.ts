@@ -1,0 +1,27 @@
+import { bindings, defineConfig, triggers } from "cf/config";
+import * as entrypoint from "./worker/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+	accountId: "9c006d850453ab5c068f5688d138521b",
+	worker: {
+		name: "invoicely",
+		compatibilityDate: "2026-11-17",
+		entrypoint,
+		// A route, not a custom domain: the domain's redirect rules and DNS records stay as they are.
+		triggers: [triggers.fetch({ pattern: "better-accountant.com/*", zone: "better-accountant.com" })],
+		// One address only: sign-in returns to the address it started from, and Google has to know it.
+		workersDev: false,
+		previewUrls: false,
+		env: {
+			DATABASE_URL: bindings.secret(),
+			GOOGLE_CLIENT_ID: bindings.secret(),
+			GOOGLE_CLIENT_SECRET: bindings.secret(),
+		},
+		assets: {
+			notFoundHandling: "404-page",
+			// Without this a sign-in, which is a page load, would get the 404 page.
+			runWorkerFirst: ["/api/*"],
+		},
+		observability: { enabled: true },
+	},
+});

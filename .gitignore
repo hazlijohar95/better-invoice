@@ -1,0 +1,15 @@
+.blood/
+.cloudflare/
+node_modules/
+.pnpm-store/
+build/
+.env
+
+# Written by scripts/build.sh
+/public/app/app.wasm
+/public/*.html
+/public/blog/
+/public/samples/
+/public/robots.txt
+/public/sitemap.xml
+/worker/api.wasm

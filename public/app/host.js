@@ -1,0 +1,361 @@
+// Runs the app, which is written in Blood and built to app.wasm. The app holds all the state and
+// writes all the HTML; this file sends it what happened and carries out what it asks for.
+
+import { morphChildren } from "./morph.js"
+import { all, dayOf, put, remove, withDays } from "./store.js"
+
+const root = document.getElementById("app")
+const REPLY = 0
+const FILE = 1
+
+const { instance } = await WebAssembly.instantiateStreaming(fetch("/app/app.wasm"), {})
+const wasm = instance.exports
+wasm.__wasm_call_ctors?.()
+const app = wasm.inv_new()
+
+/** Copies each value into wasm memory for the length of one call. */
+function withBytes(values, call) {
+  const at = values.map((v) => wasm.blood_alloc(v.length, 16) >>> 0)
+  // Taken after the last allocation: growing the memory detaches earlier views of it.
+  values.forEach((v, i) => new Uint8Array(wasm.memory.buffer, at[i], v.length).set(v))
+  try {
+    return call(...at.flatMap((p, i) => [p, values[i].length]))
+  } finally {
+    at.forEach((p, i) => wasm.blood_free(p, values[i].length))
+  }
+}
+
+function read(which, size) {
+  if (!size) return new Uint8Array()
+  const at = wasm.blood_alloc(size, 16) >>> 0
+  wasm.inv_read(app, which, at, size)
+  const bytes = new Uint8Array(wasm.memory.buffer, at, size).slice()
+  wasm.blood_free(at, size)
+  return bytes
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function send(name, { key = "", value = "", ok = true } = {}) {
+  const now = Date.now()
+  const event = encoder.encode(JSON.stringify({ name, key, value, ok, now, today: dayOf(now), id: crypto.randomUUID() }))
+  const size = withBytes([event], (at, length) => wasm.inv_send(app, at, length)) >>> 0
+  if (!size) throw new Error(`The app could not read the event ${name}`)
+  const reply = JSON.parse(decoder.decode(read(REPLY, size)))
+  document.title = reply.title
+  const next = document.createElement("template")
+  next.innerHTML = reply.html
+  morphChildren(root, next.content)
+  for (const d of root.querySelectorAll("dialog[data-modal]:not([open])")) d.showModal()
+  for (const b of root.querySelectorAll("[data-theme-switch]")) b.setAttribute("aria-checked", String(document.documentElement.classList.contains("dark")))
+  for (const command of reply.commands) carryOut(command, reply.pages)
+}
+
+// Commands
+
+const timers = new Map()
+
+const commands = {
+  "db.all": async ({ key }) => JSON.stringify(await all(key)),
+  "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
+  "db.delete": async ({ key, value }) => (await remove(key, value), ""),
+  http: request,
+  image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
+  fonts: loadFonts,
+  later({ key, value }) {
+    clearTimeout(timers.get(key))
+    timers.set(key, setTimeout(() => send(key), Number(value)))
+  },
+  go({ key }) {
+    history.pushState(null, "", key)
+    send("go", { key })
+  },
+  toast: ({ key, value, tag }) => toast(key, value, tag),
+  show: (_, pages) => showPages(pages),
+  pdf({ key, value }) {
+    const file = new File([read(FILE, wasm.inv_file_size(app) >>> 0)], value, { type: "application/pdf" })
+    if (key === "view-pdf") openFile(file)
+    else saveFile(file, value)
+  },
+  png: ({ value }, pages) => savePictures(pages, value),
+}
+
+async function carryOut(command, pages) {
+  let answer
+  try {
+    answer = { ok: true, value: (await commands[command.name](command, pages)) ?? "" }
+  } catch (error) {
+    console.error(error)
+    answer = { ok: false, value: error instanceof Error ? error.message : String(error) }
+    // Nothing is waiting for the answer, or asking again would fail the same way.
+    if (!command.then || command.name === "fonts") return toast("bad", "Something went wrong", answer.value)
+  }
+  if (command.then) send(command.then, { key: command.tag, ...answer })
+}
+
+async function checked(response) {
+  if (response.ok) return response
+  const problem = await response.json().catch(() => null)
+  throw new Error(problem?.message ?? `The server answered ${response.status}.`)
+}
+
+async function request({ key, value }) {
+  const [method, path] = key.split(" ")
+  const response = await fetch(path, {
+    method,
+    headers: value ? { "Content-Type": "application/json" } : {},
+    body: value || undefined,
+  }).catch(() => {
+    throw new Error("The server could not be reached.")
+  })
+  const text = await (await checked(response)).text()
+  if (method !== "GET" || !path.startsWith("/api/invoices")) return text
+  const found = JSON.parse(text)
+  return JSON.stringify(Array.isArray(found) ? found.map(withDays) : withDays(found))
+}
+
+async function loadFonts({ key }) {
+  await Promise.all(
+    key.split("\n").map(async (file) => {
+      const bytes = new Uint8Array(await (await checked(await fetch(`/fonts/${file}`))).arrayBuffer())
+      const added = withBytes([encoder.encode(file), bytes], (name, nameSize, at, size) => wasm.inv_font(app, name, nameSize, at, size))
+      if (!added) throw new Error(`The font ${file} could not be read.`)
+    }),
+  )
+}
+
+function dataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+}
+
+// The preview
+
+function showPages(pages) {
+  const preview = document.getElementById("preview")
+  if (preview) preview.innerHTML = pages.join("")
+}
+
+function saveFile(file, name) {
+  const link = document.createElement("a")
+  link.href = URL.createObjectURL(file)
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+}
+
+function openFile(file) {
+  const url = URL.createObjectURL(file)
+  if (!window.open(url, "_blank")) toast("bad", "The PDF was blocked", "Allow pop-ups for this site, or download the PDF.")
+  setTimeout(() => URL.revokeObjectURL(url), 600_000)
+}
+
+/** One PNG for each page, at three times the size of the page on screen. */
+async function savePictures(pages, name) {
+  for (const [i, svg] of pages.entries()) {
+    const picture = new Image()
+    picture.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }))
+    await picture.decode()
+    const canvas = document.createElement("canvas")
+    canvas.width = 595 * 3
+    canvas.height = 842 * 3
+    canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height)
+    URL.revokeObjectURL(picture.src)
+    const blob = await new Promise((done) => canvas.toBlob(done, "image/png"))
+    if (!blob) throw new Error("This browser could not make the picture.")
+    saveFile(blob, pages.length > 1 ? name.replace(/\.png$/, `-${i + 1}.png`) : name)
+  }
+}
+
+// Messages
+
+const toasts = document.createElement("div")
+toasts.className = "toasts"
+toasts.setAttribute("role", "status")
+toasts.popover = "manual"
+document.body.append(toasts)
+
+function toast(look, title, text) {
+  const box = document.createElement("div")
+  box.className = `toast ${look}`
+  const strong = document.createElement("strong")
+  strong.textContent = title
+  box.append(strong)
+  if (text) {
+    const p = document.createElement("p")
+    p.textContent = text
+    box.append(p)
+  }
+  toasts.append(box)
+  // Shown again so that it's above a dialog opened since.
+  if (toasts.matches(":popover-open")) toasts.hidePopover()
+  toasts.showPopover()
+  setTimeout(() => box.remove(), look === "bad" ? 8000 : 4000)
+}
+
+// Events
+
+const APP_PATH = /^\/(dashboard|invoices|assets|create\/invoice|edit\/(local|server)\/[^/]+)$/
+
+document.addEventListener("click", (e) => {
+  if (!(e.target instanceof Element)) return
+  const link = e.target.closest("a[href]")
+  if (link && link.origin === location.origin && APP_PATH.test(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault()
+    document.documentElement.classList.remove("sidebar-open")
+    commands.go({ key: link.pathname })
+    return
+  }
+  if (e.target.closest("[data-sidebar]")) {
+    const small = matchMedia("(max-width: 800px)").matches
+    document.documentElement.classList.toggle(small ? "sidebar-open" : "sidebar-closed")
+    return
+  }
+  if (e.target.matches(".screen") || !e.target.closest(".sidebar")) document.documentElement.classList.remove("sidebar-open")
+  // A click on a dialog itself, not on anything in it, is a click on the backdrop.
+  if (e.target.matches("dialog[data-modal]")) return send("close")
+  const button = e.target.closest("[data-on]")
+  if (!button) return
+  button.closest("[popover]")?.hidePopover()
+  send(button.dataset.on, { key: button.dataset.key })
+})
+
+root.addEventListener("input", (e) => {
+  const { input, key } = e.target.dataset
+  if (input) send(input, { key, value: e.target.type === "checkbox" ? (e.target.checked ? "on" : "off") : e.target.value })
+})
+
+root.addEventListener("change", async (e) => {
+  const { file: name, key } = e.target.dataset
+  const [file] = e.target.files ?? []
+  if (!name || !file) return
+  e.target.value = ""
+  // The app has its own, smaller limit. This one is only so that a huge file isn't read at all.
+  if (file.size > 5_000_000) return send(name, { key, ok: false, value: "The file is too large." })
+  send(name, { key, value: await dataUrl(file) })
+})
+
+root.addEventListener("submit", (e) => {
+  e.preventDefault()
+  if (e.target.dataset.submit) send(e.target.dataset.submit)
+})
+
+// Escape closes a dialog through the app, which may be in the middle of saving.
+root.addEventListener("cancel", (e) => {
+  if (!e.target.matches("dialog")) return
+  e.preventDefault()
+  send("close")
+}, true)
+
+// Menus open beside their button, inside the window.
+root.addEventListener("toggle", (e) => {
+  if (!e.target.matches(".menu") || e.newState !== "open") return
+  const button = root.querySelector(`[popovertarget="${CSS.escape(e.target.id)}"]`).getBoundingClientRect()
+  const box = e.target.getBoundingClientRect()
+  const below = button.bottom + 4 + box.height <= innerHeight
+  e.target.style.top = `${Math.max(8, below ? button.bottom + 4 : button.top - 4 - box.height)}px`
+  e.target.style.left = `${Math.max(8, Math.min(button.right - box.width, innerWidth - box.width - 8))}px`
+}, true)
+
+// Reordering items: drag the grip, or use the arrow keys on it.
+root.addEventListener("keydown", (e) => {
+  const row = e.target.closest?.("[data-grip]")?.closest("[data-row]")
+  const by = { ArrowUp: -1, ArrowDown: 1 }[e.key]
+  if (!row || !by) return
+  e.preventDefault()
+  const from = Number(row.dataset.row)
+  const list = row.parentElement
+  if (!list.children[from + by]) return
+  send("move", { key: String(from), value: String(from + by) })
+  list.children[from + by].querySelector("[data-grip]").focus()
+})
+
+root.addEventListener("pointerdown", (e) => {
+  const row = e.target.closest("[data-grip]")?.closest("[data-row]")
+  if (row) return dragRow(e, row)
+  if (e.target.matches("[data-draw]")) startStroke(e)
+})
+
+function dragRow(e, row) {
+  e.preventDefault()
+  const list = row.parentElement
+  const from = Number(row.dataset.row)
+  const spots = [...list.children].map((r) => r.getBoundingClientRect())
+  let to = from
+  const drag = new AbortController()
+  row.classList.add("dragging")
+  const move = (m) => {
+    row.style.transform = `translateY(${m.clientY - e.clientY}px)`
+    const top = spots[from].top + m.clientY - e.clientY
+    const bottom = top + spots[from].height
+    // It passes a row once its leading edge crosses that row's middle.
+    to = spots.filter((s, i) => i !== from && s.top + s.height / 2 < (i > from ? bottom : top)).length
+    ;[...list.children].forEach((r, i) => {
+      if (r === row) return
+      const shift = i > from && i <= to ? -spots[from].height : i < from && i >= to ? spots[from].height : 0
+      r.style.transform = shift ? `translateY(${shift}px)` : ""
+    })
+  }
+  const done = (drop) => () => {
+    drag.abort()
+    row.classList.remove("dragging")
+    for (const r of list.children) r.style.transform = ""
+    if (drop && to !== from) send("move", { key: String(from), value: String(to) })
+  }
+  addEventListener("pointermove", move, drag)
+  addEventListener("pointerup", done(true), drag)
+  addEventListener("pointercancel", done(false), drag)
+}
+
+// Drawing a signature
+
+function startStroke(e) {
+  const canvas = e.target
+  const pen = canvas.getContext("2d")
+  const at = (p) => {
+    const box = canvas.getBoundingClientRect()
+    return [((p.clientX - box.left) / box.width) * canvas.width, ((p.clientY - box.top) / box.height) * canvas.height]
+  }
+  e.preventDefault()
+  canvas.setPointerCapture(e.pointerId)
+  canvas.dataset.drawn = "yes"
+  pen.lineWidth = 6
+  pen.lineCap = pen.lineJoin = "round"
+  pen.strokeStyle = "#000"
+  pen.beginPath()
+  pen.moveTo(...at(e))
+  pen.lineTo(...at(e))
+  pen.stroke()
+  const move = (m) => {
+    pen.lineTo(...at(m))
+    pen.stroke()
+  }
+  canvas.addEventListener("pointermove", move)
+  canvas.addEventListener("lostpointercapture", () => canvas.removeEventListener("pointermove", move), { once: true })
+}
+
+root.addEventListener("click", (e) => {
+  const canvas = document.getElementById("signature")
+  if (!canvas) return
+  if (e.target.closest("[data-draw-clear]")) {
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height)
+    delete canvas.dataset.drawn
+  }
+  if (e.target.closest("[data-draw-done]")) {
+    if (canvas.dataset.drawn) send("upload", { key: "signature", value: canvas.toDataURL("image/png") })
+    else toast("bad", "Nothing drawn yet", "Sign in the box first.")
+  }
+})
+
+addEventListener("popstate", () => send("go", { key: location.pathname }))
+
+send("start", { key: location.pathname })
+if (new URLSearchParams(location.search).get("login") === "failed") {
+  history.replaceState(null, "", location.pathname)
+  toast("bad", "Sign-in failed", "Google didn't confirm who you are. Please try again.")
+}

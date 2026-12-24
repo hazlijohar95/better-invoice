@@ -1,0 +1,373 @@
+/// A small flexbox: rows and columns of text and pictures, measured in points and placed on a page.
+namespace paper
+
+// Colors are `0xRRGGBB`.
+
+@derive(Copy)
+pub struct Edges { pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0, pub left: f64 = 0.0 }
+
+pub fn Edges.all(n: f64) -> Edges { Edges { top: n, right: n, bottom: n, left: n } }
+pub fn Edges.xy(x: f64, y: f64) -> Edges { Edges { top: y, right: x, bottom: y, left: x } }
+fn Edges.across(e: Edges) -> f64 { e.left + e.right }
+fn Edges.down(e: Edges) -> f64 { e.top + e.bottom }
+
+@derive(Copy, Eq)
+pub enum Axis { Row, Column }
+
+/// How wide a box is inside a row. `Share` is a fraction of what's left after the gaps.
+@derive(Copy)
+pub enum Width { Auto, Share(f64) }
+
+/// Where children go when there's room left: along the axis for `justify`, across it for `align`.
+@derive(Copy, Eq)
+pub enum Place { Start, Center, End, Between }
+
+@derive(Copy)
+pub struct Ink {
+    pub face: Face
+    pub size: f64
+    /// The height of a line as a multiple of `size`.
+    pub leading: f64 = 1.4286
+    /// Extra space after each character as a multiple of `size`.
+    pub tracking: f64 = 0.0
+    pub color: u32 = 0
+    pub align: Place = .Start
+}
+
+pub struct Run { pub text: str, pub ink: Ink }
+
+/// How a picture that isn't its box's shape fits in it.
+@derive(Copy, Eq)
+pub enum Fit {
+    /// All of it, against the right edge.
+    Contain
+    /// Fills the box and cuts off what sticks out.
+    Cover
+}
+
+pub enum Content {
+    Boxes(Vec<Box>)
+    Text(Vec<Run>)
+    /// A `data:image/...` URL.
+    Picture { url: str, fit: Fit, w: f64, h: f64 }
+}
+
+pub struct Box {
+    pub content: Content
+    pub axis: Axis = .Column
+    pub width: Width = .Auto
+    pub min_width: f64 = 0.0
+    pub margin: Edges = Edges {}
+    pub pad: Edges = Edges {}
+    pub gap: f64 = 0.0
+    pub justify: Place = .Start
+    pub align: Place = .Start
+    /// Children are as tall as the row, so their borders and backgrounds line up.
+    pub stretch: bool = false
+    pub fill: Option<u32> = .None
+    pub radius: f64 = 0.0
+    pub border: Edges = Edges {}
+    pub border_color: u32 = 0
+}
+
+/// One thing to draw. `y` grows downwards from the top of the page.
+pub enum Mark {
+    Rect { x: f64, y: f64, w: f64, h: f64, radius: f64, color: u32 }
+    /// Glyphs on a baseline, each with its own `x`.
+    Text { y: f64, size: f64, color: u32, font: u64, glyphs: Vec<Spot> }
+    Picture { x: f64, y: f64, w: f64, h: f64, fit: Fit, radius: f64, url: str }
+}
+
+@derive(Copy)
+pub struct Spot { pub id: u64, pub x: f64, pub char: u32 }
+
+fn Box.edges(b: Box) -> Edges {
+    Edges {
+        top: b.pad.top + b.border.top
+        right: b.pad.right + b.border.right
+        bottom: b.pad.bottom + b.border.bottom
+        left: b.pad.left + b.border.left
+    }
+}
+
+/// A character with its glyph and where the pen goes after it.
+@derive(Copy)
+struct Cell { glyph: Glyph, char: u32, advance: f64, ink: Ink }
+
+struct Line { cells: Vec<Cell>, width: f64, height: f64 }
+
+fn breaks_anywhere(c: u32) -> bool {
+    (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0xac00 && c <= 0xd7af)
+}
+
+/// Breaks text into lines no wider than `max`: at newlines, after spaces, between Chinese
+/// characters, and inside a word only when the word alone is too long.
+fn break_lines(mut lib: Library, runs: [Run], max: f64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let cells: Vec<Cell> = []
+    let width: f64 = 0.0
+    // The last place this line can break, and the width up to it.
+    let cut: u64 = 0
+    let cut_width: f64 = 0.0
+    let base = if runs.is_empty() { 0.0 } else { runs[0].ink.size * runs[0].ink.leading }
+    for run in runs {
+        for raw in run.text.chars() {
+            if raw == '\n' {
+                lines.push(finish_line(move cells, base))
+                cells = []
+                width = 0.0
+                cut = 0
+                continue
+            }
+            let c: u32 = if raw == '\t' || raw == 0xa0 { 0x20 } else { raw }
+            if c < 0x20 { continue }
+            let glyph = lib.lookup(run.ink.face, c) ?? Glyph { font: 0, id: 0 }
+            let em = if lib.loaded.is_empty() { 0.5 } else { lib.loaded[glyph.font].font.advance(glyph.id) }
+            let advance = (em + run.ink.tracking) * run.ink.size
+            if breaks_anywhere(c) && !cells.is_empty() {
+                cut = cells.len()
+                cut_width = width
+            }
+            // Spaces may hang over the edge: they're trimmed when the line ends.
+            if raw != ' ' && width + advance > max + 0.01 && !cells.is_empty() {
+                let at = if cut > 0 { cut } else { cells.len() }
+                let kept = if cut > 0 { cut_width } else { width }
+                let rest: Vec<Cell> = cells.slice(at, cells.len())
+                cells.truncate(at)
+                lines.push(finish_line(move cells, base))
+                cells = move rest
+                width -= kept
+                cut = 0
+            }
+            cells.push(Cell { glyph, char: c, advance, ink: run.ink })
+            width += advance
+            if raw == ' ' {
+                cut = cells.len()
+                cut_width = width
+            }
+        }
+    }
+    lines.push(finish_line(move cells, base))
+    lines
+}
+
+fn finish_line(move cells: Vec<Cell>, base: f64) -> Line {
+    while !cells.is_empty() && cells[cells.len() - 1].char == ' ' { cells.truncate(cells.len() - 1) }
+    let width = 0.0
+    let height = base
+    for c in cells {
+        width += c.advance
+        height = std.num.max(height, c.ink.size * c.ink.leading)
+    }
+    // Tracking goes between characters, not after the last one.
+    if !cells.is_empty() {
+        let last = cells[cells.len() - 1]
+        width -= last.ink.tracking * last.ink.size
+    }
+    Line { cells: move cells, width, height }
+}
+
+/// The width a box takes when nothing makes it wrap.
+fn Box.natural_width(b: Box, mut lib: Library) -> f64 {
+    let inner = match b.content {
+        .Text(runs) => {
+            let widest = 0.0
+            for line in break_lines(mut lib, runs, 1e9) { widest = std.num.max(widest, line.width) }
+            widest
+        }
+        .Picture { w, .. } => w
+        .Boxes(kids) => {
+            let total = 0.0
+            for i in 0..kids.len() {
+                let w = kids[i].natural_width(mut lib) + kids[i].margin.across()
+                if b.axis is .Row {
+                    total += w + if i > 0 { b.gap } else { 0.0 }
+                } else {
+                    total = std.num.max(total, w)
+                }
+            }
+            total
+        }
+    }
+    std.num.max(inner + b.edges().across(), b.min_width)
+}
+
+/// Each child's width in a row of `width`. When they don't fit, the widest gives way first, so a
+/// short label stays on one line beside a long value.
+fn row_widths(kids: [Box], width: f64, gap: f64, mut lib: Library) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let room = width
+    if kids.len() > 1 { room -= gap * (kids.len() - 1).to_f64() }
+    let used = 0.0
+    for k in kids {
+        let w = match k.width {
+            .Auto => k.natural_width(mut lib)
+            .Share(part) => room * part - k.margin.across()
+        }
+        used += w + k.margin.across()
+        out.push(w)
+    }
+    // Each round brings the widest down to the next widest, so there are at most as many rounds
+    // as children.
+    for _ in 0..kids.len() {
+        let over = used - room
+        if over <= 0.01 { break }
+        let widest = 0.0
+        let next = 0.0
+        let count: u64 = 0
+        for i in 0..kids.len() {
+            if !(kids[i].width is .Auto) { continue }
+            if out[i] > widest {
+                next = widest
+                widest = out[i]
+                count = 1
+            } else if out[i] == widest {
+                count += 1
+            } else if out[i] > next {
+                next = out[i]
+            }
+        }
+        if count == 0 { break }
+        let step = std.num.min(widest - next, over / count.to_f64())
+        for i in 0..kids.len() {
+            if kids[i].width is .Auto && out[i] == widest {
+                out[i] -= step
+                used -= step
+            }
+        }
+    }
+    out
+}
+
+/// How tall a box is when it's `width` wide.
+pub fn Box.height(b: Box, width: f64, mut lib: Library) -> f64 {
+    let e = b.edges()
+    let inner = width - e.across()
+    let tall = match b.content {
+        .Text(runs) => {
+            let sum = 0.0
+            for line in break_lines(mut lib, runs, inner) { sum += line.height }
+            sum
+        }
+        .Picture { h, .. } => h
+        .Boxes(kids) => {
+            let tall = 0.0
+            if b.axis is .Row {
+                let widths = row_widths(kids, inner, b.gap, mut lib)
+                for i in 0..kids.len() {
+                    tall = std.num.max(tall, kids[i].height(widths[i], mut lib) + kids[i].margin.down())
+                }
+            } else {
+                for i in 0..kids.len() {
+                    let w = kids[i].column_width(inner, b, mut lib)
+                    tall += kids[i].height(w, mut lib) + kids[i].margin.down() + if i > 0 { b.gap } else { 0.0 }
+                }
+            }
+            tall
+        }
+    }
+    tall + e.down()
+}
+
+/// Children of a column fill it, unless the column places them to one side.
+fn Box.column_width(kid: Box, inner: f64, parent: Box, mut lib: Library) -> f64 {
+    let room = inner - kid.margin.across()
+    if parent.align is .Start { room } else { std.num.min(room, kid.natural_width(mut lib)) }
+}
+
+fn offset(place: Place, spare: f64) -> f64 {
+    match place {
+        .Start | .Between => 0.0
+        .Center => spare / 2.0
+        .End => spare
+    }
+}
+
+/// Draws a box with its top left corner at (`x`, `y`).
+pub fn Box.draw(b: Box, x: f64, y: f64, width: f64, height: f64, mut lib: Library, mut out: Vec<Mark>) {
+    if b.fill is .Some(color) {
+        out.push(.Rect { x, y, w: width, h: height, radius: b.radius, color })
+    }
+    let e = b.edges()
+    let inner_x = x + e.left
+    let inner_y = y + e.top
+    let inner_w = width - e.across()
+    let inner_h = height - e.down()
+    match b.content {
+        .Text(runs) => {
+            let top = inner_y
+            for line in break_lines(mut lib, runs, inner_w) {
+                draw_line(line, runs, inner_x, top, inner_w, lib, mut out)
+                top += line.height
+            }
+        }
+        .Picture { url, fit, w, h } => {
+            out.push(.Picture { x: inner_x + (inner_w - w) / 2.0, y: inner_y + (inner_h - h) / 2.0, w, h, fit, radius: b.radius, url: url.clone() })
+        }
+        .Boxes(kids) => {
+            if b.axis is .Row {
+                let widths = row_widths(kids, inner_w, b.gap, mut lib)
+                let used = 0.0
+                for i in 0..kids.len() { used += widths[i] + kids[i].margin.across() + if i > 0 { b.gap } else { 0.0 } }
+                let spare = std.num.max(inner_w - used, 0.0)
+                let gap = b.gap
+                if b.justify is .Between && kids.len() > 1 { gap += spare / (kids.len() - 1).to_f64() }
+                let at = inner_x + offset(b.justify, spare)
+                for i in 0..kids.len() {
+                    let k = kids[i]
+                    let room = inner_h - k.margin.down()
+                    let h = if b.stretch { room } else { k.height(widths[i], mut lib) }
+                    k.draw(at + k.margin.left, inner_y + k.margin.top + offset(b.align, room - h), widths[i], h, mut lib, mut out)
+                    at += widths[i] + k.margin.across() + gap
+                }
+            } else {
+                let heights: Vec<f64> = []
+                let used = 0.0
+                for i in 0..kids.len() {
+                    let h = kids[i].height(kids[i].column_width(inner_w, b, mut lib), mut lib)
+                    heights.push(h)
+                    used += h + kids[i].margin.down() + if i > 0 { b.gap } else { 0.0 }
+                }
+                let top = inner_y + offset(b.justify, std.num.max(inner_h - used, 0.0))
+                for i in 0..kids.len() {
+                    let k = kids[i]
+                    let w = k.column_width(inner_w, b, mut lib)
+                    let left = inner_x + k.margin.left + offset(b.align, inner_w - k.margin.across() - w)
+                    k.draw(left, top + k.margin.top, w, heights[i], mut lib, mut out)
+                    top += heights[i] + k.margin.down() + b.gap
+                }
+            }
+        }
+    }
+    let line = b.border
+    let color = b.border_color
+    if line.top > 0.0 { out.push(.Rect { x, y, w: width, h: line.top, radius: 0.0, color }) }
+    if line.bottom > 0.0 { out.push(.Rect { x, y: y + height - line.bottom, w: width, h: line.bottom, radius: 0.0, color }) }
+    if line.left > 0.0 { out.push(.Rect { x, y, w: line.left, h: height, radius: 0.0, color }) }
+    if line.right > 0.0 { out.push(.Rect { x: x + width - line.right, y, w: line.right, h: height, radius: 0.0, color }) }
+}
+
+/// One mark per stretch of the same font, size and color.
+fn draw_line(line: Line, runs: [Run], x: f64, top: f64, width: f64, lib: Library, mut out: Vec<Mark>) {
+    if line.cells.is_empty() || lib.loaded.is_empty() { return }
+    let align = runs[0].ink.align
+    let pen = x + offset(align, width - line.width)
+    let i: u64 = 0
+    while i < line.cells.len() {
+        let first = line.cells[i]
+        let spots: Vec<Spot> = []
+        while i < line.cells.len() {
+            let c = line.cells[i]
+            if c.glyph.font != first.glyph.font || c.ink.size != first.ink.size || c.ink.color != first.ink.color { break }
+            spots.push(Spot { id: c.glyph.id, x: pen, char: c.char })
+            pen += c.advance
+            i += 1
+        }
+        // The chosen font sets the baseline, so a fallback character sits on the same one.
+        let main = lib.index(first.ink.face.file()) ?? first.glyph.font
+        let ascent = lib.loaded[main].font.ascent * first.ink.size
+        let descent = lib.loaded[main].font.descent * first.ink.size
+        let y = top + (line.height - (ascent - descent)) / 2.0 + ascent
+        out.push(.Text { y, size: first.ink.size, color: first.ink.color, font: first.glyph.font, glyphs: move spots })
+    }
+}

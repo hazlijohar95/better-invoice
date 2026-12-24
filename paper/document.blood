@@ -1,0 +1,525 @@
+/// The two invoice designs, and how they flow over pages.
+namespace paper
+
+pub const PAGE_WIDTH: f64 = 595.28
+pub const PAGE_HEIGHT: f64 = 841.89
+
+pub struct Page { pub marks: Vec<Mark> = [] }
+
+pub struct Document {
+    pub pages: Vec<Page>
+    pub background: u32
+    pub title: str
+    pub author: str
+    /// Something was taller than a page and runs off its end.
+    pub clipped: bool
+}
+
+/// What a design hands over: `head` once, `table_head` at the top of the rows on every page, and
+/// `tail` in one piece at the bottom of the last page.
+struct Sheet {
+    pad: f64
+    background: u32
+    frame: Option<u32> = .None
+    head: Vec<Box>
+    table_head: Box
+    table_gap: f64
+    rows: Vec<Box>
+    tail: Box
+}
+
+/// Lays the invoice out. When `lib.wanted` isn't empty afterwards, load those fonts and call it
+/// again.
+pub fn render(inv: invoice.Invoice, mut lib: Library) -> Document {
+    lib.wanted.clear()
+    let sheet = match inv.invoice_details.theme.template {
+        .Default => default_sheet(inv)
+        .Vercel => vercel_sheet(inv)
+    }
+    let inner = PAGE_WIDTH - sheet.pad * 2.0
+    let bottom = PAGE_HEIGHT - sheet.pad
+    let pages: Vec<Page> = []
+    let marks = sheet.blank()
+    let y = sheet.pad
+    let clipped = false
+    let draw_table_head = true
+
+    for b in sheet.head {
+        let w = inner - b.margin.across()
+        let h = b.height(w, mut lib)
+        b.draw(sheet.pad + b.margin.left, y + b.margin.top, w, h, mut lib, mut marks)
+        y += h + b.margin.down()
+    }
+    let head_h = sheet.table_head.height(inner, mut lib)
+    for i in 0..sheet.rows.len() + 1 {
+        // With no rows the header still shows, as an empty table.
+        let h = if i < sheet.rows.len() { sheet.rows[i].height(inner, mut lib) } else { 0.0 }
+        if i == sheet.rows.len() && i > 0 { break }
+        let need = h + if draw_table_head { sheet.table_head.margin.top + head_h + sheet.table_gap } else { 0.0 }
+        if y + need > bottom + 0.01 && y > sheet.pad {
+            pages.push(Page { marks: move marks })
+            marks = sheet.blank()
+            y = sheet.pad
+            draw_table_head = true
+        }
+        if draw_table_head {
+            if !pages.is_empty() && y == sheet.pad { y -= sheet.table_head.margin.top }
+            y += sheet.table_head.margin.top
+            sheet.table_head.draw(sheet.pad, y, inner, head_h, mut lib, mut marks)
+            y += head_h + sheet.table_gap
+            draw_table_head = false
+        }
+        if i < sheet.rows.len() {
+            sheet.rows[i].draw(sheet.pad, y, inner, h, mut lib, mut marks)
+            y += h
+            if y > bottom + 0.01 { clipped = true }
+        }
+    }
+    let tail_h = sheet.tail.height(inner, mut lib)
+    if y + tail_h > bottom + 0.01 {
+        pages.push(Page { marks: move marks })
+        marks = sheet.blank()
+        y = sheet.pad
+        if y + tail_h > bottom + 0.01 { clipped = true }
+    }
+    let top = std.num.max(y, bottom - tail_h)
+    sheet.tail.draw(sheet.pad, top, inner, tail_h, mut lib, mut marks)
+    pages.push(Page { marks: move marks })
+    Document {
+        pages: move pages
+        background: sheet.background
+        title: "Invoice-${inv.number()}"
+        author: inv.company_details.name.clone()
+        clipped
+    }
+}
+
+/// A new page's background and frame.
+fn Sheet.blank(s: Sheet) -> Vec<Mark> {
+    let out: Vec<Mark> = [.Rect { x: 0.0, y: 0.0, w: PAGE_WIDTH, h: PAGE_HEIGHT, radius: 0.0, color: s.background }]
+    if s.frame is .Some(color) {
+        out.push(.Rect { x: 0.0, y: 0.0, w: PAGE_WIDTH, h: 1.0, radius: 0.0, color })
+        out.push(.Rect { x: 0.0, y: PAGE_HEIGHT - 1.0, w: PAGE_WIDTH, h: 1.0, radius: 0.0, color })
+        out.push(.Rect { x: 0.0, y: 0.0, w: 1.0, h: PAGE_HEIGHT, radius: 0.0, color })
+        out.push(.Rect { x: PAGE_WIDTH - 1.0, y: 0.0, w: 1.0, h: PAGE_HEIGHT, radius: 0.0, color })
+    }
+    out
+}
+
+// Neutral grays, light to dark.
+const WHITE: u32 = 0xffffff
+const N100: u32 = 0xf5f5f5
+const N200: u32 = 0xe5e5e5
+const N300: u32 = 0xd4d4d4
+const N400: u32 = 0xa3a3a3
+const N500: u32 = 0x737373
+const N600: u32 = 0x525252
+const N700: u32 = 0x404040
+const N800: u32 = 0x262626
+
+// Text sizes in points.
+const XXXS: f64 = 6.0
+const XXS: f64 = 7.5
+const XS: f64 = 9.0
+const SM: f64 = 10.5
+const LG: f64 = 13.5
+const XXL: f64 = 18.0
+
+const TIGHT: f64 = -0.025
+const TIGHTER: f64 = -0.05
+
+/// `#rgb` or `#rrggbb`; black when it's neither.
+fn parse_color(text: str) -> u32 {
+    if !invoice.is_color(text) { return 0 }
+    let out: u32 = 0
+    for i in 1..text.len() {
+        let c = std.text.ascii_lower(text.byte(i))
+        let digit = (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u32()
+        out = (out << 4) | digit
+        if text.len() == 4 { out = (out << 4) | digit }
+    }
+    out
+}
+
+fn body_family(inv: invoice.Invoice, native: Family) -> Family {
+    match inv.invoice_details.theme.font {
+        .None => native
+        .Some(font) => match font {
+            .Quicksand => .Quicksand
+            .Geist => .Geist
+            .Inter => .Inter
+            .JetbrainsMono => .JetbrainsMono
+        }
+    }
+}
+
+fn text(content: str, ink: Ink) -> Box {
+    Box { content: .Text([Run { text: content.clone(), ink }]) }
+}
+
+fn column(move kids: Vec<Box>, gap: f64) -> Box { Box { content: .Boxes(move kids), gap } }
+fn row(move kids: Vec<Box>, gap: f64) -> Box { Box { content: .Boxes(move kids), axis: .Row, gap } }
+
+fn picture(url: str, fit: Fit, size: f64) -> Box { Box { content: .Picture { url: url.clone(), fit, w: size, h: size } } }
+
+/// A label and its value on one line, the value starting `label_width` in when that's set.
+fn pair(label: str, value: str, label_ink: Ink, value_ink: Ink, label_width: f64) -> Box {
+    let l = text(label, label_ink)
+    l.min_width = label_width
+    let out = row([move l, text(value, value_ink)], 3.0)
+    out.align = .Center
+    out
+}
+
+/// A label on the left and an amount on the right.
+fn spread(label: str, value: str, label_ink: Ink, value_ink: Ink) -> Box {
+    let out = pair(label, value, label_ink, value_ink, 0.0)
+    out.justify = .Between
+    out
+}
+
+/// `2026-12-24` as `24/12/2026`.
+fn slashed(day: str) -> str {
+    if !invoice.is_day(day) { return day.clone() }
+    "${day[8..10]}/${day[5..7]}/${day[0..4]}"
+}
+
+fn details(inv: invoice.Invoice) -> Vec<(str, str)> {
+    let d = inv.invoice_details
+    let out: Vec<(str, str)> = [("Serial Number", d.serial_number.clone()), ("Date", slashed(d.date))]
+    if d.due_date is .Some(day) { out.push(("Due Date", slashed(day))) }
+    if !d.payment_terms.is_empty() { out.push(("Payment Terms", d.payment_terms.clone())) }
+    out.push(("Currency", d.currency.clone()))
+    out
+}
+
+struct Amounts { subtotal: str, total: str, words: str, rates: Vec<(str, str)> }
+
+fn amounts(inv: invoice.Invoice) -> Amounts {
+    let zero = invoice.Totals { subtotal: decimal.Decimal.ZERO, total: decimal.Decimal.ZERO }
+    let t = inv.totals() ?? zero
+    let code = inv.invoice_details.currency
+    let rates: Vec<(str, str)> = []
+    for r in inv.invoice_details.billing_details {
+        let value = match r.kind {
+            .Percentage => "${plain(r.value)} %"
+            .Fixed => invoice.format_money(code, r.value)
+        }
+        rates.push((r.label.clone(), move value))
+    }
+    Amounts {
+        subtotal: invoice.format_money(code, t.subtotal)
+        total: invoice.format_money(code, t.total)
+        words: invoice.amount_in_words(t.total, code)
+        rates: move rates
+    }
+}
+
+/// A number with no trailing zeros: `1.50` is `1.5`.
+fn plain(x: decimal.Decimal) -> str { x.normalize().to_str() }
+
+/// The four cells of a table line: 60%, 10%, 15% and 15% wide.
+fn cells(move first: Box, qty: str, price: str, total: str, ink: Ink) -> Box {
+    first.width = .Share(0.6)
+    let q = text(qty, Ink { align: .Center, ..ink })
+    q.width = .Share(0.1)
+    let p = text(price, Ink { align: .End, ..ink })
+    p.width = .Share(0.15)
+    let t = text(total, Ink { align: .End, ..ink })
+    t.width = .Share(0.15)
+    row([move first, move q, move p, move t], 0.0)
+}
+
+fn line_total(item: invoice.Item, code: str) -> str {
+    invoice.format_money(code, item.total() ?? decimal.Decimal.ZERO)
+}
+
+fn default_sheet(inv: invoice.Invoice) -> Sheet {
+    let dark = inv.invoice_details.theme.mode is .Dark
+    let base = parse_color(inv.invoice_details.theme.base_color)
+    let family = body_family(inv, .Quicksand)
+    let page: u32 = if dark { 0x181818 } else { WHITE }
+    let panel = if dark { N800 } else { N100 }
+    let front: u32 = if dark { WHITE } else { 0 }
+    let accent = if dark { WHITE } else { base }
+    let title = Ink { face: Face { family, weight: .SemiBold }, size: SM, color: accent }
+    let strong = Ink { face: Face { family, weight: .SemiBold }, size: XXS, color: front }
+    let soft = Ink { face: Face { family, weight: .Regular }, size: XXS, color: N500 }
+    let mono = Ink { face: Face { family: .GeistMono, weight: .Regular }, size: SM, tracking: TIGHTER, color: front }
+    let small_mono = Ink { size: XXS, tracking: TIGHT, color: N500, ..mono }
+    let code = inv.invoice_details.currency
+
+    let number = Ink { face: Face { family: .JetbrainsMono, weight: .SemiBold }, size: XXL, leading: 1.3333, tracking: TIGHTER, color: accent }
+    let facts: Vec<Box> = []
+    for d in details(inv) { facts.push(pair(d.0, d.1, strong, soft, 100.0)) }
+    let top: Vec<Box> = [column(move facts, 3.0)]
+    if inv.company_details.logo is .Some(url) { top.push(picture(url, .Contain, 60.0)) }
+    let intro = row(move top, 0.0)
+    intro.justify = .Between
+    intro.align = .Center
+    intro.margin.top = 6.0
+
+    let company = inv.company_details
+    let client = inv.client_details
+    let parties = row([
+        default_party("Billed By", company.name, company.address, company.metadata, title, strong, soft, panel),
+        default_party("Billed To", client.name, client.address, client.metadata, title, strong, soft, panel),
+    ], 7.5)
+    parties.stretch = true
+    parties.margin.top = 18.0
+
+    let head_ink = Ink { face: Face { family, weight: .Bold }, size: XXS, color: WHITE }
+    let table_head = cells(text("Item", head_ink), "Qty", "Price", "Total", head_ink)
+    table_head.align = .Center
+    table_head.pad = Edges { top: 7.5, right: 7.5, bottom: 4.5, left: 7.5 }
+    table_head.radius = 3.0
+    table_head.fill = .Some(if dark { N700 } else { base })
+    table_head.margin.top = 15.0
+
+    let rows: Vec<Box> = []
+    for i in 0..inv.items.len() {
+        let item = inv.items[i]
+        let lines: Vec<Box> = [text(item.name, Ink { size: SM, ..strong })]
+        if !item.description.is_empty() {
+            lines.push(text(item.description, Ink { size: XS, leading: 1.3333, color: if dark { N400 } else { N600 }, ..soft }))
+        }
+        let r = cells(column(move lines, 0.0), plain(item.quantity), invoice.format_money(code, item.unit_price), line_total(item, code), mono)
+        r.pad = Edges.all(6.0)
+        r.radius = 3.0
+        r.fill = .Some(if i % 2 == 0 { page } else { panel })
+        rows.push(move r)
+    }
+
+    let a = amounts(inv)
+    let left: Vec<Box> = []
+    if !inv.metadata.payment_information.is_empty() {
+        let info: Vec<Box> = []
+        for f in inv.metadata.payment_information { info.push(pair(f.label, f.value, strong, soft, 100.0)) }
+        left.push(titled("Payment Information", title, column(move info, 1.5)))
+    }
+    if !inv.metadata.terms.is_empty() { left.push(titled("Terms", title, text(inv.metadata.terms, soft))) }
+    if !inv.metadata.notes.is_empty() { left.push(titled("Notes", title, text(inv.metadata.notes, soft))) }
+    let left_side = column(move left, 15.0)
+    left_side.justify = .End
+    left_side.width = .Share(0.5)
+
+    let tiny = Ink { size: XXXS, ..soft }
+    let right: Vec<Box> = []
+    if company.signature is .Some(url) {
+        let sign = picture(url, .Cover, 60.0)
+        sign.radius = 6.0
+        let block = column([text("Verified by ${company.name}", tiny), move sign], 3.0)
+        block.align = .End
+        block.margin.bottom = 4.5
+        right.push(move block)
+    }
+    right.push(spread("Subtotal", a.subtotal, strong, small_mono))
+    for r in a.rates { right.push(spread(r.0, r.1, strong, small_mono)) }
+    let rule = column([], 0.0)
+    rule.border.bottom = 1.0
+    rule.border_color = if dark { N800 } else { N200 }
+    rule.margin = Edges.xy(0.0, 4.5)
+    right.push(move rule)
+    right.push(spread("Total", a.total, Ink { size: XS, leading: 1.3333, ..strong }, Ink { size: LG, leading: 1.5556, tracking: TIGHT, ..mono }))
+    let words = column([text("Invoice Total (in words)", tiny), text(a.words, Ink { color: front, ..soft })], 1.5)
+    words.margin.top = 3.0
+    right.push(move words)
+    let right_side = column(move right, 3.0)
+    right_side.pad = Edges.all(7.5)
+    right_side.justify = .End
+    right_side.width = .Share(0.5)
+    let tail = row([move left_side, move right_side], 50.0)
+    tail.stretch = true
+
+    Sheet {
+        pad: 18.0
+        background: page
+        head: [text(inv.number(), number), move intro, move parties]
+        table_head: move table_head
+        table_gap: 3.0
+        rows: move rows
+        tail: move tail
+    }
+}
+
+fn titled(title: str, ink: Ink, move body: Box) -> Box {
+    body.margin.top = 3.0
+    let out = column([text(title, ink), move body], 1.5)
+    out.pad.right = 7.5
+    out
+}
+
+fn default_party(title: str, name: str, address: str, fields: [invoice.Field], heading: Ink, strong: Ink, soft: Ink, panel: u32) -> Box {
+    let lines: Vec<Box> = [text(title, heading), text(name, strong)]
+    if !address.is_empty() { lines.push(text(address, soft)) }
+    for f in fields { lines.push(pair(f.label, f.value, strong, soft, 0.0)) }
+    let out = column(move lines, 4.5)
+    out.pad = Edges.all(7.5)
+    out.radius = 3.0
+    out.fill = .Some(panel)
+    out.width = .Share(0.5)
+    out
+}
+
+const NIGHT: u32 = 0x0a0a0a
+const NIGHT_LINE: u32 = 0x1c1c1c
+
+/// The dark design. It has no light form and ignores the base color.
+fn vercel_sheet(inv: invoice.Invoice) -> Sheet {
+    let family = body_family(inv, .Geist)
+    let face = Face { family, weight: .Regular }
+    let base = Ink { face, size: SM, color: N100 }
+    let label = Ink { size: XXS, color: N700, ..base }
+    let value = Ink { size: XXS, color: N300, ..base }
+    let mono = Ink { face: Face { family: .GeistMono, weight: .Regular }, size: XXS, tracking: TIGHTER, color: N100 }
+    let code = inv.invoice_details.currency
+    let d = inv.invoice_details
+
+    let big = Ink { face: Face { family, weight: .Medium }, size: 40.0, leading: 1.0, tracking: TIGHTER, color: N100 }
+    let big_mono = Ink { face: Face { family: .GeistMono, weight: .Medium }, ..big }
+    let number = Box { content: .Text([Run { text: d.prefix.clone(), ink: big }, Run { text: d.serial_number.clone(), ink: big_mono }]) }
+    number.pad = Edges.all(12.0)
+    number.border.bottom = 1.0
+    number.border_color = NIGHT_LINE
+
+    let facts: Vec<Box> = []
+    for f in details(inv) { facts.push(pair(f.0, f.1, label, value, 100.0)) }
+    let left = column(move facts, 3.0)
+    left.pad = Edges { top: 12.0, right: 24.0, bottom: 12.0, left: 12.0 }
+    left.border.right = 1.0
+    left.border_color = NIGHT_LINE
+    let top: Vec<Box> = [move left]
+    if inv.company_details.logo is .Some(url) {
+        let logo = picture(url, .Contain, 96.0)
+        logo.border.left = 1.0
+        logo.border_color = NIGHT_LINE
+        top.push(move logo)
+    }
+    let intro = row(move top, 0.0)
+    intro.justify = .Between
+    intro.stretch = true
+    intro.border.bottom = 1.0
+    intro.border_color = NIGHT_LINE
+
+    let company = inv.company_details
+    let client = inv.client_details
+    let by = vercel_party("Billed By", company.name, company.address, company.metadata, base)
+    let to = vercel_party("Billed To", client.name, client.address, client.metadata, base)
+    to.border.left = 1.0
+    to.border_color = NIGHT_LINE
+    let parties = row([move by, move to], 7.5)
+    parties.stretch = true
+    parties.border.bottom = 1.0
+    parties.border_color = NIGHT_LINE
+
+    let table_head = cells(text("Item", base), "Qty", "Price", "Total", base)
+    table_head.align = .Center
+    table_head.pad = Edges.xy(12.0, 7.5)
+    table_head.border.bottom = 1.0
+    table_head.border_color = NIGHT_LINE
+
+    let rows: Vec<Box> = []
+    for i in 0..inv.items.len() {
+        let item = inv.items[i]
+        let lines: Vec<Box> = [text(item.name, Ink { size: XS, leading: 1.3333, ..base })]
+        if !item.description.is_empty() {
+            let more = text(item.description, Ink { size: XXS, leading: 1.3333, color: N500, ..base })
+            more.margin.top = 3.0
+            lines.push(move more)
+        }
+        let r = cells(column(move lines, 0.0), plain(item.quantity), invoice.format_money(code, item.unit_price), line_total(item, code), mono)
+        r.pad = Edges.xy(12.0, 9.0)
+        r.fill = .Some(if i % 2 == 0 { 0x111111 } else { NIGHT })
+        r.border.bottom = 1.0
+        r.border_color = NIGHT_LINE
+        rows.push(move r)
+    }
+
+    let a = amounts(inv)
+    let soft = Ink { size: XXS, color: N500, ..base }
+    let left_blocks: Vec<Box> = []
+    if !inv.metadata.payment_information.is_empty() {
+        let info: Vec<Box> = []
+        for f in inv.metadata.payment_information {
+            info.push(pair(f.label, f.value, Ink { color: N600, ..soft }, Ink { color: N400, ..soft }, 100.0))
+        }
+        left_blocks.push(vercel_block("Payment Information", base, column(move info, 1.5), false))
+    }
+    if !inv.metadata.terms.is_empty() {
+        left_blocks.push(vercel_block("Terms", base, text(inv.metadata.terms, soft), !left_blocks.is_empty()))
+    }
+    if !inv.metadata.notes.is_empty() {
+        left_blocks.push(vercel_block("Notes", base, text(inv.metadata.notes, soft), !left_blocks.is_empty()))
+    }
+    let left_side = column(move left_blocks, 0.0)
+    left_side.width = .Share(0.5)
+    left_side.border.right = 1.0
+    left_side.border_color = NIGHT_LINE
+
+    let right: Vec<Box> = []
+    if company.signature is .Some(url) {
+        let sign = picture(url, .Cover, 72.0)
+        sign.border.left = 1.0
+        sign.border_color = NIGHT_LINE
+        let block = column([move sign], 0.0)
+        block.align = .End
+        block.border.bottom = 1.0
+        block.border_color = NIGHT_LINE
+        right.push(move block)
+    }
+    let amount = Ink { tracking: TIGHT, leading: 1.3333, color: N400, ..mono }
+    let sums: Vec<Box> = [spread("Subtotal", a.subtotal, soft, amount)]
+    for r in a.rates { sums.push(spread(r.0, r.1, soft, amount)) }
+    let sum_block = column(move sums, 3.0)
+    sum_block.pad = Edges.all(12.0)
+    right.push(move sum_block)
+    let total = spread("Total", a.total, Ink { size: XS, leading: 1.3333, color: N500, ..base }, Ink { size: LG, leading: 1.1852, tracking: TIGHT, color: WHITE, ..mono })
+    total.pad = Edges.all(12.0)
+    total.border.top = 1.0
+    total.border_color = NIGHT_LINE
+    right.push(move total)
+    let words = column([text("Invoice Total (in words)", Ink { size: XXXS, ..soft }), text(a.words, value)], 1.5)
+    words.pad = Edges.all(12.0)
+    words.border.top = 1.0
+    words.border_color = NIGHT_LINE
+    right.push(move words)
+    let right_side = column(move right, 0.0)
+    right_side.width = .Share(0.5)
+    let tail = row([move left_side, move right_side], 0.0)
+    tail.stretch = true
+    tail.border.top = 1.0
+    tail.border_color = NIGHT_LINE
+
+    Sheet {
+        pad: 1.0
+        background: NIGHT
+        frame: .Some(NIGHT_LINE)
+        head: [move number, move intro, move parties]
+        table_head: move table_head
+        table_gap: 0.0
+        rows: move rows
+        tail: move tail
+    }
+}
+
+fn vercel_party(title: str, name: str, address: str, fields: [invoice.Field], base: Ink) -> Box {
+    let soft = Ink { size: XXS, color: N400, ..base }
+    let lines: Vec<Box> = [text(title, Ink { color: N600, ..base }), text(name, base)]
+    if !address.is_empty() { lines.push(text(address, soft)) }
+    for f in fields { lines.push(pair(f.label, f.value, Ink { color: N600, ..soft }, soft, 0.0)) }
+    let out = column(move lines, 4.5)
+    out.pad = Edges.all(12.0)
+    out.width = .Share(0.5)
+    out
+}
+
+fn vercel_block(title: str, base: Ink, move body: Box, divided: bool) -> Box {
+    body.margin.top = 3.0
+    let out = column([text(title, Ink { color: WHITE, ..base }), move body], 1.5)
+    out.pad = Edges.all(12.0)
+    if divided {
+        out.border.top = 1.0
+        out.border_color = NIGHT_LINE
+    }
+    out
+}

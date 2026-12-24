@@ -1,0 +1,216 @@
+/// Exact decimal money: totals, and amounts as people write them.
+namespace invoice
+
+@derive(Copy)
+pub struct Totals {
+    pub subtotal: decimal.Decimal
+    pub total: decimal.Decimal
+}
+
+pub fn Item.total(item: Item) -> decimal.Decimal fails { std.Overflow } {
+    item.quantity.checked_mul(item.unit_price)?
+}
+
+/// Percentages apply to the subtotal, never to each other.
+pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
+    let subtotal = decimal.Decimal.ZERO
+    for item in inv.items { subtotal = subtotal.checked_add(item.total()?)? }
+    let total = subtotal
+    for rate in inv.invoice_details.billing_details {
+        total = total.checked_add(rate.amount(subtotal)?)?
+    }
+    Totals { subtotal, total }
+}
+
+pub fn Rate.amount(rate: Rate, subtotal: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    match rate.kind {
+        .Fixed => rate.value
+        .Percentage => {
+            let hundredth = decimal.Decimal.from_i64_scale(1, 2) ?? decimal.Decimal.ZERO
+            subtotal.checked_mul(rate.value.checked_mul(hundredth)?)?
+        }
+    }
+}
+
+/// The total to two decimals, halves away from zero.
+pub fn Invoice.total_rounded(inv: Invoice) -> decimal.Decimal fails { std.Overflow } {
+    inv.totals()?.total.round_dp_with(2, .HalfAwayFromZero)?
+}
+
+pub struct Currency {
+    pub code: str
+    pub symbol: str
+    pub prefix: str
+    pub one: str
+    pub many: str
+}
+
+pub fn Currency.find(code: str) -> Option<Currency> {
+    for c in CURRENCIES {
+        if c.code == code { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// How a currency's usual locale writes an amount.
+struct Style {
+    group: str
+    point: str
+    /// After the first three digits, group in twos: `12,34,567`.
+    indian: bool = false
+    /// The currency goes after the number.
+    after: bool = false
+    minus: str = "-"
+}
+
+fn style_of(code: str) -> Style {
+    match code {
+        "EUR" => Style { group: ".", point: ",", after: true }
+        "SEK" => Style { group: "\u{a0}", point: ",", after: true, minus: "\u{2212}" }
+        "CHF" => Style { group: "'", point: "." }
+        "INR" => Style { group: ",", point: ".", indian: true }
+        _ => Style { group: ",", point: "." }
+    }
+}
+
+/// `x` to two decimals: its sign, whole digits and two fraction digits.
+struct Parts {
+    negative: bool
+    whole: str
+    fraction: str
+}
+
+fn parts_of(x: decimal.Decimal) -> Parts {
+    let buf: [u8; 64] = [0u8; 64]
+    let n = x.abs().format_fixed_into(2, .HalfAwayFromZero, mut buf) ?? 0
+    // Two decimals of a number near the 96-bit limit don't fit: show the digits it has.
+    let text = if n == 0 { "${x.abs().to_str()}.00" } else { std.text.from_utf8_lossy(buf[0..n]) }
+    let dot = text.find(".") ?? text.len()
+    let whole = text[0..dot].clone()
+    let fraction = if text.len() >= dot + 3 { text[dot + 1..dot + 3].clone() } else { "00" }
+    let zero = fraction == "00" && whole == "0"
+    Parts { negative: x.is_negative() && !zero, whole: move whole, fraction: move fraction }
+}
+
+fn grouped(digits: str, style: Style) -> str {
+    let out: str = ""
+    let n = digits.len()
+    for i in 0..n {
+        let left = n - i
+        let cut = if style.indian && left > 3 { (left - 3) % 2 == 0 } else { left % 3 == 0 }
+        if i > 0 && cut { out.push(style.group) }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// `$$1,234.50`, `1.234,50 €`: the amount as its currency's usual locale writes it.
+pub fn format_money(code: str, amount: decimal.Decimal) -> str {
+    let p = parts_of(amount)
+    let style = style_of(code)
+    let number = "${grouped(p.whole, style)}${style.point}${p.fraction}"
+    let minus: str = if p.negative { style.minus.clone() } else { "" }
+    let prefix: str = if code == "SEK" {
+        "kr"
+    } else if (code == "AUD" || code == "CAD" || code == "NZD") {
+        "$$"
+    } else if code == "CNY" {
+        "¥"
+    } else if Currency.find(code) is .Some(c) {
+        c.prefix.clone()
+    } else {
+        code.clone()
+    }
+    if style.after { return "$minus$number\u{a0}$prefix" }
+    if code == "CHF" { return if p.negative { "CHF-$number" } else { "CHF\u{a0}$number" } }
+    // A name needs a space before the digits; a symbol doesn't.
+    let last = if prefix.is_empty() { ' ' } else { prefix.byte(prefix.len() - 1) }
+    let gap: str = if std.text.is_ascii_alpha(last) { "\u{a0}" } else { "" }
+    "$minus$prefix$gap$number"
+}
+
+/// `USD 1,234.50`: the currency by its code, for figures shown next to other currencies.
+pub fn format_with_code(code: str, amount: decimal.Decimal) -> str {
+    let p = parts_of(amount)
+    let minus: str = if p.negative { "-" } else { "" }
+    "$minus$code\u{a0}${grouped(p.whole, Style { group: ",", point: "." })}.${p.fraction}"
+}
+
+const SMALL: [str; 20] = [
+    "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen",
+]
+const TENS: [str; 10] = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+const SCALES: [str; 6] = ["", "Thousand", "Million", "Billion", "Trillion", "Quadrillion"]
+
+fn push_word(mut out: str, word: str) {
+    if !out.is_empty() { out.push(" ") }
+    out.push(word)
+}
+
+fn push_hundreds(mut out: str, n: u64) {
+    if n >= 100 {
+        push_word(mut out, SMALL[n / 100])
+        push_word(mut out, "Hundred")
+    }
+    let rest = n % 100
+    if rest >= 20 {
+        push_word(mut out, TENS[rest / 10])
+        if rest % 10 > 0 { push_word(mut out, SMALL[rest % 10]) }
+    } else if rest > 0 {
+        push_word(mut out, SMALL[rest])
+    }
+}
+
+fn whole_in_words(n: u64) -> str {
+    if n == 0 { return "Zero" }
+    let groups: Vec<u64> = []
+    let left = n
+    while left > 0 {
+        groups.push(left % 1000)
+        left /= 1000
+    }
+    let out: str = ""
+    for step in 0..groups.len() {
+        let i = groups.len() - 1 - step
+        if groups[i] == 0 { continue }
+        push_hundreds(mut out, groups[i])
+        if i > 0 { push_word(mut out, SCALES[i]) }
+    }
+    out
+}
+
+fn title_case(text: str) -> str {
+    let out: str = ""
+    let start = true
+    for c in text.chars() {
+        let lower = c >= 'a' && c <= 'z'
+        std.text.push_scalar(mut out, if start && lower { c - 32 } else { c })
+        start = c == ' '
+    }
+    out
+}
+
+/// `One Hundred Twelve Point Five Zero US Dollars Only`. The fraction is read digit by digit
+/// because not every currency has hundredths.
+pub fn amount_in_words(amount: decimal.Decimal, code: str) -> str {
+    let p = parts_of(amount)
+    let out: str = ""
+    if p.negative { out.push("Minus") }
+    // Six groups of three digits are named; longer numbers stay in digits.
+    let whole = if p.whole.len() <= 18 { (try std.num.parse_u64(p.whole)).ok() } else { Option<u64>.None }
+    if whole is .Some(n) { push_word(mut out, whole_in_words(n)) } else { push_word(mut out, p.whole) }
+    if p.fraction != "00" {
+        push_word(mut out, "Point")
+        for c in p.fraction.chars() { push_word(mut out, SMALL[(c - '0').to_u64()]) }
+    }
+    let one = p.whole == "1" && p.fraction == "00"
+    let name: str = if Currency.find(code) is .Some(c) {
+        title_case(if one { c.one } else { c.many })
+    } else {
+        std.text.upper(code.trim())
+    }
+    push_word(mut out, name)
+    push_word(mut out, "Only")
+    out
+}

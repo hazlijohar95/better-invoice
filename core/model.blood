@@ -1,0 +1,203 @@
+/// The invoice document. Its JSON is the shape invoicely has always stored, so invoices already
+/// saved in a browser still load.
+namespace invoice
+
+@derive(Eq, std.Json)
+pub struct Field {
+    pub label: str = ""
+    pub value: str = ""
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Company {
+    pub name: str
+    pub address: str = ""
+    pub metadata: Vec<Field> = []
+    /// A `data:image/...` URL.
+    pub logo: Option<str> = .None
+    /// A `data:image/...` URL.
+    pub signature: Option<str> = .None
+}
+
+@derive(Eq, std.Json)
+pub struct Client {
+    pub name: str
+    pub address: str = ""
+    pub metadata: Vec<Field> = []
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Mode {
+    Light
+    Dark
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Template {
+    Default
+    Vercel
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum BodyFont {
+    Quicksand
+    Geist
+    Inter
+    JetbrainsMono
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Theme {
+    pub base_color: str = "#635CFF"
+    pub mode: Mode = .Light
+    pub template: Template = .Default
+    /// `.None` uses the template's own font.
+    pub font: Option<BodyFont> = .None
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum RateKind {
+    Fixed
+    Percentage
+}
+
+/// A tax, discount or fee: an amount, or a percentage of the subtotal. Negative takes money off.
+@derive(Eq, std.Json)
+pub struct Rate {
+    pub label: str = ""
+    pub value: decimal.Decimal = decimal.Decimal.ZERO
+    @std.Json(rename: "type")
+    pub kind: RateKind = .Percentage
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Details {
+    pub theme: Theme = Theme {}
+    pub currency: str = "USD"
+    pub prefix: str = "Invoice INV-"
+    pub serial_number: str = "0001"
+    /// `YYYY-MM-DD`, with no time or zone: an invoice date is the same day everywhere.
+    pub date: str = ""
+    pub due_date: Option<str> = .None
+    pub payment_terms: str = ""
+    pub billing_details: Vec<Rate> = []
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Item {
+    pub name: str = ""
+    pub description: str = ""
+    pub quantity: decimal.Decimal = decimal.Decimal.ONE
+    pub unit_price: decimal.Decimal = decimal.Decimal.ONE
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Extra {
+    pub notes: str = ""
+    pub terms: str = ""
+    pub payment_information: Vec<Field> = []
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Invoice {
+    pub company_details: Company
+    pub client_details: Client
+    pub invoice_details: Details
+    pub items: Vec<Item> = []
+    pub metadata: Extra = Extra {}
+}
+
+/// What a new invoice starts from, dated `today` (`YYYY-MM-DD`).
+pub fn Invoice.starter(today: str) -> Invoice {
+    Invoice {
+        company_details: Company { name: "Your Company", address: "123 Main St, Anytown, USA" }
+        client_details: Client { name: "John Doe", address: "456 Second St, Anytown, USA" }
+        invoice_details: Details { date: today.clone() }
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status {
+    Pending
+    Success
+    Error
+    Expired
+    Refunded
+}
+
+pub const STATUSES: [Status; 5] = [.Pending, .Success, .Error, .Expired, .Refunded]
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Pending => "pending"
+        .Success => "success"
+        .Error => "error"
+        .Expired => "expired"
+        .Refunded => "refunded"
+    }
+}
+
+pub fn Status.parse(text: str) -> Option<Status> {
+    for s in STATUSES {
+        if s.name() == text { return .Some(s) }
+    }
+    .None
+}
+
+/// Where an invoice is kept: this browser, or the user's account.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Storage {
+    Local
+    Server
+}
+
+pub fn Storage.name(s: Storage) -> str {
+    match s {
+        .Local => "local"
+        .Server => "server"
+    }
+}
+
+/// A saved invoice. Instants are milliseconds since 1970. The `_day` fields are the same instants
+/// as `YYYY-MM-DD` in the reader's time zone, which only the browser knows; they aren't stored.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Record {
+    pub id: str
+    @std.Json(rename: "type")
+    pub storage: Storage
+    pub status: Status = .Pending
+    pub invoice_fields: Invoice
+    pub created_at: i64 = 0
+    pub updated_at: i64 = 0
+    pub paid_at: Option<i64> = .None
+    pub created_day: str = ""
+    pub paid_day: Option<str> = .None
+}
+
+/// `Invoice INV-0001`.
+pub fn Invoice.number(inv: Invoice) -> str {
+    "${inv.invoice_details.prefix}${inv.invoice_details.serial_number}"
+}
+
+/// `Invoice-Invoice INV-0001.pdf`: the number may hold characters a file name can't.
+pub fn Invoice.file_name(inv: Invoice, extension: str) -> str {
+    let name: str = "Invoice-"
+    for c in inv.number().chars() {
+        let unsafe_char = c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
+        std.text.push_scalar(mut name, if unsafe_char { '-' } else { c })
+    }
+    "$name.$extension"
+}

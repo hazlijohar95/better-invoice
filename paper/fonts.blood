@@ -1,0 +1,81 @@
+/// The fonts a document can use, by file.
+namespace paper
+
+@derive(Copy, Eq)
+pub enum Family { Quicksand, Geist, Inter, JetbrainsMono, GeistMono }
+
+@derive(Copy, Eq)
+pub enum Weight { Regular, Medium, SemiBold, Bold }
+
+@derive(Copy, Eq)
+pub struct Face { pub family: Family, pub weight: Weight }
+
+/// The file under `/fonts/` that holds a face. JetBrains Mono ships in one weight here.
+pub fn Face.file(f: Face) -> str {
+    let weight: str = match f.weight {
+        .Regular => "Regular"
+        .Medium => "Medium"
+        .SemiBold => "SemiBold"
+        .Bold => "Bold"
+    }
+    match f.family {
+        .Quicksand => "quicksand/Quicksand-$weight.ttf"
+        .Geist => "geist/Geist-$weight.ttf"
+        .Inter => "inter/Inter-$weight.ttf"
+        .JetbrainsMono => "jetbrains/JetBrainsMono-Regular.ttf"
+        .GeistMono => "geistmono/GeistMono-$weight.ttf"
+    }
+}
+
+/// Fonts for characters the chosen one lacks, tried in order. They're only asked for when a
+/// document needs them: the Chinese one is 2.5 MB.
+pub const FALLBACKS: [str; 2] = ["notosans/NotoSans-Regular.ttf", "notosanssc/NotoSansSC-Regular.ttf"]
+
+struct Loaded { file: str, font: Font }
+
+/// The fonts loaded so far. `wanted` lists the files the last document needed and didn't have.
+pub struct Library {
+    priv loaded: Vec<Loaded> = []
+    pub wanted: Vec<str> = []
+}
+
+pub fn Library.new() -> Library { Library {} }
+
+pub fn Library.add(mut lib: Library, file: str, move data: Vec<u8>) fails { BadFont } {
+    let font = Font.parse(move data)?
+    if lib.index(file).is_none() { lib.loaded.push(Loaded { file: file.clone(), font: move font }) }
+}
+
+pub fn Library.font(lib: Library, i: u64) -> view Font { lib.loaded[i].font }
+
+fn Library.index(lib: Library, file: str) -> Option<u64> {
+    lib.loaded.find_index({ l => l.file == file })
+}
+
+fn Library.want(mut lib: Library, file: str) {
+    if !lib.wanted.contains(file) { lib.wanted.push(file.clone()) }
+}
+
+/// A character's glyph and the font it's from, or `.None` while a font that may have it is still
+/// to be loaded. A character no font has is the chosen font's "missing" box.
+@derive(Copy, Eq, Hash)
+pub struct Glyph { pub font: u64, pub id: u64 }
+
+fn Library.lookup(mut lib: Library, face: Face, c: u32) -> Option<Glyph> {
+    let file = face.file()
+    let .Some(main) = lib.index(file) else {
+        lib.want(file)
+        return .None
+    }
+    let id = lib.loaded[main].font.glyph(c)
+    if id != 0 { return .Some(Glyph { font: main, id }) }
+    for fallback in FALLBACKS {
+        let .Some(i) = lib.index(fallback) else {
+            lib.want(fallback)
+            return .None
+        }
+        let other = lib.loaded[i].font.glyph(c)
+        if other != 0 { return .Some(Glyph { font: i, id: other }) }
+    }
+    .Some(Glyph { font: main, id: 0 })
+}

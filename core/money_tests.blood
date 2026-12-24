@@ -1,0 +1,177 @@
+namespace invoice
+
+fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
+
+// Written by `Intl.NumberFormat` with the locale invoicely picks for each currency.
+const INTL: [(str, str, str); 117] = [
+    ("USD", "0", "$$0.00"),
+    ("USD", "0.005", "$$0.01"),
+    ("USD", "1", "$$1.00"),
+    ("USD", "999.995", "$$1,000.00"),
+    ("USD", "1234.5", "$$1,234.50"),
+    ("USD", "1234567.891", "$$1,234,567.89"),
+    ("USD", "-12.5", "-$$12.50"),
+    ("USD", "-0.001", "-$$0.00"),
+    ("USD", "-98765.43", "-$$98,765.43"),
+    ("EUR", "0", "0,00 €"),
+    ("EUR", "0.005", "0,01 €"),
+    ("EUR", "1", "1,00 €"),
+    ("EUR", "999.995", "1.000,00 €"),
+    ("EUR", "1234.5", "1.234,50 €"),
+    ("EUR", "1234567.891", "1.234.567,89 €"),
+    ("EUR", "-12.5", "-12,50 €"),
+    ("EUR", "-0.001", "-0,00 €"),
+    ("EUR", "-98765.43", "-98.765,43 €"),
+    ("GBP", "0", "£0.00"),
+    ("GBP", "0.005", "£0.01"),
+    ("GBP", "1", "£1.00"),
+    ("GBP", "999.995", "£1,000.00"),
+    ("GBP", "1234.5", "£1,234.50"),
+    ("GBP", "1234567.891", "£1,234,567.89"),
+    ("GBP", "-12.5", "-£12.50"),
+    ("GBP", "-0.001", "-£0.00"),
+    ("GBP", "-98765.43", "-£98,765.43"),
+    ("INR", "0", "₹0.00"),
+    ("INR", "0.005", "₹0.01"),
+    ("INR", "1", "₹1.00"),
+    ("INR", "999.995", "₹1,000.00"),
+    ("INR", "1234.5", "₹1,234.50"),
+    ("INR", "1234567.891", "₹12,34,567.89"),
+    ("INR", "-12.5", "-₹12.50"),
+    ("INR", "-0.001", "-₹0.00"),
+    ("INR", "-98765.43", "-₹98,765.43"),
+    ("CNY", "0", "¥0.00"),
+    ("CNY", "0.005", "¥0.01"),
+    ("CNY", "1", "¥1.00"),
+    ("CNY", "999.995", "¥1,000.00"),
+    ("CNY", "1234.5", "¥1,234.50"),
+    ("CNY", "1234567.891", "¥1,234,567.89"),
+    ("CNY", "-12.5", "-¥12.50"),
+    ("CNY", "-0.001", "-¥0.00"),
+    ("CNY", "-98765.43", "-¥98,765.43"),
+    ("AUD", "0", "$$0.00"),
+    ("AUD", "0.005", "$$0.01"),
+    ("AUD", "1", "$$1.00"),
+    ("AUD", "999.995", "$$1,000.00"),
+    ("AUD", "1234.5", "$$1,234.50"),
+    ("AUD", "1234567.891", "$$1,234,567.89"),
+    ("AUD", "-12.5", "-$$12.50"),
+    ("AUD", "-0.001", "-$$0.00"),
+    ("AUD", "-98765.43", "-$$98,765.43"),
+    ("CAD", "0", "$$0.00"),
+    ("CAD", "0.005", "$$0.01"),
+    ("CAD", "1", "$$1.00"),
+    ("CAD", "999.995", "$$1,000.00"),
+    ("CAD", "1234.5", "$$1,234.50"),
+    ("CAD", "1234567.891", "$$1,234,567.89"),
+    ("CAD", "-12.5", "-$$12.50"),
+    ("CAD", "-0.001", "-$$0.00"),
+    ("CAD", "-98765.43", "-$$98,765.43"),
+    ("CHF", "0", "CHF 0.00"),
+    ("CHF", "0.005", "CHF 0.01"),
+    ("CHF", "1", "CHF 1.00"),
+    ("CHF", "999.995", "CHF 1'000.00"),
+    ("CHF", "1234.5", "CHF 1'234.50"),
+    ("CHF", "1234567.891", "CHF 1'234'567.89"),
+    ("CHF", "-12.5", "CHF-12.50"),
+    ("CHF", "-0.001", "CHF-0.00"),
+    ("CHF", "-98765.43", "CHF-98'765.43"),
+    ("SEK", "0", "0,00 kr"),
+    ("SEK", "0.005", "0,01 kr"),
+    ("SEK", "1", "1,00 kr"),
+    ("SEK", "999.995", "1 000,00 kr"),
+    ("SEK", "1234.5", "1 234,50 kr"),
+    ("SEK", "1234567.891", "1 234 567,89 kr"),
+    ("SEK", "-12.5", "−12,50 kr"),
+    ("SEK", "-0.001", "−0,00 kr"),
+    ("SEK", "-98765.43", "−98 765,43 kr"),
+    ("NZD", "0", "$$0.00"),
+    ("NZD", "0.005", "$$0.01"),
+    ("NZD", "1", "$$1.00"),
+    ("NZD", "999.995", "$$1,000.00"),
+    ("NZD", "1234.5", "$$1,234.50"),
+    ("NZD", "1234567.891", "$$1,234,567.89"),
+    ("NZD", "-12.5", "-$$12.50"),
+    ("NZD", "-0.001", "-$$0.00"),
+    ("NZD", "-98765.43", "-$$98,765.43"),
+    ("MYR", "0", "MYR 0.00"),
+    ("MYR", "0.005", "MYR 0.01"),
+    ("MYR", "1", "MYR 1.00"),
+    ("MYR", "999.995", "MYR 1,000.00"),
+    ("MYR", "1234.5", "MYR 1,234.50"),
+    ("MYR", "1234567.891", "MYR 1,234,567.89"),
+    ("MYR", "-12.5", "-MYR 12.50"),
+    ("MYR", "-0.001", "-MYR 0.00"),
+    ("MYR", "-98765.43", "-MYR 98,765.43"),
+    ("KWD", "0", "KWD 0.00"),
+    ("KWD", "0.005", "KWD 0.01"),
+    ("KWD", "1", "KWD 1.00"),
+    ("KWD", "999.995", "KWD 1,000.00"),
+    ("KWD", "1234.5", "KWD 1,234.50"),
+    ("KWD", "1234567.891", "KWD 1,234,567.89"),
+    ("KWD", "-12.5", "-KWD 12.50"),
+    ("KWD", "-0.001", "-KWD 0.00"),
+    ("KWD", "-98765.43", "-KWD 98,765.43"),
+    ("BRL", "0", "R$$0.00"),
+    ("BRL", "0.005", "R$$0.01"),
+    ("BRL", "1", "R$$1.00"),
+    ("BRL", "999.995", "R$$1,000.00"),
+    ("BRL", "1234.5", "R$$1,234.50"),
+    ("BRL", "1234567.891", "R$$1,234,567.89"),
+    ("BRL", "-12.5", "-R$$12.50"),
+    ("BRL", "-0.001", "-R$$0.00"),
+    ("BRL", "-98765.43", "-R$$98,765.43"),
+]
+
+test "amounts read as Intl writes them" {
+    for row in INTL {
+        // Intl prints "-$$0.00" for amounts that round to zero; an invoice shouldn't.
+        let want = if row.1 == "-0.001" { format_money(row.0, dec("0")) } else { row.2.clone() }
+        assert format_money(row.0, dec(row.1)) == want
+    }
+}
+
+test "an unknown currency is written with its code" {
+    assert format_money("BTC", dec("1")) == "BTC\u{a0}1.00"
+    assert format_money("Points", dec("1200")) == "Points\u{a0}1,200.00"
+    assert format_with_code("USD", dec("-1200.5")) == "-USD\u{a0}1,200.50"
+}
+
+test "amounts in words" {
+    assert amount_in_words(dec("0"), "USD") == "Zero US Dollars Only"
+    assert amount_in_words(dec("1"), "USD") == "One US Dollar Only"
+    assert amount_in_words(dec("1.5"), "USD") == "One Point Five Zero US Dollars Only"
+    assert amount_in_words(dec("1234.05"), "INR") == "One Thousand Two Hundred Thirty Four Point Zero Five Indian Rupees Only"
+    assert amount_in_words(dec("-21"), "EUR") == "Minus Twenty One Euros Only"
+    assert amount_in_words(dec("1000000"), "Points") == "One Million POINTS Only"
+    assert amount_in_words(dec("-0.001"), "USD") == "Zero US Dollars Only"
+}
+
+fn sample() -> Invoice {
+    let inv = Invoice.starter("2026-12-24")
+    inv.items.push(Item { name: "Design", quantity: dec("3"), unit_price: dec("0.1") })
+    inv.items.push(Item { name: "Build", quantity: dec("1.5"), unit_price: dec("100") })
+    inv
+}
+
+test "percentages apply to the subtotal and never compound" {
+    let inv = sample()
+    inv.invoice_details.billing_details = [
+        Rate { label: "Tax", value: dec("10"), kind: .Percentage },
+        Rate { label: "Discount", value: dec("-5"), kind: .Percentage },
+        Rate { label: "Shipping", value: dec("12.25"), kind: .Fixed },
+    ]
+    let t = inv.totals()?
+    assert t.subtotal == dec("150.3")
+    assert t.total == dec("170.065")
+    assert inv.total_rounded()? == dec("170.07")
+}
+
+test "a total that doesn't fit is an issue, not a crash" {
+    let inv = sample()
+    inv.items[0].quantity = decimal.Decimal.MAX
+    inv.items[0].unit_price = decimal.Decimal.MAX
+    assert (try inv.totals()).is_err()
+    assert inv.issues().len() == 1
+}
+

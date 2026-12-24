@@ -1,0 +1,164 @@
+/// Everything the database holds. `migrations/` has the tables. The SQL is PostgreSQL's, and
+/// SQLite's too, which the tests use.
+///
+/// Every query on a person's data takes their id, so one person can't reach another's rows.
+namespace server
+
+/// Milliseconds since 1970.
+fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+/// 128 random bits as hexadecimal digits.
+fn new_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.hex_str(std.sys.Random.bytes(16)?)
+}
+
+@derive(sql.Row, Eq)
+pub struct User {
+    pub id: str
+    pub email: str
+    pub name: str
+    /// Whether this person agreed to keep invoices and images on the server.
+    pub syncs: i64
+}
+
+const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000
+
+/// Finds or adds the person a Google account belongs to. Their name and address follow Google's.
+fn sign_in(profile: Profile) -> User needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    let now = now_ms()
+    sql"INSERT INTO users(id, google_id, email, name, created_at)
+        VALUES(${id}, ${profile.sub}, ${profile.email}, ${profile.name}, ${now})
+        ON CONFLICT(google_id) DO UPDATE SET email = excluded.email, name = excluded.name
+        RETURNING id, email, name, syncs".returning_one<User>()?
+}
+
+/// Only a hash of the token is stored, so a copy of the database can't be used to sign in.
+fn hash_token(token: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(token))) }
+
+/// Starts a session and returns the secret for the cookie.
+fn start_session(user_id: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let token = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let now = now_ms()
+    let _ = sql"DELETE FROM sessions WHERE expires_at < $now".exec()?
+    let _ = sql"INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(${hash_token(token)}, $user_id, ${now + SESSION_MS})".exec()?
+    token
+}
+
+fn end_session(token: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM sessions WHERE token_hash = ${hash_token(token)}".exec()?
+}
+
+fn session_user(token: str) -> Option<User> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"SELECT u.id, u.email, u.name, u.syncs FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ${hash_token(token)} AND s.expires_at > ${now_ms()}".query_opt<User>()?
+}
+
+fn set_syncs(user_id: str, syncs: bool) needs { sql.Db } fails { sql.Error } {
+    let value: i64 = if syncs { 1 } else { 0 }
+    let _ = sql"UPDATE users SET syncs = $value WHERE id = $user_id".exec()?
+}
+
+@derive(sql.Row)
+struct InvoiceRow {
+    id: str
+    status: str
+    document: str
+    created_at: i64
+    updated_at: i64
+    paid_at: Option<i64>
+}
+
+/// `.None` when the stored document doesn't read as an invoice.
+fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> {
+    let fields = (try std.json.decode<invoice.Invoice>(row.document)).ok()?
+    .Some(invoice.Record {
+        id: row.id.clone()
+        storage: .Server
+        status: invoice.Status.parse(row.status) ?? .Pending
+        invoice_fields: move fields
+        created_at: row.created_at
+        updated_at: row.updated_at
+        paid_at: row.paid_at
+    })
+}
+
+/// A person's invoices, newest first, without their images: a list of a hundred would carry the
+/// same logo a hundred times. The database leaves them out, so they're never read into memory.
+fn list_invoices(user_id: str) -> Vec<invoice.Record> needs { sql.Db } fails { sql.Error } {
+    let rows = match sql.Db.dialect() {
+        .Postgres => sql"SELECT id, status, document #- '{companyDetails,logo}' #- '{companyDetails,signature}' AS document,
+                created_at, updated_at, paid_at
+            FROM invoices WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<InvoiceRow>()?
+        _ => sql"SELECT id, status, json_remove(document, '$$.companyDetails.logo', '$$.companyDetails.signature') AS document,
+                created_at, updated_at, paid_at
+            FROM invoices WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<InvoiceRow>()?
+    }
+    let out: Vec<invoice.Record> = []
+    for row in rows { if row.record() is .Some(r) { out.push(move r) } }
+    out
+}
+
+fn find_invoice(user_id: str, id: str) -> Option<invoice.Record> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT id, status, document, created_at, updated_at, paid_at FROM invoices
+        WHERE user_id = $user_id AND id = $id".query_opt<InvoiceRow>()?
+    match row {
+        .Some(r) => r.record()
+        .None => .None
+    }
+}
+
+fn add_invoice(user_id: str, inv: invoice.Invoice, status: invoice.Status, paid_at: Option<i64>) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    let now = now_ms()
+    let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at, paid_at)
+        VALUES($id, $user_id, ${status.name()}, ${std.json.encode(inv)}, $now, $now, $paid_at)".exec()?
+    id
+}
+
+/// Replaces the document and leaves the status and dates alone. `false` when there's no such invoice.
+fn edit_invoice(user_id: str, id: str, inv: invoice.Invoice) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"UPDATE invoices SET document = ${std.json.encode(inv)}, updated_at = ${now_ms()}
+        WHERE user_id = $user_id AND id = $id".exec()? > 0
+}
+
+/// Changes the status. `false` when it already was `status`, or there's no such invoice.
+fn set_status(user_id: str, id: str, status: invoice.Status) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = now_ms()
+    let paid_at: Option<i64> = if status is .Success { .Some(now) } else { .None }
+    let name = status.name()
+    sql"UPDATE invoices SET status = $name, paid_at = $paid_at, updated_at = $now
+        WHERE user_id = $user_id AND id = $id AND status <> $name".exec()? > 0
+}
+
+fn delete_invoice(user_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM invoices WHERE user_id = $user_id AND id = $id".exec()? > 0
+}
+
+@derive(sql.Row, std.Json, Eq)
+pub struct ImageInfo { pub id: str, pub kind: str }
+
+const MAX_IMAGES: i64 = 25
+
+fn list_images(user_id: str) -> Vec<ImageInfo> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, kind FROM images WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<ImageInfo>()?
+}
+
+/// `.None` when the account already holds the most images it may. Counting and adding are one
+/// statement, so two uploads at once can't both take the last place.
+fn add_image(user_id: str, kind: str, url: str) -> Option<str> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    let now = now_ms()
+    let added = sql"INSERT INTO images(id, user_id, kind, url, created_at)
+        SELECT $id, id, $kind, $url, $now FROM users
+        WHERE id = $user_id AND (SELECT count(*) FROM images WHERE user_id = $user_id) < $MAX_IMAGES".exec()?
+    if added > 0 { .Some(id) } else { .None }
+}
+
+fn find_image(user_id: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT url FROM images WHERE user_id = $user_id AND id = $id".scalar_opt<str>()?
+}
+
+fn delete_image(user_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM images WHERE user_id = $user_id AND id = $id".exec()? > 0
+}

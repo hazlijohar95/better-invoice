@@ -1,0 +1,86 @@
+/// What the page calls. Everything crosses as bytes: the page writes its input into wasm memory,
+/// and copies answers out once it knows their size.
+namespace web
+
+/// Something that happened: a click, typing, or the answer to a command.
+@derive(std.Json)
+pub struct Event {
+    pub name: str
+    pub key: str = ""
+    pub value: str = ""
+    /// False when the command this answers failed; `value` is then the reason.
+    pub ok: bool = true
+    pub now: i64 = 0
+    /// `YYYY-MM-DD` where the reader is.
+    pub today: str = ""
+    /// A fresh random id, for whatever this event may create.
+    pub id: str = ""
+}
+
+/// Something for the page to do. The result comes back as an event named `then` with `tag` as key.
+@derive(std.Json)
+pub struct Command {
+    pub name: str
+    pub key: str = ""
+    pub value: str = ""
+    pub then: str = ""
+    pub tag: str = ""
+}
+
+@derive(std.Json)
+struct Reply {
+    html: str
+    title: str
+    commands: Vec<Command>
+    /// The invoice's pages as SVG, when a command needs them.
+    pages: Vec<str>
+}
+
+const REPLY: u32 = 0
+const FILE: u32 = 1
+
+@export("inv_new")
+pub fn new_app() -> u64 { std.hot.box_new(App.new()) }
+
+/// Handles one JSON `Event` and gives the size of the JSON `Reply`, 0 if the event isn't one.
+@export("inv_send")
+pub fn send(app: u64, input: [u8]) -> u32 {
+    let event = std.json.decode_bytes<Event>(input) ?? { return 0 }
+    std.hot.with_box_mut<App, u32>(app) { state =>
+        state.handle(event)
+        let reply = Reply {
+            html: state.view()
+            title: state.title()
+            commands: std.mem.take(mut state.commands)
+            pages: std.mem.take(mut state.pages)
+        }
+        state.reply = std.bytes.of_str(std.json.encode(reply))
+        state.reply.len().to_u32()
+    }
+}
+
+/// The size of the last PDF made.
+@export("inv_file_size")
+pub fn file_size(app: u64) -> u32 {
+    std.hot.with_box<App, u32>(app) { state => state.file.len().to_u32() }
+}
+
+/// Copies the last reply (0) or PDF (1) into `out`, which must be its exact size.
+@export("inv_read")
+pub fn read(app: u64, which: u32, mut out: [u8]) -> u32 {
+    std.hot.with_box<App, u32>(app) { state =>
+        let from: [u8] = if which == FILE { state.file } else { state.reply }
+        if from.len() != out.len() { return 0 }
+        for i in 0..from.len() { out[i] = from[i] }
+        1
+    }
+}
+
+/// Adds a font file the last drawing asked for. 0 if the file isn't a font that can be used.
+@export("inv_font")
+pub fn add_font(app: u64, name: [u8], data: [u8]) -> u32 {
+    std.hot.with_box_mut<App, u32>(app) { state =>
+        let file = std.text.from_utf8_lossy(name)
+        if (try state.fonts.add(file, data.to_vec())).is_ok() { 1 } else { 0 }
+    }
+}

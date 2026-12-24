@@ -1,0 +1,11 @@
+/// The app that runs in the browser, built to wasm. It holds all the state and writes all the HTML;
+/// `public/app/host.js` gives it events and carries out the commands it answers with.
+Package {
+    name: "web"
+    ffi: Ffi { symbols: ["inv_*"] }
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "paper" }
+        Dep { name: "decimal", source: .Blood }
+    ]
+}

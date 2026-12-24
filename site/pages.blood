@@ -1,0 +1,221 @@
+/// The blog, the empty page the app fills in, and what every page starts with.
+namespace site
+
+const GITHUB: str = "https://github.com/legions-developer/invoicely"
+const NAME: str = "Invoice by Better-Accountant"
+const TITLE: str = "Invoice by Better-Accountant - Free invoice maker"
+const SUMMARY: str = "Fill in a form, watch the invoice build itself, and download it as a PDF or PNG. Free, and there's no account to make."
+
+pub struct Heading { pub id: str, pub title: str, pub deep: bool }
+
+pub struct Post {
+    pub slug: str = ""
+    pub title: str = ""
+    pub summary: str = ""
+    pub thumbnail: str = ""
+    pub banner: str = ""
+    pub body: str = ""
+    pub headings: Vec<Heading> = []
+}
+
+/// Reads the Markdown posts in a folder, in order of file name.
+pub fn load_posts(folder: str, files: str) -> Vec<Post> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.ends_with(".md") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    let out: Vec<Post> = []
+    for name in names {
+        let post = parse_post(std.sys.Fs.read_text("$folder/$name")?)
+        if post.slug.is_empty() { post.slug = name[..name.len() - 3].clone() }
+        post.body = with_dark_pictures(post.body, files)
+        out.push(move post)
+    }
+    out
+}
+
+/// Splits the `key: "value"` lines between the `---` marks from the Markdown under them.
+fn parse_post(text: str) -> Post {
+    let post = Post {}
+    let source = text.clone()
+    let parts = text.splitn("---\n", 3)
+    if parts.len() == 3 && parts[0].is_empty() {
+        source = parts[2].clone()
+        for line in parts[1].split("\n") {
+            let pair = line.splitn(":", 2)
+            if pair.len() != 2 { continue }
+            let value = pair[1].trim().trim_matches("\"")
+            match pair[0] {
+                "slug" => { post.slug = value }
+                "title" => { post.title = value }
+                "summary" => { post.summary = value }
+                "thumbnail" => { post.thumbnail = value }
+                "ogImage" => { post.banner = value }
+                _ => {}
+            }
+        }
+    }
+    // The page's own heading is the title above the post, so the post's starts one level down.
+    post.body = md.to_html(source)
+        .replace("<h1 ", "<h2 ")
+        .replace("</h1>", "</h2>")
+        .replace("<a href=\"http", "<a target=\"_blank\" rel=\"noreferrer noopener\" href=\"http")
+    post.headings = headings_in(post.body)
+    post
+}
+
+/// Every `<h2 id="...">` and `<h3 id="...">` the renderer wrote.
+fn headings_in(body: str) -> Vec<Heading> {
+    let out: Vec<Heading> = []
+    for piece in body.split("<h") {
+        if !piece.starts_with("2 id=\"") && !piece.starts_with("3 id=\"") { continue }
+        let end_id = piece.find_from("\"", 6) ?? { continue }
+        let start = piece.find_from(">", end_id) ?? { continue }
+        let end = piece.find_from("</h", start) ?? { continue }
+        out.push(Heading { id: piece[6..end_id].clone(), title: piece[start + 1..end].clone(), deep: piece.starts_with("3") })
+    }
+    out
+}
+
+/// Follows each picture that has a `-dark` twin with that twin; the style sheet shows one of them.
+fn with_dark_pictures(body: str, files: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    let from: u64 = 0
+    while (try body.find_from("<img src=\"", from)).ok() is .Some(at) {
+        let end = body.find_from(">", at) ?? { break }
+        let tag = body[at..end + 1].clone()
+        out.push(body[from..at])
+        let src_end = tag.find_from("\"", 10) ?? 10
+        let src = tag[10..src_end].clone()
+        let dot = src.rfind(".") ?? src.len()
+        let dark = "${src[..dot]}-dark${src[dot..]}"
+        if src.starts_with("/") && !src.contains("..") && (std.sys.Fs.exists("$files$dark") ?? false) {
+            out.push(tag.replace("<img ", "<img class=\"when-light\" "))
+            out.push(tag.replace("<img ", "<img class=\"when-dark\" ").replace(src, dark))
+        } else {
+            out.push(tag)
+        }
+        from = end + 1
+    }
+    out.push(body[from..])
+    out
+}
+
+fn icon(name: str) -> str { "<svg class=\"icon\" aria-hidden=\"true\"><use href=\"/app/icons.svg#$name\"/></svg>" }
+
+/// The start of every page, up to and including `<body>`.
+fn begin(origin: str, title: str, summary: str, path: str, banner: str, style: str) -> http.HtmlBuf {
+    let b = http.HtmlBuf.new()
+    b.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    b.elem("title", [], title)
+    b.void_elem("meta", [("name", "description"), ("content", summary.clone())])
+    b.void_elem("meta", [("property", "og:title"), ("content", title.clone())])
+    b.void_elem("meta", [("property", "og:description"), ("content", summary.clone())])
+    b.void_elem("meta", [("property", "og:image"), ("content", "${origin}$banner")])
+    b.void_elem("link", [("rel", "canonical"), ("href", "${origin}$path")])
+    b.raw("<link rel='icon' type='image/svg+xml' href='/official/mark.svg'><link rel='stylesheet' href='$style'>")
+    // The landing page is printed on paper, so it has no dark theme.
+    if style == STYLE { b.raw("<script src='/app/theme.js'></script>") }
+    b.raw("</head><body>")
+    b
+}
+
+const SITE_SCRIPT: str = "<script type=\"module\" src=\"/app/site.js\"></script>"
+
+const BANNER: str = "/official/banner.png"
+
+const STYLE: str = "/app/style.css"
+
+/// Three copies of a form, one behind the other.
+const MARK: str = "<svg class='mark' viewBox='0 0 32 32' aria-hidden='true'><path fill='#EE9FB2' d='M10 2h20v24H10z'/><path fill='#F7D548' d='M6 4h20v24H6z'/><path fill='#2B3A9B' d='M2 6h20v24H2z'/><path fill='#fff' d='M10 11h4v4h-4zM10 18h4v7h-4z'/></svg>"
+
+const THEME_SWITCH: str = "<button class=\"switch theme-switch\" type=\"button\" role=\"switch\" data-theme-switch aria-label=\"Dark theme\"><span></span></button>"
+
+fn app_page(origin: str) -> http.SafeHtml {
+    let b = begin(origin, TITLE, SUMMARY, "/dashboard", BANNER, STYLE)
+    b.raw("<div id=\"app\"><noscript>$NAME needs JavaScript to run.</noscript></div><script type=\"module\" src=\"/app/host.js\"></script></body></html>")
+    b.finish()
+}
+
+fn push_brand(mut b: http.HtmlBuf, href: str) {
+    b.raw("<a class=\"brand\" href=\"$href\">$MARK<span>Invoice <small>by Better-Accountant</small></span></a>")
+}
+
+fn push_blog_head(mut b: http.HtmlBuf, href: str, label: str) {
+    b.raw("<header class=\"page-head\">")
+    push_brand(mut b, href)
+    b.raw("<div class=\"page-actions\">$THEME_SWITCH<a class=\"button secondary\" href=\"$href\">${icon("blog")} $label</a></div></header>")
+}
+
+/// The picture with the title over it. `trail` is the path, one word at a time.
+fn push_blog_hero(mut b: http.HtmlBuf, title: str, summary: str, picture: str, trail: [str]) {
+    b.raw("<div class=\"blog-hero\"><div>")
+    if !picture.is_empty() { b.void_elem("img", [("src", picture.clone()), ("alt", "")]) }
+    b.raw("<nav aria-label=\"Breadcrumb\">")
+    for part in trail { b.elem("span", [], "/ $part") }
+    b.raw("</nav><div>")
+    b.elem("h1", [], title)
+    b.elem("p", [], summary)
+    b.raw("</div></div></div>")
+}
+
+fn blogs_page(origin: str, posts: [Post]) -> http.SafeHtml {
+    let b = begin(origin, "Blog - $NAME", "Notes on writing invoices and getting them paid", "/blogs", BANNER, STYLE)
+    b.raw("<div class=\"page\">")
+    push_blog_head(mut b, "/", "Home")
+    b.raw("<main>")
+    push_blog_hero(mut b, "Blog", "Notes on writing invoices and getting them paid", "", ["blogs"])
+    b.raw("<div class=\"blog-cards\">")
+    for p in posts {
+        b.open("a", [("href", "/blog/${p.slug}")])
+        b.void_elem("img", [("src", p.thumbnail.clone()), ("alt", ""), ("loading", "lazy")])
+        b.raw(icon("arrow-up-right"))
+        b.raw("<div>")
+        b.elem("h2", [], p.title)
+        b.elem("p", [], p.summary)
+        b.raw("</div></a>")
+    }
+    b.raw("</div></main><footer class=\"blog-foot\">")
+    push_brand(mut b, "/")
+    b.raw("<nav><a href=\"/\">Home</a><a href=\"/create/invoice\">Create Invoice</a></nav></footer></div></body></html>")
+    b.finish()
+}
+
+fn blog_page(origin: str, post: Post) -> http.SafeHtml {
+    let banner = if post.banner.is_empty() { BANNER.clone() } else { post.banner.clone() }
+    let b = begin(origin, post.title, post.summary, "/blog/${post.slug}", banner, STYLE)
+    b.raw("<div class=\"page\">")
+    push_blog_head(mut b, "/blogs", "All Blogs")
+    b.raw("<main>")
+    push_blog_hero(mut b, post.title, post.summary, post.thumbnail, ["blog", post.slug.clone()])
+    b.raw("<div class=\"blog-body\"><article class=\"prose\">")
+    b.raw(post.body)
+    b.raw("</article><nav class=\"toc\" data-toc aria-label=\"On this page\"><p>${icon("blog")} On this page</p>")
+    for h in post.headings {
+        // The title is HTML the renderer wrote.
+        b.raw(if h.deep { "<a class=\"deep\" href=\"#" } else { "<a href=\"#" })
+        b.text(h.id)
+        b.raw("\">")
+        b.raw(h.title)
+        b.raw("</a>")
+    }
+    b.raw("</nav></div></main></div>$SITE_SCRIPT</body></html>")
+    b.finish()
+}
+
+fn missing_page(origin: str) -> http.SafeHtml {
+    let b = begin(origin, "Not found - $NAME", SUMMARY, "/", BANNER, STYLE)
+    b.raw("<div class=\"missing\"><h1>404</h1><p>This page doesn't exist.</p><a class=\"button\" href=\"/\">Go home</a></div></body></html>")
+    b.finish()
+}
+
+fn sitemap(origin: str, posts: [Post]) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+    for path in ["/", "/blogs", "/assets", "/create/invoice", "/invoices"] {
+        out.push("<url><loc>${origin}$path</loc></url>\n")
+    }
+    for p in posts { out.push("<url><loc>${origin}/blog/${p.slug}</loc></url>\n") }
+    out.push("</urlset>\n")
+    out
+}

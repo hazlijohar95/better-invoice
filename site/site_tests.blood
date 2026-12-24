@@ -1,0 +1,42 @@
+namespace site
+
+test "the blog posts load with their titles, headings and dark pictures" {
+    provide { std.sys.Host } {
+        let posts = load_posts("content/blogs", OUT)?
+        assert posts.len() == 5
+        for p in posts {
+            assert !p.title.is_empty() && !p.summary.is_empty() && !p.headings.is_empty()
+            assert !p.body.contains("<h1")
+        }
+        assert blogs_page("https://x.test", posts).as_str().contains("Create your first invoice with Invoicely")
+        let i = std.slice.find_index(posts, { p => p.slug == "create-professional-invoices" }) ?? 99
+        let page = blog_page("https://x.test", posts[i])
+        assert page.as_str().contains("process-image-dark.png")
+        assert page.as_str().contains("https://x.test/blog/create-professional-invoices")
+        assert sitemap("https://x.test", posts).contains("<loc>https://x.test/blog/create-professional-invoices</loc>")
+    }
+}
+
+test "the landing page counts what the app has" {
+    let page = home_page("https://x.test")
+    let html = page.as_str()
+    for (count, name) in [(invoice.CURRENCIES.len(), "currencies"), (FACES.len(), "typefaces"), (TEMPLATES.len(), "templates"), (invoice.STATUSES.len(), "statuses")] {
+        assert html.contains("<b>$count</b><span>$name</span>")
+    }
+}
+
+test "the sample invoice fits one page in every template and typeface" {
+    provide { std.sys.Host } {
+        let lib = paper.Library.new()
+        let inv = sample_invoice()
+        for (template, _, _) in TEMPLATES {
+            for (face, _, _) in FACES {
+                inv.invoice_details.theme.template = template
+                inv.invoice_details.theme.font = .Some(face)
+                assert draw(inv, mut lib)?.starts_with("<svg")
+                let doc = paper.render(inv, mut lib)
+                assert doc.pages.len() == 1 && !doc.clipped
+            }
+        }
+    }
+}

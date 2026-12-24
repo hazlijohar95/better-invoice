@@ -1,0 +1,181 @@
+namespace server
+
+const NOW_DAY: str = "2026-12-24"
+
+fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.Malformed } {
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?)?
+}
+
+fn form_value(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
+
+/// Google, for one sign-in with the code "c". It reads the form as strictly as the real one.
+layer GoogleSays: Google {
+    fn ask(url: str, form: str, token: str) -> Option<str> {
+        if url.ends_with("/userinfo") {
+            assert form.is_empty() && token == "t"
+            return .Some(r#"{"sub":"7","email":"ada@example.com","email_verified":true,"name":"Ada"}"#)
+        }
+        assert url.ends_with("/token") && token.is_empty()
+        assert form_value(form, "code") == "c"
+        assert form_value(form, "grant_type") == "authorization_code"
+        assert form_value(form, "client_id") == "id" && form_value(form, "client_secret") == "secret"
+        assert form_value(form, "redirect_uri").ends_with("/api/auth/callback/google")
+        assert form_value(form, "code_verifier").len() >= 43
+        .Some(r#"{"access_token":"t","expires_in":3599}"#)
+    }
+}
+
+fn signed_in(syncs: bool, sub: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let user = sign_in(Profile { sub: sub.clone(), email: "$sub@example.com", name: "Ada", email_verified: true })?
+    set_syncs(user.id, syncs)?
+    "Cookie: $SESSION_COOKIE=${start_session(user.id)?}\r\n"
+}
+
+fn valid_invoice() -> invoice.Invoice {
+    let inv = invoice.Invoice.starter(NOW_DAY)
+    inv.items.push(invoice.Item { name: "Design" })
+    inv
+}
+
+fn body_text(r: http.Response) -> str {
+    match r.body {
+        .Text(t) => t.clone()
+        .Bytes(b) => std.text.from_utf8_lossy(b)
+        _ => ""
+    }
+}
+
+fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
+
+test "an invoice is added, listed, read, edited, marked paid and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let inv = valid_invoice()
+        inv.company_details.logo = .Some("data:image/png;base64,iVBORw0KGgo=")
+        let made = http.call(.Post, "/api/invoices", who, std.json.encode(NewInvoice { invoice_fields: inv.clone() }))
+        assert made.status == 201
+        let id = std.json.decode<Made>(body_text(made))?.id
+
+        let list = std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", who)))?
+        assert list.len() == 1
+        assert list[0].invoice_fields.company_details.logo.is_none()
+        assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.invoice_fields == inv
+
+        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#).status == 204
+        let again = http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#)
+        assert again.status == 400
+        assert body_text(again).contains("Try updating")
+        inv.client_details.name = "Grace"
+        assert http.call(.Put, "/api/invoices/$id", who, std.json.encode(inv)).status == 204
+        // Editing keeps the status and the day it was paid.
+        let after = std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?
+        assert after.status is .Success
+        assert after.paid_at.is_some()
+        assert after.invoice_fields.client_details.name == "Grace"
+        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"pending"}"#).status == 204
+        assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.paid_at.is_none()
+
+        assert http.call(.Delete, "/api/invoices/$id", who).status == 204
+        assert http.call(.Delete, "/api/invoices/$id", who).status == 404
+    }
+}
+
+test "one person can't see or change another's invoices" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let id = std.json.decode<Made>(body_text(http.call(.Post, "/api/invoices", ada, std.json.encode(NewInvoice { invoice_fields: valid_invoice() }))))?.id
+        assert http.call(.Get, "/api/invoices/$id", eve).status == 404
+        assert http.call(.Put, "/api/invoices/$id", eve, std.json.encode(valid_invoice())).status == 404
+        assert http.call(.Put, "/api/invoices/$id/status", eve, r#"{"status":"error"}"#).status == 404
+        assert http.call(.Delete, "/api/invoices/$id", eve).status == 404
+        assert body_text(http.call(.Get, "/api/invoices", eve)) == "[]"
+    }
+}
+
+test "saving needs a session, permission to sync, a valid invoice and the same site" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let body = std.json.encode(NewInvoice { invoice_fields: valid_invoice() })
+        assert http.call(.Post, "/api/invoices", "", body).status == 401
+        assert http.call(.Post, "/api/invoices", signed_in(false, "ada")?, body).status == 403
+        let who = signed_in(true, "ada")?
+        assert http.call(.Post, "/api/invoices", "${who}Origin: https://evil.example\r\n", body).status == 403
+        assert http.call(.Post, "/api/invoices", "${who}Origin: http://localhost\r\n", body).status == 201
+        let bad = valid_invoice()
+        bad.client_details.name = ""
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(NewInvoice { invoice_fields: bad })).status == 422
+        assert http.call(.Post, "/api/invoices", who, "nonsense").status == 422
+        assert http.call(.Post, "/api/auth/sign-out", who).status == 204
+        assert http.call(.Get, "/api/invoices", who).status == 401
+    }
+}
+
+/// A PNG's signature and then zeros, `size` bytes in all.
+fn picture(size: u64) -> str {
+    let bytes: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+    while bytes.len() < size { bytes.push(0) }
+    "data:image/png;base64,${std.enc.base64_str(bytes, .Standard)}"
+}
+
+test "images are checked for their type, size and number" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let ok = std.json.encode(NewImage { kind: "signature", url: picture(100) })
+        let first = http.call(.Post, "/api/images", who, ok)
+        assert first.status == 201
+        let id = std.json.decode<Made>(body_text(first))?.id
+        let read = http.call(.Get, "/api/images/$id", who)
+        assert read.status == 200
+        assert read.content_type == "image/png"
+        assert http.call(.Get, "/api/images/$id", signed_in(true, "eve")?).status == 404
+        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "signature", url: picture(150_001) })).status == 413
+        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "logo", url: picture(150_001) })).status == 201
+        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "logo", url: "data:image/png;base64,PHN2Zz48L3N2Zz4=" })).status == 422
+        for _ in 0..23 { assert http.call(.Post, "/api/images", who, ok).status == 201 }
+        let full = http.call(.Post, "/api/images", who, ok)
+        assert full.status == 403
+        assert body_text(full).contains("maximum number")
+        assert http.call(.Delete, "/api/images/$id", who).status == 204
+        assert http.call(.Post, "/api/images", who, ok).status == 201
+    }
+}
+
+test "signing in with Google starts a session and returns to the page" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(keys()) } {
+        migrate()?
+        let start = http.call(.Get, "/api/auth/google?back=%2Fcreate%2Finvoice")
+        assert start.status == 302
+        let trip_cookie = (start.header("Set-Cookie") ?? "").splitn(";", 2)[0].clone()
+        let state = trip_cookie.splitn("=", 2)[1].splitn(".", 2)[0].clone()
+        let there = start.header("Location") ?? ""
+        assert there.starts_with("https://accounts.google.com/")
+        let asked = there.splitn("?", 2)[1].clone()
+        assert std.url.query_param(asked, "response_type")? == "code"
+        assert std.url.query_param(asked, "scope")? == "openid email profile"
+        assert std.url.query_param(asked, "state")? == state
+        assert std.url.query_param(asked, "redirect_uri")?.ends_with("/api/auth/callback/google")
+        assert !there.contains("secret")
+
+        let wrong = http.call(.Get, "/api/auth/callback/google?code=c&state=other", "Cookie: $trip_cookie\r\n")
+        assert (wrong.header("Location") ?? "") == "/dashboard?login=failed"
+
+        let done = http.call(.Get, "/api/auth/callback/google?code=c&state=$state", "Cookie: $trip_cookie\r\n")
+        assert (done.header("Location") ?? "") == "/create/invoice"
+        let at = done.headers.find("$SESSION_COOKIE=")?
+        let session = done.headers[at..].clone().splitn(";", 2)[0].clone()
+        let me = body_text(http.call(.Get, "/api/me", "Cookie: $session\r\n"))
+        assert me.contains("ada@example.com")
+        assert body_text(http.call(.Get, "/api/me")) == r#"{"user":null,"canSignIn":true}"#
+    }
+}
+
+test "a sign-in link can only return to this site" {
+    assert local_path("/invoices?x=1") == "/invoices?x=1"
+    for bad in ["", "https://evil.example", "//evil.example", "/\\evil.example", "/a b", "/a\r\nX: y"] {
+        assert local_path(bad) == "/dashboard"
+    }
+}

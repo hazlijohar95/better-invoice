@@ -1,0 +1,286 @@
+/// The JSON API behind the app. Everything else on the site is a file.
+namespace server
+
+const SESSION_COOKIE: str = "invoicely_session"
+const TRIP_COOKIE: str = "invoicely_sign_in"
+const TRIP_SECONDS: u64 = 600
+
+const LOGO_BYTES: u64 = 400_000
+const SIGNATURE_BYTES: u64 = 150_000
+
+const NOT_ALLOWED: str = "Not allowed to save data. Please allow saving data in your account settings."
+const NO_INVOICE: str = "Invoice not found! Please try again later."
+const SAME_STATUS: str = "Try updating to a different status. Current status is same as the new status."
+const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
+
+/// What the browser is told about the person using it.
+@derive(std.Json)
+struct Account { email: str, name: str, syncs: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Me { user: Option<Account>, can_sign_in: bool }
+
+@derive(Copy, std.Json)
+struct Syncs { syncs: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct NewInvoice {
+    invoice_fields: invoice.Invoice
+    status: invoice.Status = .Pending
+    paid_at: Option<i64> = .None
+}
+
+@derive(Copy, std.Json)
+struct NewStatus { status: invoice.Status }
+
+@derive(std.Json)
+struct NewImage { kind: str, url: str }
+
+@derive(std.Json)
+struct Made { id: str }
+
+@derive(Copy, Eq)
+enum Route {
+    Health
+    SignIn
+    SignedIn
+    SignOut
+    Me
+    SetSyncs
+    Invoices
+    AddInvoice
+    Invoice
+    EditInvoice
+    SetStatus
+    DeleteInvoice
+    Images
+    AddImage
+    Image
+    DeleteImage
+}
+
+struct Entry { method: http.Method, path: str, route: Route }
+
+const ROUTES: [Entry; 16] = [
+    Entry { method: .Get, path: "/api/health", route: .Health },
+    Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
+    Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
+    Entry { method: .Post, path: "/api/auth/sign-out", route: .SignOut },
+    Entry { method: .Get, path: "/api/me", route: .Me },
+    Entry { method: .Put, path: "/api/me", route: .SetSyncs },
+    Entry { method: .Get, path: "/api/invoices", route: .Invoices },
+    Entry { method: .Post, path: "/api/invoices", route: .AddInvoice },
+    Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice },
+    Entry { method: .Put, path: "/api/invoices/{id}", route: .EditInvoice },
+    Entry { method: .Put, path: "/api/invoices/{id}/status", route: .SetStatus },
+    Entry { method: .Delete, path: "/api/invoices/{id}", route: .DeleteInvoice },
+    Entry { method: .Get, path: "/api/images", route: .Images },
+    Entry { method: .Post, path: "/api/images", route: .AddImage },
+    Entry { method: .Get, path: "/api/images/{id}", route: .Image },
+    Entry { method: .Delete, path: "/api/images/{id}", route: .DeleteImage },
+]
+
+pub layer App(move config: Config): http.App needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..ROUTES.len() { b.add(ROUTES[i].method, ROUTES[i].path, i.to_u32())? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let out = if http.unmatched_response(req) is .Some(refusal) { refusal } else { answer(config, req) }
+        out.with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Referrer-Policy", "strict-origin-when-cross-origin")
+    }
+}
+
+/// Runs the route and turns a failure into its reply. What went wrong inside goes to the log, not
+/// to the browser.
+fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try {
+        run(config, req, ROUTES[req.route_id.to_u64()].route)?
+    } catch {
+        http.Answered { answer } => answer
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("no random numbers from the system")
+            refuse(500, "Error Occured!")
+        }
+        e => {
+            std.sys.Stdio.eprintln("database: $e")
+            refuse(500, "Database Error")
+        }
+    }
+}
+
+fn refuse(status: u16, message: str) -> http.Response { http.Response.error_json(status, "$status", message) }
+
+fn run(config: Config, req: http.Request, route: Route) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if !(req.method() is .Get) && !same_site(req) { return refuse(403, "This request came from another site.") }
+    let id = req.param(0) ?? ""
+    match route {
+        .Health => {
+            let _ = sql"SELECT 1".scalar<i64>()?
+            http.Response.text(200, "ok\n")
+        }
+        .SignIn => begin_sign_in(config, req)?
+        .SignedIn => finish_sign_in(config, req)?
+        .SignOut => {
+            if cookie(req, SESSION_COOKIE) is .Some(token) { end_session(token)? }
+            http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
+        }
+        .Me => {
+            let account: Option<Account> = match current_user(req)? {
+                .Some(u) => .Some(Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 })
+                .None => .None
+            }
+            json(200, Me { user: move account, can_sign_in: config.can_sign_in() })
+        }
+        .SetSyncs => {
+            let user = need_user(req)?
+            set_syncs(user.id, req.json<Syncs>()?.syncs)?
+            http.Response.no_content()
+        }
+        .Invoices => json(200, list_invoices(need_user(req)?.id)?)
+        .AddInvoice => {
+            let user = need_syncing_user(req)?
+            let body = req.json<NewInvoice>()?
+            need_valid(body.invoice_fields)?
+            // Only a paid invoice has a date it was paid.
+            let paid_at: Option<i64> = if body.status is .Success { .Some(body.paid_at ?? now_ms()) } else { .None }
+            json(201, Made { id: add_invoice(user.id, body.invoice_fields, body.status, paid_at)? })
+        }
+        .Invoice => match find_invoice(need_user(req)?.id, id)? {
+            .Some(record) => json(200, record)
+            .None => refuse(404, NO_INVOICE)
+        }
+        .EditInvoice => {
+            let user = need_user(req)?
+            let inv = req.json<invoice.Invoice>()?
+            need_valid(inv)?
+            if edit_invoice(user.id, id, inv)? { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
+        }
+        .SetStatus => {
+            let user = need_user(req)?
+            if set_status(user.id, id, req.json<NewStatus>()?.status)? {
+                http.Response.no_content()
+            } else if find_invoice(user.id, id)?.is_some() {
+                refuse(400, SAME_STATUS)
+            } else {
+                refuse(404, NO_INVOICE)
+            }
+        }
+        .DeleteInvoice => if delete_invoice(need_user(req)?.id, id)? { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
+        .Images => json(200, list_images(need_user(req)?.id)?)
+        .AddImage => {
+            let user = need_syncing_user(req)?
+            let body = req.json<NewImage>()?
+            if body.kind != "logo" && body.kind != "signature" { return refuse(422, "An image is a logo or a signature.") }
+            let .Some((_, bytes)) = image_bytes(body.url) else { return refuse(422, "Only PNG and JPG images can be uploaded.") }
+            let limit = if body.kind == "logo" { LOGO_BYTES } else { SIGNATURE_BYTES }
+            if bytes.len() > limit {
+                return refuse(413, "Image is too large. ${body.kind} can only be below ${limit / 1000} KB")
+            }
+            match add_image(user.id, body.kind, body.url)? {
+                .Some(made) => json(201, Made { id: made })
+                .None => refuse(403, TOO_MANY_IMAGES)
+            }
+        }
+        .Image => match find_image(need_user(req)?.id, id)? {
+            .Some(url) => match image_bytes(url) {
+                // An image never changes under its id.
+                .Some((mime, bytes)) => http.Response.bytes(200, move bytes).with_content_type(mime).with_header("Cache-Control", "private, max-age=31536000, immutable")
+                .None => refuse(404, "Image not found.")
+            }
+            .None => refuse(404, "Image not found.")
+        }
+        .DeleteImage => if delete_image(need_user(req)?.id, id)? { http.Response.no_content() } else { refuse(404, "Image not found.") }
+    }
+}
+
+/// Answers about a person aren't kept by caches.
+fn json<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response.json(status, value).with_header("Cache-Control", "no-store")
+}
+
+/// The mime type and bytes of a `data:` URL that really holds a PNG or JPEG.
+fn image_bytes(url: str) -> Option<(str, Vec<u8>)> {
+    if !invoice.is_image_url(url) { return .None }
+    let comma = (try url.find(",")).ok()?
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(url[comma + 1..]), .Standard)).ok()?
+    let png = bytes.len() > 8 && std.slice.eq(bytes[0..4], b"\x89PNG")
+    let jpeg = bytes.len() > 3 && std.slice.eq(bytes[0..3], b"\xff\xd8\xff")
+    if png { .Some(("image/png", move bytes)) } else if jpeg { .Some(("image/jpeg", move bytes)) } else { .None }
+}
+
+fn cookie(req: http.Request, name: str) -> Option<str> { http.Cookie.get(req.header("cookie")?, name) }
+
+fn set_cookie(config: Config, name: str, value: str, seconds: u64) -> str {
+    http.Cookie.format(name, value, http.CookieOptions { secure: config.secure(), max_age: .Some(seconds) }) ?? ""
+}
+
+/// Browsers say where a request that changes something came from. Tools that don't say aren't
+/// carrying someone else's cookies.
+fn same_site(req: http.Request) -> bool {
+    let .Some(origin) = req.header("origin") else { return true }
+    let host = req.header("host") ?? ""
+    origin == "http://$host" || origin == "https://$host"
+}
+
+fn current_user(req: http.Request) -> Option<User> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match cookie(req, SESSION_COOKIE) {
+        .Some(token) => session_user(token)?
+        .None => .None
+    }
+}
+
+fn need_user(req: http.Request) -> User needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
+    current_user(req)? ?? fail http.Answered { answer: refuse(401, "Please log in first.") }
+}
+
+fn need_syncing_user(req: http.Request) -> User needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let user = need_user(req)?
+    if user.syncs == 0 { fail http.Answered { answer: refuse(403, NOT_ALLOWED) } }
+    user
+}
+
+fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
+    let issues = inv.issues()
+    if !issues.is_empty() {
+        fail http.Answered { answer: refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    }
+}
+
+fn redirect(to: str) -> http.Response {
+    http.Response.empty(302).with_header("Location", to).with_header("Cache-Control", "no-store")
+}
+
+/// A value from the address, or "" when it isn't there.
+fn query_value(req: http.Request, name: str) -> str {
+    http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), name) ?? ""
+}
+
+fn begin_sign_in(config: Config, req: http.Request) -> http.Response needs { std.sys.Random } fails { std.os.Errno } {
+    if !config.can_sign_in() { return refuse(404, "Signing in isn't set up on this server.") }
+    let trip = Trip.new(query_value(req, "back"))?
+    redirect(config.google_url(trip)).with_added_header("Set-Cookie", set_cookie(config, TRIP_COOKIE, trip.cookie(), TRIP_SECONDS))
+}
+
+fn finish_sign_in(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+    let state = query_value(req, "state")
+    let code = query_value(req, "code")
+    let trip = Trip.read(cookie(req, TRIP_COOKIE) ?? "")
+    let forget = set_cookie(config, TRIP_COOKIE, "", 0)
+    let failed = redirect("/dashboard?login=failed").with_added_header("Set-Cookie", forget)
+    let .Some(t) = trip else { return failed }
+    if code.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(t.state)) { return failed }
+    let profile = config.fetch_profile(code, t) ?? {
+        std.sys.Stdio.eprintln("Google refused a sign-in or couldn't be reached")
+        return failed
+    }
+    if !profile.email_verified { return failed }
+    let user = sign_in(profile)?
+    let token = start_session(user.id)?
+    redirect(t.back)
+        .with_added_header("Set-Cookie", forget)
+        .with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, token, (SESSION_MS / 1000).to_u64()))
+}

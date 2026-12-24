@@ -1,0 +1,164 @@
+/// The dashboard: what's been collected, what's owed, and by whom.
+namespace web
+
+fn App.dashboard_view(app: App) -> str {
+    let out = "<div class=\"page-body dashboard\"><header class=\"dash-head\"><div><h1>Dashboard</h1><p>Collections, outstanding invoices, and client activity.</p></div>${button("outline", "refresh", "", "${icon("file-refresh")}Refresh")}<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a></header>"
+    let trouble = app.trouble()
+    if !trouble.is_empty() { out.push(alert("warn", "Some invoice data is unavailable", trouble)) }
+    let sets = invoice.dashboard(app.records(), app.today, app.months, 5)
+    if !app.records_settled() {
+        out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
+        return out
+    }
+    if sets.is_empty() {
+        out.push(if trouble.is_empty() {
+            empty("dashboard", "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
+        } else {
+            empty("dashboard", "Your overview is unavailable", "Refresh to load your financial overview.", "")
+        })
+        out.push("</div>")
+        return out
+    }
+    let at = sets.find_index({ s => s.currency == app.currency }) ?? 0
+    let f = sets[at].clone()
+    let currencies = ""
+    for s in sets { currencies.push(option(s.currency, s.currency, f.currency)) }
+    out.push("<div class=\"dash-controls\"><span>${plural(f.invoice_count, "invoice", "invoices")}</span>${picker("currency", "", "Currency", currencies)}</div><dl class=\"cards\">")
+    out.push(card("Collected", f.currency, f.collected, f.collected_count, "All time"))
+    out.push(card("Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))
+    out.push(card("Overdue", f.currency, f.overdue, f.overdue_count, "Past due or expired"))
+    out.push("</dl>")
+    if f.uncounted > 0 { out.push(alert("warn", "Some totals are too large", "${plural(f.uncounted, "invoice is", "invoices are")} left out of these amounts.")) }
+    let months: str = if app.months == 12 { "12" } else { "6" }
+    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Monthly trends</h2><span>${esc(f.currency)}</span>${picker("months", "", "Trend period", "${option("6", "Last 6 months", months)}${option("12", "Last 12 months", months)}")}</header><p class=\"note\">Billed amounts follow the invoice date. Collected amounts follow the payment date. The period only applies to this chart.</p>")
+    out.push(chart(f))
+    if f.undated_count > 0 {
+        out.push("<p class=\"note\">${plural(f.undated_count, "paid invoice has", "paid invoices have")} no payment date. Included in collected totals, excluded from monthly collections.</p>")
+    }
+    out.push("</section>")
+    out.push(clients_view(f))
+    out.push("<footer class=\"dash-foot\"><p>${if app.user is .Some(_) { "Includes invoices on this device and in your account." } else { "Showing invoices on this device. Sign in to include your saved invoices." }} Amounts are reported separately for each currency.</p><a href=\"/invoices\">View invoices${icon("arrow-up-right")}</a></footer></div>")
+    out
+}
+
+fn App.trouble(app: App) -> str {
+    let out = ""
+    if app.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
+    if app.local_state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
+    if app.server_state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
+    if !out.is_empty() { out.push("Figures may be incomplete or out of date. Use Refresh to try again.") }
+    out
+}
+
+fn card(title: str, code: str, amount: decimal.Decimal, count: u64, detail: str) -> str {
+    "<div class=\"card\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(code, amount))}</dd><dd>${plural(count, "invoice", "invoices")} <span aria-hidden=\"true\">·</span> $detail</dd></div>"
+}
+
+/// The lowest and highest gridline and the step between them, all round numbers.
+@derive(Copy)
+struct Scale { low: f64, high: f64, step: f64 }
+
+fn scale_of(low: f64, high: f64) -> Scale {
+    let span: f64 = high - low
+    if span <= 0.0 { return Scale { low: 0.0, high: 1.0, step: 1.0 } }
+    let power: f64 = 1.0
+    while power * 10.0 <= span / 4.0 { power = power * 10.0 }
+    while power > span / 4.0 { power = power / 10.0 }
+    let step: f64 = power * 10.0
+    for m in [1.0f64, 2.0, 5.0] {
+        if power * m >= span / 4.0 {
+            step = power * m
+            break
+        }
+    }
+    Scale { low: (low / step).floor() * step, high: (high / step).ceil() * step, step }
+}
+
+/// How far up the plot an amount stands, in percent.
+fn Scale.place(s: Scale, x: f64) -> f64 { (x - s.low) / (s.high - s.low) * 100.0 }
+
+fn number(x: f64) -> str {
+    let out = ""
+    paper.push_number(mut out, x)
+    out
+}
+
+/// `1200000` as `1.2M`.
+fn compact(x: f64) -> str {
+    let size: f64 = if x < 0.0 { 0.0 - x } else { x }
+    for (unit, suffix) in [(1000000000000.0f64, "T"), (1000000000.0f64, "B"), (1000000.0f64, "M"), (1000.0f64, "K")] {
+        if size >= unit { return "${number(x / unit)}$suffix" }
+    }
+    number(x)
+}
+
+/// Billed as columns and collected as a line, on one scale. Each month is a target for the pointer
+/// and the Tab key that shows its exact amounts, which the table underneath repeats.
+fn chart(f: invoice.CurrencyFigures) -> str {
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    let billed = decimal.Decimal.ZERO
+    let collected = decimal.Decimal.ZERO
+    for m in f.monthly {
+        billed = billed.saturating_add(m.billed)
+        collected = collected.saturating_add(m.collected)
+        for x in [m.billed.to_f64(), m.collected.to_f64()] {
+            low = std.num.min(low, x)
+            high = std.num.max(high, x)
+        }
+    }
+    let quiet = low == 0.0 && high == 0.0
+    let s = scale_of(low, high)
+    let n = f.monthly.len().to_f64()
+    let out = "<div class=\"legend\"><p><i class=\"billed\"></i>Billed <small>in this period</small><strong>${esc(invoice.format_money(f.currency, billed))}</strong></p><p><i class=\"collected\"></i>Collected <small>in this period</small><strong>${esc(invoice.format_money(f.currency, collected))}</strong></p></div><div class=\"chart\" role=\"group\" aria-label=\"Monthly billed and collected amounts\"><div class=\"plot\">"
+    let tick = s.low
+    while tick <= s.high + s.step / 2.0 {
+        if !quiet || tick == 0.0 { out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>") }
+        tick = tick + s.step
+    }
+    let zero = s.place(0.0)
+    let line = ""
+    let dots = ""
+    out.push("<div class=\"months\">")
+    for i in 0..f.monthly.len() {
+        let m = f.monthly[i]
+        let top = s.place(m.billed.to_f64())
+        let y = s.place(m.collected.to_f64())
+        let x = (i.to_f64() + 0.5) / n * 100.0
+        line.push("${number(x)},${number(100.0 - y)} ")
+        dots.push("<i class=\"dot\" style=\"left:${number(x)}%;bottom:${number(y)}%\"></i>")
+        let down = top < zero
+        let height = if down { zero - top } else { top - zero }
+        let name = month_text(m.month)
+        out.push("<div class=\"month\" tabindex=\"0\" aria-label=\"$name: billed ${esc(invoice.format_money(f.currency, m.billed))}, collected ${esc(invoice.format_money(f.currency, m.collected))}\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(height)}%\"></i><span class=\"month-name\">${name[0..3]}</span><div class=\"tip\"><strong>$name</strong><p><i class=\"billed\"></i>Billed<b>${esc(invoice.format_money(f.currency, m.billed))}</b></p><p><i class=\"collected\"></i>Collected<b>${esc(invoice.format_money(f.currency, m.collected))}</b></p></div></div>")
+    }
+    out.push("</div>")
+    if quiet {
+        out.push("<p class=\"quiet\">No billed or collected amounts in this period.</p>")
+    } else {
+        out.push("<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polyline points=\"$line\"/></svg>$dots")
+    }
+    out.push("</div></div><details class=\"figures\"><summary>${icon("chevron-down")}Monthly figures</summary><div class=\"table-wrap\"><table><caption class=\"unseen\">Monthly figures in ${esc(f.currency)}</caption><thead><tr><th scope=\"col\">Month</th><th scope=\"col\" class=\"number\">Billed</th><th scope=\"col\" class=\"number\">Collected</th></tr></thead><tbody>")
+    for m in f.monthly {
+        out.push("<tr><th scope=\"row\">${month_text(m.month)}</th><td class=\"number\">${esc(invoice.format_money(f.currency, m.billed))}</td><td class=\"number\">${esc(invoice.format_money(f.currency, m.collected))}</td></tr>")
+    }
+    out.push("</tbody></table></div></details>")
+    out
+}
+
+fn clients_view(f: invoice.CurrencyFigures) -> str {
+    let out = "<section class=\"panel\" aria-labelledby=\"clients\"><header><h2 id=\"clients\">Top clients</h2><span>Top 5 by billed amount · All time · ${esc(f.currency)}</span></header>"
+    if f.clients.is_empty() {
+        out.push(empty("fingerprint", "No clients to rank", "Refunded invoices are excluded from client totals.", ""))
+        out.push("</section>")
+        return out
+    }
+    out.push("<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Client</th><th scope=\"col\" class=\"number\">Invoices</th><th scope=\"col\" class=\"number\">Billed</th><th scope=\"col\" class=\"number\">Collected</th><th scope=\"col\" class=\"number\">Outstanding</th></tr></thead><tbody>")
+    for c in f.clients {
+        out.push("<tr><th scope=\"row\"><p>${esc(c.name)}</p><small>${esc(c.address)}</small></th><td class=\"number\">${c.invoice_count}</td>")
+        for amount in [c.billed, c.collected, c.outstanding] { out.push("<td class=\"number\">${esc(invoice.format_money(f.currency, amount))}</td>") }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table></div></section>")
+    out
+}

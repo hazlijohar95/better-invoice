@@ -1,0 +1,328 @@
+/// Pages as a PDF file. Text stays text: it can be selected, searched and copied, and each font is
+/// embedded with only the glyphs used.
+namespace paper
+
+/// Images are stored at most this many pixels wide or tall. They print at up to 96 points, so this
+/// is 5 times what a screen shows.
+const MAX_PIXELS: u32 = 512
+
+/// The file's objects, numbered from 1 in the order they were reserved.
+struct Pdf { objects: Vec<std.bytes.Bytes> }
+
+fn Pdf.reserve(mut pdf: Pdf) -> u64 {
+    pdf.objects.push(std.bytes.Bytes.new())
+    pdf.objects.len()
+}
+
+fn Pdf.set(mut pdf: Pdf, id: u64, body: str) { pdf.objects[id - 1].push_str(body) }
+
+/// An object of compressed data. `entries` are its dictionary's own keys.
+fn Pdf.set_stream(mut pdf: Pdf, id: u64, entries: str, data: [u8]) {
+    let packed = std.compress.deflate.deflate_zlib(data)
+    pdf.objects[id - 1].push_str("<<$entries/Filter/FlateDecode/Length ${packed.len()}>>\nstream\n")
+    pdf.objects[id - 1].push_bytes(packed)
+    pdf.objects[id - 1].push_str("\nendstream")
+}
+
+/// The glyphs drawn from one font, and the character each stands for.
+struct UsedFont { font: u64, chars: Map<u64, u32> }
+
+struct UsedImage { url: str, id: Option<u64>, w: u32, h: u32 }
+
+pub fn Document.pdf(doc: Document, lib: Library) -> Vec<u8> {
+    let pdf = Pdf { objects: [] }
+    let catalog = pdf.reserve()
+    let tree = pdf.reserve()
+    let info = pdf.reserve()
+    let resources = pdf.reserve()
+
+    let fonts: Vec<UsedFont> = []
+    let images: Vec<UsedImage> = []
+    let kids: str = ""
+    for page in doc.pages {
+        for m in page.marks {
+            match m {
+                .Text { font, glyphs, .. } => {
+                    let at = fonts.find_index({ f => f.font == font }) ?? fonts.len()
+                    if at == fonts.len() { fonts.push(UsedFont { font, chars: Map.new() }) }
+                    for g in glyphs {
+                        if !fonts[at].chars.contains(g.id) { fonts[at].chars.insert(g.id, g.char) }
+                    }
+                }
+                .Picture { url, .. } => {
+                    if !std.slice.any(images, { i => i.url == url }) { images.push(pdf.add_image(url)) }
+                }
+                .Rect { .. } => {}
+            }
+        }
+        let content = pdf.reserve()
+        pdf.set_stream(content, "", std.bytes.of_str(page_content(page, images)))
+        let id = pdf.reserve()
+        pdf.set(id, "<</Type/Page/Parent $tree 0 R/MediaBox[0 0 $PAGE_WIDTH $PAGE_HEIGHT]/Resources $resources 0 R/Contents $content 0 R>>")
+        kids.push("$id 0 R ")
+    }
+
+    let font_list: str = ""
+    for f in fonts { font_list.push("/F${f.font} ${pdf.add_font(f, lib)} 0 R") }
+    let image_list: str = ""
+    for i in 0..images.len() {
+        if images[i].id is .Some(id) { image_list.push("/I$i $id 0 R") }
+    }
+    pdf.set(resources, "<</Font<<$font_list>>/XObject<<$image_list>>>>")
+    pdf.set(tree, "<</Type/Pages/Count ${doc.pages.len()}/Kids[$kids]>>")
+    pdf.set(catalog, "<</Type/Catalog/Pages $tree 0 R/ViewerPreferences<</DisplayDocTitle true>>>>")
+    let author = text_string(doc.author)
+    pdf.set(info, "<</Title ${text_string(doc.title)}/Author $author/Creator $author/Producer(Invoice by Better-Accountant)>>")
+    pdf.finish(catalog, info)
+}
+
+fn Pdf.finish(pdf: Pdf, catalog: u64, info: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    // The second line's high bytes tell file transfers that this isn't text.
+    out.push_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    let offsets: Vec<u64> = []
+    for i in 0..pdf.objects.len() {
+        offsets.push(out.len())
+        out.push_str("${i + 1} 0 obj\n")
+        out.push_bytes(pdf.objects[i])
+        out.push_str("\nendobj\n")
+    }
+    let start = out.len()
+    let count = pdf.objects.len() + 1
+    out.push_str("xref\n0 $count\n0000000000 65535 f \n")
+    for at in offsets {
+        let digits = "$at"
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str("$digits 00000 n \n")
+    }
+    out.push_str("trailer\n<</Size $count/Root $catalog 0 R/Info $info 0 R>>\nstartxref\n$start\n%%EOF\n")
+    out.into_vec()
+}
+
+/// A character in UTF-16, as hexadecimal digits.
+fn push_utf16(mut out: str, c: u32) {
+    if c > 0xffff {
+        push_hex4(mut out, 0xd800 + ((c - 0x10000) >> 10))
+        push_hex4(mut out, 0xdc00 + ((c - 0x10000) & 0x3ff))
+    } else {
+        push_hex4(mut out, c)
+    }
+}
+
+fn push_hex4(mut out: str, n: u32) {
+    for i in 0..4u32 {
+        let digit = ((n >> (12 - i * 4)) & 15).to_u8()
+        let c: u8 = if digit < 10 { '0' + digit } else { 'a' + (digit - 10) }
+        std.text.push_byte(mut out, c)
+    }
+}
+
+/// Text for a dictionary, in the encoding that holds every character.
+fn text_string(text: str) -> str {
+    let out: str = "<feff"
+    for c in text.chars() { push_utf16(mut out, c) }
+    out.push(">")
+    out
+}
+
+fn page_content(page: Page, images: [UsedImage]) -> str {
+    let out: str = ""
+    for m in page.marks {
+        match m {
+            .Rect { x, y, w, h, radius, color } => {
+                push_color(mut out, color)
+                push_rect(mut out, x, y, w, h, radius)
+                out.push("f\n")
+            }
+            .Text { y, size, color, font, glyphs } => {
+                if glyphs.is_empty() { continue }
+                push_color(mut out, color)
+                out.push("BT/F$font ")
+                push_number(mut out, size)
+                out.push(" Tf\n")
+                for g in glyphs {
+                    out.push("1 0 0 1 ")
+                    push_number(mut out, g.x)
+                    out.push(" ")
+                    push_number(mut out, PAGE_HEIGHT - y)
+                    out.push(" Tm<")
+                    push_hex4(mut out, g.id.to_u32())
+                    out.push(">Tj\n")
+                }
+                out.push("ET\n")
+            }
+            .Picture { x, y, w, h, fit, radius, url } => {
+                let i = std.slice.find_index(images, { u => u.url == url }) ?? { continue }
+                let image = images[i]
+                if image.id.is_none() || image.w == 0 || image.h == 0 { continue }
+                let sx = w / image.w.to_f64()
+                let sy = h / image.h.to_f64()
+                let scale = if fit is .Contain { std.num.min(sx, sy) } else { std.num.max(sx, sy) }
+                let iw = image.w.to_f64() * scale
+                let ih = image.h.to_f64() * scale
+                let ix = if fit is .Contain { x + w - iw } else { x + (w - iw) / 2.0 }
+                let iy = y + (h - ih) / 2.0
+                out.push("q ")
+                push_rect(mut out, x, y, w, h, radius)
+                out.push("W n ")
+                push_number(mut out, iw)
+                out.push(" 0 0 ")
+                push_number(mut out, ih)
+                out.push(" ")
+                push_number(mut out, ix)
+                out.push(" ")
+                push_number(mut out, PAGE_HEIGHT - iy - ih)
+                out.push(" cm/I$i Do Q\n")
+            }
+        }
+    }
+    out
+}
+
+fn push_color(mut out: str, color: u32) {
+    for shift in [16u32, 8u32, 0u32] {
+        std.text.push_f64(mut out, ((color >> shift) & 255).to_f64() / 255.0, 3)
+        out.push(" ")
+    }
+    out.push("rg ")
+}
+
+fn push_pair(mut out: str, x: f64, y: f64) {
+    push_number(mut out, x)
+    out.push(" ")
+    push_number(mut out, PAGE_HEIGHT - y)
+    out.push(" ")
+}
+
+/// Adds a rectangle to the path, its corners rounded with Bézier curves.
+fn push_rect(mut out: str, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    if radius <= 0.0 {
+        push_pair(mut out, x, y + h)
+        push_number(mut out, w)
+        out.push(" ")
+        push_number(mut out, h)
+        out.push(" re ")
+        return
+    }
+    let r = std.num.min(radius, std.num.min(w, h) / 2.0)
+    // How far a control point is from the corner when a curve stands in for a quarter circle.
+    let k = r * 0.4477
+    let right = x + w
+    let low = y + h
+    push_pair(mut out, x + r, y)
+    out.push("m ")
+    push_pair(mut out, right - r, y)
+    out.push("l ")
+    push_curve(mut out, right - k, y, right, y + k, right, y + r)
+    push_pair(mut out, right, low - r)
+    out.push("l ")
+    push_curve(mut out, right, low - k, right - k, low, right - r, low)
+    push_pair(mut out, x + r, low)
+    out.push("l ")
+    push_curve(mut out, x + k, low, x, low - k, x, low - r)
+    push_pair(mut out, x, y + r)
+    out.push("l ")
+    push_curve(mut out, x, y + k, x + k, y, x + r, y)
+    out.push("h ")
+}
+
+fn push_curve(mut out: str, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) {
+    push_pair(mut out, ax, ay)
+    push_pair(mut out, bx, by)
+    push_pair(mut out, x, y)
+    out.push("c ")
+}
+
+fn Pdf.add_font(mut pdf: Pdf, used: UsedFont, lib: Library) -> u64 {
+    let font = lib.font(used.font)
+    let glyphs: Vec<u64> = []
+    for g in used.chars.keys_view() { glyphs.push(g) }
+    glyphs.sort()
+
+    // A subset's name starts with six letters that are its own.
+    let tag: str = "INV"
+    let n = used.font
+    for _ in 0..3 {
+        std.text.push_byte(mut tag, 'A' + (n % 26).to_u8())
+        n /= 26
+    }
+    let name = "$tag+Font${used.font}"
+
+    let file = pdf.reserve()
+    let data = font.subset(glyphs)
+    pdf.set_stream(file, "/Length1 ${data.len()}", data)
+
+    let descriptor = pdf.reserve()
+    let ascent = std.f64.round(font.ascent * 1000.0).to_i64()
+    let descent = std.f64.round(font.descent * 1000.0).to_i64()
+    pdf.set(descriptor, "<</Type/FontDescriptor/FontName/$name/Flags 4/FontBBox[-1000 $descent 3000 $ascent]/ItalicAngle 0/Ascent $ascent/Descent $descent/CapHeight 700/StemV 80/FontFile2 $file 0 R>>")
+
+    let widths: str = ""
+    for g in glyphs { widths.push("$g[${std.f64.round(font.advance(g) * 1000.0).to_i64()}]") }
+    let descendant = pdf.reserve()
+    pdf.set(descendant, "<</Type/Font/Subtype/CIDFontType2/BaseFont/$name/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor $descriptor 0 R/CIDToGIDMap/Identity/DW 0/W[$widths]>>")
+
+    let unicode = pdf.reserve()
+    pdf.set_stream(unicode, "", std.bytes.of_str(unicode_map(used, glyphs)))
+
+    let id = pdf.reserve()
+    pdf.set(id, "<</Type/Font/Subtype/Type0/BaseFont/$name/Encoding/Identity-H/DescendantFonts[$descendant 0 R]/ToUnicode $unicode 0 R>>")
+    id
+}
+
+/// The table that turns glyphs back into characters when text is copied or searched.
+fn unicode_map(used: UsedFont, glyphs: [u64]) -> str {
+    let out: str = "/CIDInit/ProcSet findresource begin 12 dict begin begincmap/CMapName/Adobe-Identity-UCS def/CMapType 2 def\n1 begincodespacerange<0000><ffff>endcodespacerange\n"
+    let at: u64 = 0
+    while at < glyphs.len() {
+        // A block holds at most 100.
+        let n = std.num.min(glyphs.len() - at, 100)
+        out.push("$n beginbfchar\n")
+        for i in at..at + n {
+            out.push("<")
+            push_hex4(mut out, glyphs[i].to_u32())
+            out.push("><")
+            push_utf16(mut out, used.chars.lookup(glyphs[i]) ?? 0xfffd)
+            out.push(">\n")
+        }
+        out.push("endbfchar\n")
+        at += n
+    }
+    out.push("endcmap CMapName currentdict/CMap defineresource pop end end")
+    out
+}
+
+fn decode_picture(url: str) -> image.Image fails { std.Malformed, NotFound, image.Error } {
+    let comma = url.find(",")?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(url[comma + 1..]), .Standard)?
+    let picture = image.decode(bytes, image.Caps.default())?
+    let longest = std.num.max(picture.w, picture.h)
+    if longest <= MAX_PIXELS { return picture }
+    let w = std.num.max(picture.w * MAX_PIXELS / longest, 1)
+    let h = std.num.max(picture.h * MAX_PIXELS / longest, 1)
+    image.resample(picture, w, h, .Lanczos)?
+}
+
+/// Adds an image. One that can't be read is left out of the page.
+fn Pdf.add_image(mut pdf: Pdf, url: str) -> UsedImage {
+    let picture = decode_picture(url) ?? { return UsedImage { url: url.clone(), id: .None, w: 0, h: 0 } }
+    let color = std.bytes.Bytes.new()
+    let alpha = std.bytes.Bytes.new()
+    let opaque = true
+    for i in 0..picture.pixels.len() / 4 {
+        color.push_bytes(picture.pixels.view_of()[i * 4..i * 4 + 3])
+        let a = picture.pixels[i * 4 + 3]
+        alpha.push_byte(a)
+        opaque = opaque && a == 255
+    }
+    let size = "/Type/XObject/Subtype/Image/Width ${picture.w}/Height ${picture.h}/BitsPerComponent 8"
+    let mask: str = ""
+    if !opaque {
+        let id = pdf.reserve()
+        pdf.set_stream(id, "$size/ColorSpace/DeviceGray", alpha)
+        mask = "/SMask $id 0 R"
+    }
+    let id = pdf.reserve()
+    pdf.set_stream(id, "$size/ColorSpace/DeviceRGB$mask", color)
+    UsedImage { url: url.clone(), id: .Some(id), w: picture.w, h: picture.h }
+}

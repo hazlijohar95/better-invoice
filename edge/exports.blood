@@ -1,0 +1,40 @@
+/// What the Worker calls.
+namespace edge
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Head {
+    method: str
+    /// The path and query.
+    target: str
+    /// `Name: value` lines.
+    headers: str
+    origin: str
+    google_id: str
+    google_secret: str
+}
+
+/// Answers one request through `Host.reply`. `head` is a JSON `Head`.
+@export("cf_handle")
+pub fn handle(head: [u8], body: [u8]) {
+    provide { Host, HostClock, HostRandom, HostLog, Neon, Fetch } {
+        let req = std.json.decode_bytes<Head>(head) ?? { return refuse() }
+        let method = http.derive.method_named(req.method) ?? { return refuse() }
+        let text = body.to_vec().into_str() ?? { return refuse() }
+        let config = server.Config { origin: req.origin.clone(), google_id: req.google_id.clone(), google_secret: req.google_secret.clone() }
+        provide { server.App(config) } { reply(http.call(method, req.target, req.headers, text)) }
+    }
+}
+
+fn refuse() needs { Host } { reply(http.Response.error_json(400, "400", "This request can't be read.")) }
+
+fn reply(response: http.Response) needs { Host } {
+    let headers = response.headers.clone()
+    if !response.content_type.is_empty() { headers.push("Content-Type: ${response.content_type}\r\n") }
+    let content: [u8] = match response.body {
+        .Text(t) => std.bytes.of_str(t)
+        .Bytes(b) => b
+        _ => []
+    }
+    Host.reply(response.status.to_u32(), std.bytes.of_str(headers), content)
+}

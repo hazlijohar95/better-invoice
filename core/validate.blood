@@ -1,0 +1,85 @@
+/// The rules an invoice must meet before it's previewed, saved or accepted by the server.
+namespace invoice
+
+/// One broken rule. `path` names the field: `companyDetails.name`, `items.2.quantity`.
+@derive(Eq, std.Json)
+pub struct Issue {
+    pub path: str
+    pub message: str
+}
+
+fn require(mut out: Vec<Issue>, ok: bool, path: str, message: str) {
+    if !ok { out.push(Issue { path: path.clone(), message: message.clone() }) }
+}
+
+fn check_fields(mut out: Vec<Issue>, fields: [Field], path: str) {
+    for i in 0..fields.len() {
+        require(mut out, !fields[i].label.is_empty(), "$path.$i.label", "Label cannot be empty")
+        require(mut out, !fields[i].value.is_empty(), "$path.$i.value", "Value cannot be empty")
+    }
+}
+
+/// Only raster images a PDF can hold, and only inline: a remote URL would make opening an invoice
+/// call out to whoever wrote it.
+pub fn is_image_url(url: str) -> bool {
+    url.starts_with("data:image/png;base64,") || url.starts_with("data:image/jpeg;base64,") || url.starts_with("data:image/jpg;base64,")
+}
+
+/// `#rgb` or `#rrggbb`.
+pub fn is_color(text: str) -> bool {
+    if (text.len() != 4 && text.len() != 7) || text.byte(0) != '#' { return false }
+    for i in 1..text.len() {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn is_day(text: str) -> bool {
+    text.len() == 10 && (try std.time.parse_date(text)).is_ok()
+}
+
+pub fn Item.issues(item: Item, path: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    require(mut out, !item.name.is_empty(), "$path.name", "Item name cannot be empty")
+    require(mut out, item.quantity.is_positive(), "$path.quantity", "Quantity must be positive")
+    require(mut out, item.unit_price.is_positive(), "$path.unitPrice", "Unit price must be positive")
+    out
+}
+
+pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let company = inv.company_details
+    require(mut out, !company.name.is_empty(), "companyDetails.name", "Company name cannot be empty")
+    check_fields(mut out, company.metadata, "companyDetails.metadata")
+    if company.logo is .Some(url) {
+        require(mut out, is_image_url(url), "companyDetails.logo", "Logo must be a PNG or JPEG image")
+    }
+    if company.signature is .Some(url) {
+        require(mut out, is_image_url(url), "companyDetails.signature", "Signature must be a PNG or JPEG image")
+    }
+
+    let client = inv.client_details
+    require(mut out, !client.name.is_empty(), "clientDetails.name", "Client name cannot be empty")
+    check_fields(mut out, client.metadata, "clientDetails.metadata")
+
+    let d = inv.invoice_details
+    require(mut out, is_color(d.theme.base_color), "invoiceDetails.theme.baseColor", "Base color must be a hex color")
+    require(mut out, !d.currency.is_empty(), "invoiceDetails.currency", "Currency cannot be empty")
+    require(mut out, !d.serial_number.is_empty(), "invoiceDetails.serialNumber", "Serial number cannot be empty")
+    require(mut out, is_day(d.date), "invoiceDetails.date", "Date must be a valid date")
+    if d.due_date is .Some(day) {
+        require(mut out, is_day(day), "invoiceDetails.dueDate", "Due date must be a valid date")
+    }
+    for i in 0..d.billing_details.len() {
+        require(mut out, !d.billing_details[i].label.is_empty(), "invoiceDetails.billingDetails.$i.label", "Label cannot be empty")
+    }
+
+    for i in 0..inv.items.len() {
+        for issue in inv.items[i].issues("items.$i") { out.push(issue.clone()) }
+    }
+    check_fields(mut out, inv.metadata.payment_information, "metadata.paymentInformation")
+    if (try inv.totals()).is_err() {
+        out.push(Issue { path: "items", message: "The total is too large to calculate" })
+    }
+    out
+}

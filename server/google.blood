@@ -1,0 +1,96 @@
+/// Signing in with Google: the OAuth authorization code flow with PKCE.
+namespace server
+
+pub struct Config {
+    /// Where people reach the site, with no slash at the end.
+    pub origin: str = "http://localhost:3000"
+    pub google_id: str = ""
+    pub google_secret: str = ""
+}
+
+/// Reaches Google's servers.
+pub service Google {
+    /// Posts `form`, or gets the page when it's empty, with `token` as proof of who asks when there
+    /// is one. Answers with the body, or `.None` if Google refused or couldn't be reached.
+    fn ask(url: str, form: str, token: str) -> Option<str>
+}
+
+pub fn Config.can_sign_in(c: Config) -> bool { !c.google_id.is_empty() && !c.google_secret.is_empty() }
+fn Config.secure(c: Config) -> bool { c.origin.starts_with("https://") }
+fn Config.callback(c: Config) -> str { "${c.origin}/api/auth/callback/google" }
+
+/// Google's account of who signed in.
+@derive(std.Json)
+pub struct Profile {
+    pub sub: str
+    pub email: str
+    pub name: str = ""
+    pub email_verified: bool = false
+}
+
+/// What the browser keeps, in a cookie, while the person is at Google.
+struct Trip { state: str, verifier: str, back: str }
+
+fn Trip.new(back: str) -> Trip needs { std.sys.Random } fails { std.os.Errno } {
+    Trip { state: new_id()?, verifier: std.enc.hex_str(std.sys.Random.bytes(32)?), back: local_path(back) }
+}
+
+fn Trip.cookie(t: Trip) -> str {
+    let back: str = ""
+    std.url.encode_component(mut back, t.back)
+    "${t.state}.${t.verifier}.$back"
+}
+
+fn Trip.read(cookie: str) -> Option<Trip> {
+    let parts = cookie.splitn(".", 3)
+    if parts.len() != 3 { return .None }
+    let back: str = ""
+    if (try std.url.decode_component(parts[2], mut back)).is_err() { return .None }
+    .Some(Trip { state: parts[0].clone(), verifier: parts[1].clone(), back: local_path(back) })
+}
+
+/// A page of this site, or the home of the app. Anything a browser could take for another site is
+/// refused, so a sign-in link can't be used to send people elsewhere.
+fn local_path(path: str) -> str {
+    let home: str = "/dashboard"
+    if !path.starts_with("/") || path.starts_with("//") { return home }
+    for c in path.chars() { if c <= 32 || c == '\\' || c == 127 { return home } }
+    path.clone()
+}
+
+/// Adds `key=value` to a query or a form, after an `&` unless it's the first.
+fn push_field(mut to: str, key: str, value: str) {
+    if !to.is_empty() { to.push("&") }
+    std.url.push_query(mut to, key, value)
+}
+
+fn Config.google_url(c: Config, trip: Trip) -> str {
+    let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(trip.verifier)), .UrlNoPad)
+    let q: str = ""
+    push_field(mut q, "client_id", c.google_id)
+    push_field(mut q, "redirect_uri", c.callback())
+    push_field(mut q, "response_type", "code")
+    push_field(mut q, "scope", "openid email profile")
+    push_field(mut q, "state", trip.state)
+    push_field(mut q, "code_challenge", challenge)
+    push_field(mut q, "code_challenge_method", "S256")
+    push_field(mut q, "prompt", "select_account")
+    "https://accounts.google.com/o/oauth2/v2/auth?$q"
+}
+
+@derive(std.Json)
+struct TokenReply { access_token: str }
+
+/// Trades the code Google sent back for the person's profile. Both requests go straight to Google
+/// over TLS, so the reply needs no signature check.
+fn Config.fetch_profile(c: Config, code: str, trip: Trip) -> Option<Profile> needs { Google } {
+    let form: str = ""
+    push_field(mut form, "client_id", c.google_id)
+    push_field(mut form, "client_secret", c.google_secret)
+    push_field(mut form, "code", code)
+    push_field(mut form, "code_verifier", trip.verifier)
+    push_field(mut form, "grant_type", "authorization_code")
+    push_field(mut form, "redirect_uri", c.callback())
+    let token = (try std.json.decode<TokenReply>(Google.ask("https://oauth2.googleapis.com/token", form, "")?)).ok()?
+    (try std.json.decode<Profile>(Google.ask("https://openidconnect.googleapis.com/v1/userinfo", "", token.access_token)?)).ok()
+}

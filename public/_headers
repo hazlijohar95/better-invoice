@@ -1,0 +1,21 @@
+# Only our own scripts run. Post pictures come from Pexels.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.pexels.com; connect-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+
+/fonts/*
+  Cache-Control: public, max-age=604800
+
+/official/*
+  Cache-Control: public, max-age=604800
+
+/samples/*
+  Cache-Control: public, max-age=3600
+
+/social/*
+  Cache-Control: public, max-age=604800
+
+/blogs/*
+  Cache-Control: public, max-age=604800

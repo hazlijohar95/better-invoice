@@ -1,0 +1,151 @@
+/// The frame around every screen: the sidebar, the header and the open dialog.
+namespace web
+
+const PLACES: [(str, str, str); 4] = [
+    ("/dashboard", "dashboard", "Dashboard"),
+    ("/invoices", "versions", "Invoices"),
+    ("/assets", "folder-feather", "Manage Assets"),
+    ("/create/invoice", "receipt", "Create Invoice"),
+]
+
+fn App.path(app: App) -> str {
+    match app.route {
+        .Dashboard => "/dashboard"
+        .Invoices => "/invoices"
+        .Assets => "/assets"
+        .Create => "/create/invoice"
+        .Edit(_) | .Missing => ""
+    }
+}
+
+fn App.heading(app: App) -> (str, str) {
+    if app.route is .Edit(_) { return ("file-pen", "Edit Invoice") }
+    for (path, picture, name) in PLACES {
+        if path == app.path() { return (picture.clone(), name.clone()) }
+    }
+    ("triangle-alert", "Not found")
+}
+
+fn App.title(app: App) -> str {
+    let (_, name) = app.heading()
+    "$name - Invoice by Better-Accountant"
+}
+
+fn App.view(app: App) -> str {
+    let (picture, name) = app.heading()
+    let main = match app.route {
+        .Dashboard => app.dashboard_view()
+        .Invoices => app.invoices_view()
+        .Assets => app.assets_view()
+        .Create | .Edit(_) => app.editor_view()
+        .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
+    }
+    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span><button class=\"switch theme-switch\" type=\"button\" role=\"switch\" data-theme-switch aria-label=\"Dark theme\"><span></span></button></header><main>$main</main></div></div>${app.dialog_view()}"
+}
+
+fn App.sidebar(app: App) -> str {
+    let out = "<aside class=\"sidebar\"><a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"28\" height=\"28\"><span>Invoice <small>by Better-Accountant</small></span></a><nav aria-label=\"Main\"><h2>Navigation</h2>"
+    for (path, picture, name) in PLACES {
+        if path == "/create/invoice" { out.push("<h2>Create</h2>") }
+        out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name</a>")
+    }
+    out.push("</nav><div class=\"sidebar-foot\"><a class=\"source\" href=\"https://github.com/legions-developer/invoicely\" target=\"_blank\" rel=\"noreferrer noopener\">${icon("github")}Built on Invoicely</a>")
+    if app.user is .Some(u) {
+        let tip: str = "When this is on, new invoices and images are saved to your account. When it's off, they stay in this browser."
+        out.push("<label class=\"sync\" title=\"$tip\"><span>${icon("database")}Allow Data Sync</span><input type=\"checkbox\" class=\"switch-input\" role=\"switch\" data-input=\"sync\"${when(u.syncs, " checked")}></label>")
+        let who = "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span><span class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></span>${icon("chevrons-up-down")}"
+        out.push(menu("user-menu", "ghost user", who, "Your account", menu_item("sign-out", "", "log-out", "Log out")))
+    } else if app.me is .Ready {
+        if app.can_sign_in {
+            out.push("<div class=\"login-card\"><strong>Login</strong><p>Login to your account to save your data and access your data anywhere</p>${button("", "login", "", "Login")}</div>")
+        } else {
+            out.push("<p class=\"note\">Your invoices are kept in this browser.</p>")
+        }
+    }
+    out.push("</div></aside>")
+    out
+}
+
+fn initials(name: str, email: str) -> str {
+    let out = ""
+    for word in name.split(" ") {
+        if out.len() >= 2 { break }
+        for c in word.chars() {
+            std.text.push_scalar(mut out, c)
+            break
+        }
+    }
+    if out.is_empty() && !email.is_empty() { out.push(email[0..1]) }
+    std.text.upper(out)
+}
+
+fn App.modal(app: App, picture: str, title: str, text: str, body: str, foot: str) -> str {
+    let close = when(!app.busy, icon_button("ghost", "close", "", "x", "Close"))
+    "<dialog class=\"modal\" data-modal aria-labelledby=\"modal-title\"><form data-submit=\"${if app.dialog is .Item { "item.done" } else { "confirm" }}\"><header>${icon(picture)}<div><h2 id=\"modal-title\">$title</h2><p>$text</p></div>$close</header><div class=\"modal-body\">$body</div>${when(!foot.is_empty(), "<footer>$foot</footer>")}</form></dialog>"
+}
+
+/// The buttons under a dialog that does something.
+fn App.actions(app: App, look: str, label: str, allowed: bool) -> str {
+    let off = when(app.busy || !allowed, " disabled")
+    "<button type=\"button\" class=\"button outline\" data-on=\"close\"${when(app.busy, " disabled")}>Cancel</button><button type=\"submit\" class=\"button $look\"$off>${when(app.busy, icon("loader-circle"))}$label</button>"
+}
+
+fn id_field(place: Place) -> str {
+    "<label class=\"field\"><span>Invoice ID</span><input disabled value=\"${esc(place.id)}\"></label>"
+}
+
+fn App.dialog_view(app: App) -> str {
+    match app.dialog {
+        .None => ""
+        .Login => app.modal("fingerprint", "Welcome back!", "Login with your google account to continue", "<a class=\"google\" href=\"/api/auth/google?back=/dashboard\"><img class=\"when-light\" src=\"/social/google-login-btn-light.svg\" alt=\"Continue with Google\"><img class=\"when-dark\" src=\"/social/google-login-btn-dark.svg\" alt=\"Continue with Google\"></a>", "")
+        .Errors => {
+            let body = "<ul class=\"issues\">"
+            if app.form is .Some(form) {
+                for i in form.issues { body.push("<li><p>${esc(i.message)}</p><code>${esc(i.path.replace(".", "/"))}</code></li>") }
+            }
+            body.push("</ul>")
+            app.modal("file-alert", "Your Invoice has errors", "Please fix the errors to continue to view the invoice", body, button("outline", "close", "", "Close"))
+        }
+        .Import => app.modal("inbox-arrow-down", "Import Invoice", "Click on an invoice to import the data", app.import_view(), "")
+        .Item => {
+            let d = app.draft
+            let editing = d.row is .Some(_)
+            let body = Input { label: "Item Name", path: "name", value: d.name.clone(), placeholder: "Item Name", event: "item.field" }.view([])
+            body.push(below(issue_at(d.issues, "item.name"), ""))
+            body.push(Input { label: "Item Description", path: "description", value: d.description.clone(), placeholder: "Item Description", event: "item.field", optional: true }.view([]))
+            body.push("<div class=\"pair\"><div>")
+            body.push(Input { label: "Quantity", path: "quantity", value: d.quantity.clone(), placeholder: "Quantity", kind: "number", event: "item.field" }.view([]))
+            body.push(below(issue_at(d.issues, "item.quantity"), ""))
+            body.push("</div><div>")
+            body.push(Input { label: "Unit Price", path: "price", value: d.price.clone(), placeholder: "Unit Price", kind: "number", event: "item.field" }.view([]))
+            body.push(below(issue_at(d.issues, "item.unitPrice"), ""))
+            body.push("</div></div>")
+            app.modal(if editing { "box" } else { "box-plus" }, if editing { "Edit Item" } else { "Add Item" }, if editing { "Change this item" } else { "Add an item to the invoice" }, body, app.actions("", if editing { "Save Item" } else { "Add Item" }, true))
+        }
+        .Pick(kind) => app.modal("image-sparkle", "Select ${kind.name()}", "Select an image from your assets", app.pick_view(kind), "")
+        .Draw => app.modal("signature", "Draw your signature", "Sign in the box below", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.busy, " disabled")}>Save Signature</button>")
+        .Status(place, status, refused) => {
+            let body = id_field(place)
+            let options = ""
+            for s in invoice.STATUSES { options.push(option(s.name(), status_name(s), status.name())) }
+            body.push("<label class=\"field\"><span>Change Status</span>${picker("status.field", "", "Change status", options)}${below(refused, "")}</label>")
+            app.modal("priority-medium", "Update Invoice Status", "Update the status of the invoice to the new status.", body, app.actions("", "Update", true))
+        }
+        .Move(place) => {
+            let (title, text) = app.move_advice()
+            app.modal("database", "Move to server", "Save this invoice to your account and remove it from this browser.", "${alert("", title, text)}${id_field(place)}", app.actions("", "Move to server", app.syncs()))
+        }
+        .Delete(place) => {
+            let from: str = if place.storage is .Server { "your account" } else { "this browser" }
+            app.modal("trash", "Delete Invoice", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "The invoice is removed from $from for good. You will not be able to recover it.")}${id_field(place)}", app.actions("danger", "Delete", true))
+        }
+        .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
+    }
+}
+
+fn App.move_advice(app: App) -> (str, str) {
+    if app.me is .Waiting { return ("Checking your account", "Please wait while we check whether server storage is enabled.") }
+    if app.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync to move this invoice to your account.") }
+    if !app.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in the sidebar to move this invoice to your account.") }
+    ("Your local copy stays safe", "The local copy is removed only after the server confirms it has saved your invoice, including its images, status, and payment date.")
+}

@@ -1,0 +1,437 @@
+/// Reads TrueType fonts: which glyph draws a character, how wide it is and what its outline is, and
+/// cuts a font down to the glyphs a document uses.
+namespace paper
+
+pub struct BadFont { reason: str }
+
+@derive(Copy)
+struct Table { at: u64 = 0, len: u64 = 0 }
+
+pub struct Font {
+    priv data: Vec<u8>
+    priv cmap: Table
+    priv glyf: Table
+    priv loca: Table
+    priv hmtx: Table
+    priv long_loca: bool
+    priv metric_count: u64
+    pub glyph_count: u64
+    pub units: f64
+    pub ascent: f64
+    pub descent: f64
+    /// The font's `cmap` subtable: format 4 covers the first 65,536 characters, 12 all of them.
+    priv cmap_format: u16
+}
+
+// Reads past the end are 0, so a damaged table draws blanks instead of stopping the program.
+fn u8_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0 } }
+fn u16_at(d: [u8], at: u64) -> u64 { (u8_at(d, at) << 8) | u8_at(d, at + 1) }
+fn i16_at(d: [u8], at: u64) -> i64 { u16_at(d, at).to_i16().to_i64() }
+fn u32_at(d: [u8], at: u64) -> u64 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
+
+fn find_table(d: [u8], tag: str) -> Table {
+    for i in 0..u16_at(d, 4) {
+        let entry = 12 + i * 16
+        if entry + 16 > d.len() { break }
+        if std.slice.eq(d[entry..entry + 4], std.bytes.of_str(tag)) {
+            let table = Table { at: u32_at(d, entry + 8), len: u32_at(d, entry + 12) }
+            if table.at + table.len <= d.len() { return table }
+        }
+    }
+    Table {}
+}
+
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
+    let head = find_table(data, "head")
+    let hhea = find_table(data, "hhea")
+    let maxp = find_table(data, "maxp")
+    let cmap = find_table(data, "cmap")
+    let glyf = find_table(data, "glyf")
+    let loca = find_table(data, "loca")
+    let hmtx = find_table(data, "hmtx")
+    for t in [head, hhea, maxp, cmap, glyf, loca, hmtx] {
+        if t.len == 0 { fail BadFont { reason: "a required table is missing" } }
+    }
+    if head.len < 54 || hhea.len < 36 { fail BadFont { reason: "a header is cut short" } }
+    let units = u16_at(data, head.at + 18)
+    if units == 0 { fail BadFont { reason: "the em size is zero" } }
+
+    let chosen = Table {}
+    let format: u16 = 0
+    for i in 0..u16_at(data, cmap.at + 2) {
+        let entry = cmap.at + 4 + i * 8
+        let platform = u16_at(data, entry)
+        if platform != 0 && platform != 3 { continue }
+        let at = cmap.at + u32_at(data, entry + 4)
+        let f = u16_at(data, at).to_u16()
+        if (f == 4 || f == 12) && f > format {
+            format = f
+            chosen = Table { at, len: data.len() - std.num.min(at, data.len()) }
+        }
+    }
+    if format == 0 { fail BadFont { reason: "no Unicode character map" } }
+
+    let long_loca = u16_at(data, head.at + 50) != 0
+    let metric_count = u16_at(data, hhea.at + 34)
+    let glyph_count = u16_at(data, maxp.at + 4)
+    let ascent = i16_at(data, hhea.at + 4).to_f64() / units.to_f64()
+    let descent = i16_at(data, hhea.at + 6).to_f64() / units.to_f64()
+    Font {
+        data: move data
+        cmap: chosen
+        glyf, loca, hmtx, long_loca, metric_count, glyph_count
+        units: units.to_f64()
+        ascent, descent
+        cmap_format: format
+    }
+}
+
+/// The glyph for a character, or 0 when the font has none.
+pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    let d = f.data.view_of()
+    let code = c.to_u64()
+    let at = f.cmap.at
+    let found = if f.cmap_format == 12 {
+        let lo: u64 = 0
+        let hi = u32_at(d, at + 12)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if u32_at(d, at + 16 + mid * 12 + 4) < code { lo = mid + 1 } else { hi = mid }
+        }
+        let group = at + 16 + lo * 12
+        let start = u32_at(d, group)
+        if lo < u32_at(d, at + 12) && start <= code { u32_at(d, group + 8) + code - start } else { 0 }
+    } else {
+        if code > 0xffff { return 0 }
+        let doubled = u16_at(d, at + 6)
+        let lo: u64 = 0
+        let hi = doubled / 2
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if u16_at(d, at + 14 + mid * 2) < code { lo = mid + 1 } else { hi = mid }
+        }
+        let start = u16_at(d, at + 16 + doubled + lo * 2)
+        if lo >= doubled / 2 || start > code { return 0 }
+        let delta = u16_at(d, at + 16 + doubled * 2 + lo * 2)
+        let slot = at + 16 + doubled * 3 + lo * 2
+        let offset = u16_at(d, slot)
+        if offset == 0 {
+            (code + delta) & 0xffff
+        } else {
+            let g = u16_at(d, slot + offset + (code - start) * 2)
+            if g == 0 { 0 } else { (g + delta) & 0xffff }
+        }
+    }
+    if found < f.glyph_count { found } else { 0 }
+}
+
+/// How far a glyph moves the pen, as a fraction of the font size.
+pub fn Font.advance(f: Font, glyph: u64) -> f64 {
+    if f.metric_count == 0 { return 0.0 }
+    let i = std.num.min(glyph, f.metric_count - 1)
+    u16_at(f.data, f.hmtx.at + i * 4).to_f64() / f.units
+}
+
+/// Where a glyph's outline is. Blank glyphs, such as the space, have an empty one.
+fn Font.outline_span(f: Font, glyph: u64) -> Table {
+    if glyph >= f.glyph_count { return Table {} }
+    let d = f.data.view_of()
+    let from = if f.long_loca { u32_at(d, f.loca.at + glyph * 4) } else { u16_at(d, f.loca.at + glyph * 2) * 2 }
+    let to = if f.long_loca { u32_at(d, f.loca.at + glyph * 4 + 4) } else { u16_at(d, f.loca.at + glyph * 2 + 2) * 2 }
+    if to <= from || to > f.glyf.len { return Table {} }
+    Table { at: f.glyf.at + from, len: to - from }
+}
+
+/// One glyph drawn inside another: `é` is `e` and an acute.
+@derive(Copy)
+struct Part {
+    glyph: u64
+    dx: f64
+    dy: f64
+    xx: f64
+    xy: f64
+    yx: f64
+    yy: f64
+}
+
+fn parts_in(d: [u8], span: Table) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let at = span.at + 10
+    while at + 4 <= span.at + span.len {
+        let flags = u16_at(d, at)
+        let p = Part { glyph: u16_at(d, at + 2), dx: 0.0, dy: 0.0, xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0 }
+        at += 4
+        let offsets = flags & 2 != 0
+        if flags & 1 != 0 {
+            if offsets {
+                p.dx = i16_at(d, at).to_f64()
+                p.dy = i16_at(d, at + 2).to_f64()
+            }
+            at += 4
+        } else {
+            if offsets {
+                p.dx = u8_at(d, at).to_i8().to_f64()
+                p.dy = u8_at(d, at + 1).to_i8().to_f64()
+            }
+            at += 2
+        }
+        let fixed = 16384.0
+        if flags & 8 != 0 {
+            p.xx = i16_at(d, at).to_f64() / fixed
+            p.yy = p.xx
+            at += 2
+        } else if flags & 0x40 != 0 {
+            p.xx = i16_at(d, at).to_f64() / fixed
+            p.yy = i16_at(d, at + 2).to_f64() / fixed
+            at += 4
+        } else if flags & 0x80 != 0 {
+            p.xx = i16_at(d, at).to_f64() / fixed
+            p.xy = i16_at(d, at + 2).to_f64() / fixed
+            p.yx = i16_at(d, at + 4).to_f64() / fixed
+            p.yy = i16_at(d, at + 6).to_f64() / fixed
+            at += 8
+        }
+        out.push(p)
+        if flags & 0x20 == 0 { break }
+    }
+    out
+}
+
+@derive(Copy)
+struct Point { x: f64, y: f64, on: bool }
+
+fn middle(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, on: true } }
+
+const MAX_NESTING: u64 = 6
+
+/// The outline as SVG path data in font units, y pointing up.
+pub fn Font.path(f: Font, glyph: u64) -> str {
+    let out: str = ""
+    push_path(mut out, f, Part { glyph, dx: 0.0, dy: 0.0, xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0 }, 0)
+    out
+}
+
+fn push_path(mut out: str, f: Font, place: Part, depth: u64) {
+    let span = f.outline_span(place.glyph)
+    if span.len < 10 || depth > MAX_NESTING { return }
+    let d = f.data.view_of()
+    let contours = i16_at(d, span.at)
+    if contours < 0 {
+        for p in parts_in(d, span) {
+            push_path(mut out, f, Part {
+                glyph: p.glyph
+                dx: place.dx + p.dx * place.xx + p.dy * place.yx
+                dy: place.dy + p.dx * place.xy + p.dy * place.yy
+                xx: p.xx * place.xx + p.xy * place.yx
+                xy: p.xx * place.xy + p.xy * place.yy
+                yx: p.yx * place.xx + p.yy * place.yx
+                yy: p.yx * place.xy + p.yy * place.yy
+            }, depth + 1)
+        }
+        return
+    }
+    let n = contours.to_u64()
+    if n == 0 { return }
+    let ends = span.at + 10
+    let count = u16_at(d, ends + (n - 1) * 2) + 1
+    // A point takes at least a byte unless flags repeat, and a repeat covers at most 256.
+    if count > span.len * 256 { return }
+    let at = ends + n * 2 + 2 + u16_at(d, ends + n * 2)
+
+    let flags: Vec<u64> = []
+    while flags.len() < count {
+        let flag = u8_at(d, at)
+        at += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _ in 0..u8_at(d, at) { flags.push(flag) }
+            at += 1
+        }
+    }
+    let xs = coordinates(d, mut at, flags, count, 2, 16)
+    let ys = coordinates(d, mut at, flags, count, 4, 32)
+
+    let from: u64 = 0
+    for c in 0..n {
+        let to = std.num.min(u16_at(d, ends + c * 2) + 1, count)
+        if to > from {
+            let points: Vec<Point> = []
+            for i in from..to {
+                points.push(Point {
+                    x: xs[i] * place.xx + ys[i] * place.yx + place.dx
+                    y: xs[i] * place.xy + ys[i] * place.yy + place.dy
+                    on: flags[i] & 1 != 0
+                })
+            }
+            push_contour(mut out, points)
+            from = to
+        }
+    }
+}
+
+fn coordinates(d: [u8], mut at: u64, flags: [u64], count: u64, short: u64, same: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(count)
+    let v: i64 = 0
+    for i in 0..count {
+        if flags[i] & short != 0 {
+            let step = u8_at(d, at).to_i64()
+            v += if flags[i] & same != 0 { step } else { 0 - step }
+            at += 1
+        } else if flags[i] & same == 0 {
+            v += i16_at(d, at)
+            at += 2
+        }
+        out.push(v.to_f64())
+    }
+    out
+}
+
+/// TrueType leaves out the on-curve point midway between two control points.
+fn push_contour(mut out: str, points: [Point]) {
+    let n = points.len()
+    let first = points[0]
+    let last = points[n - 1]
+    let start = if first.on { first } else if last.on { last } else { middle(first, last) }
+    out.push("M")
+    push_point(mut out, start)
+    let control: Option<Point> = .None
+    for i in 0..n + 1 {
+        let p = if i < n { points[i] } else { start }
+        if i == 0 && first.on { continue }
+        if i == n && control.is_none() { break }
+        if control is .Some(c) {
+            let end = if p.on { p } else { middle(c, p) }
+            out.push("Q")
+            push_point(mut out, c)
+            out.push(" ")
+            push_point(mut out, end)
+            control = if p.on { .None } else { .Some(p) }
+        } else if p.on {
+            out.push("L")
+            push_point(mut out, p)
+        } else {
+            control = .Some(p)
+        }
+    }
+    out.push("Z")
+}
+
+fn push_point(mut out: str, p: Point) {
+    push_number(mut out, p.x)
+    out.push(" ")
+    push_number(mut out, p.y)
+}
+
+/// A number in as few characters as two decimals allow.
+pub fn push_number(mut out: str, x: f64) {
+    let hundredths = std.f64.round(x * 100.0).to_i64()
+    if hundredths < 0 { out.push("-") }
+    let n = std.i64.abs(hundredths).to_u64()
+    std.text.push_u64(mut out, n / 100)
+    let rest = n % 100
+    if rest == 0 { return }
+    out.push(if rest < 10 { ".0" } else { "." })
+    std.text.push_u64(mut out, if rest % 10 == 0 { rest / 10 } else { rest })
+}
+
+/// The font with every outline except those of `used` left out. Glyph numbers stay the same, so
+/// text written for the whole font still draws; the emptied tables compress to almost nothing.
+pub fn Font.subset(f: Font, used: [u64]) -> Vec<u8> {
+    let d = f.data.view_of()
+    let keep: Vec<bool> = []
+    for _ in 0..f.glyph_count { keep.push(false) }
+    let queue: Vec<u64> = [0]
+    for g in used { queue.push(g) }
+    let next: u64 = 0
+    while next < queue.len() {
+        let g = queue[next]
+        next += 1
+        if g >= f.glyph_count || keep[g] { continue }
+        keep[g] = true
+        let span = f.outline_span(g)
+        if span.len >= 10 && i16_at(d, span.at) < 0 {
+            for p in parts_in(d, span) { queue.push(p.glyph) }
+        }
+    }
+
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    let last_metric = if f.metric_count == 0 { 0 } else { f.metric_count - 1 }
+    for g in 0..f.glyph_count {
+        loca.push_u32_be(glyf.len().to_u32())
+        if keep[g] {
+            let span = f.outline_span(g)
+            glyf.push_bytes(d[span.at..span.at + span.len])
+            while glyf.len() % 4 != 0 { glyf.push_byte(0) }
+        }
+        let metric = f.hmtx.at + std.num.min(g, last_metric) * 4
+        hmtx.push_u16_be(if keep[g] { u16_at(d, metric).to_u16() } else { 0 })
+        hmtx.push_u16_be(if keep[g] { u16_at(d, metric + 2).to_u16() } else { 0 })
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+
+    let head = f.table_bytes("head")
+    head.put_u16_be(50, 1)
+    let hhea = f.table_bytes("hhea")
+    hhea.put_u16_be(34, f.glyph_count.to_u16())
+    let tables: Vec<(str, std.bytes.Bytes)> = []
+    // The directory is sorted by tag.
+    for tag in ["cvt ", "fpgm"] {
+        if find_table(d, tag).len > 0 { tables.push((tag.clone(), f.table_bytes(tag))) }
+    }
+    tables.push(("glyf", move glyf))
+    tables.push(("head", move head))
+    tables.push(("hhea", move hhea))
+    tables.push(("hmtx", move hmtx))
+    tables.push(("loca", move loca))
+    tables.push(("maxp", f.table_bytes("maxp")))
+    if find_table(d, "prep").len > 0 { tables.push(("prep", f.table_bytes("prep"))) }
+    write_font(tables)
+}
+
+fn Font.table_bytes(f: Font, tag: str) -> std.bytes.Bytes {
+    let t = find_table(f.data, tag)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(f.data.view_of()[t.at..t.at + t.len])
+    out
+}
+
+fn write_font(tables: [(str, std.bytes.Bytes)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let n = tables.len()
+    let power: u64 = 1
+    let log: u64 = 0
+    while power * 2 <= n {
+        power *= 2
+        log += 1
+    }
+    out.push_u32_be(0x00010000)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be((power * 16).to_u16())
+    out.push_u16_be(log.to_u16())
+    out.push_u16_be(((n - power) * 16).to_u16())
+    let at = 12 + n * 16
+    for t in tables {
+        out.push_str(t.0)
+        out.push_u32_be(checksum(t.1))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1)
+        while out.len() % 4 != 0 { out.push_byte(0) }
+    }
+    out.into_vec()
+}
+
+fn checksum(d: [u8]) -> u32 {
+    let sum: u64 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        sum = (sum + u32_at(d, at)) & 0xffffffff
+        at += 4
+    }
+    sum.to_u32()
+}

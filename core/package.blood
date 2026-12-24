@@ -1,0 +1,6 @@
+/// The invoice itself: its data, its rules and the arithmetic. No I/O, so the browser and the
+/// server run the same code.
+Package {
+    name: "invoice"
+    deps: [Dep { name: "decimal", source: .Blood }]
+}

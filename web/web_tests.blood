@@ -1,0 +1,218 @@
+namespace web
+
+/// Sends one event the way the page does, on a fixed day.
+fn tell(mut app: App, name: str, key: str, value: str) {
+    app.commands = []
+    app.pages = []
+    app.handle(Event { name: name.clone(), key: key.clone(), value: value.clone(), now: 1000, today: "2026-12-24", id: "new-id" })
+}
+
+fn refuse(mut app: App, name: str, key: str, reason: str) {
+    app.commands = []
+    app.handle(Event { name: name.clone(), key: key.clone(), value: reason.clone(), ok: false, now: 1000, today: "2026-12-24", id: "new-id" })
+}
+
+fn asked(app: App, name: str) -> Option<Command> {
+    for c in app.commands {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// The app at `path`, with nothing stored. Signed in, and syncing, when `account` says so.
+fn started(path: str, account: bool) -> App {
+    let app = App.new()
+    tell(mut app, "start", path, "")
+    tell(mut app, "local", "", "[]")
+    tell(mut app, "images", "", "[]")
+    tell(mut app, "defaults", "", "[]")
+    if account {
+        tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}")
+        tell(mut app, "server", "", "[]")
+        tell(mut app, "images.server", "", "[]")
+    } else {
+        tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
+    }
+    app
+}
+
+fn add_item(mut app: App, name: str, quantity: str, price: str) {
+    tell(mut app, "item", "new", "")
+    tell(mut app, "item.field", "name", name)
+    tell(mut app, "item.field", "quantity", quantity)
+    tell(mut app, "item.field", "price", price)
+    tell(mut app, "item.done", "", "")
+}
+
+test "a new invoice waits for its data, then carries on the numbering" {
+    let app = App.new()
+    tell(mut app, "start", "/create/invoice", "")
+    tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":false}")
+    tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Mine\"},\"clientDetails\":{\"name\":\"\"},\"updatedAt\":0}]")
+    assert app.form is .None
+    let old = invoice.Invoice.starter("2026-01-01")
+    old.invoice_details.serial_number = "0041"
+    let record = invoice.Record { id: "x", storage: .Local, invoice_fields: move old, created_at: 5 }
+    tell(mut app, "local", "", "[${std.json.encode(record)}]")
+    let form = app.form.clone() ?? { return assert false }
+    assert form.invoice.invoice_details.serial_number == "0042"
+    assert form.invoice.company_details.name == "Mine"
+    assert form.invoice.client_details.name == "John Doe"
+    assert form.invoice.invoice_details.date == "2026-12-24"
+}
+
+test "typing keeps text that isn't a number and reports it" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "add", "invoiceDetails.billingDetails", "")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.label", "Tax")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "8x")
+    assert app.view().contains("value=\"8x\"")
+    tell(mut app, "save", "", "")
+    assert app.dialog is .Errors
+    assert asked(app, "db.put") is .None
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "8.25")
+    let form = app.form.clone() ?? { return assert false }
+    assert form.issues.is_empty()
+    assert form.invoice.invoice_details.billing_details[0].value.to_str() == "8.25"
+}
+
+test "items are checked, edited, moved and removed" {
+    let app = started("/create/invoice", false)
+    add_item(mut app, "", "x", "1")
+    assert app.dialog is .Item
+    assert app.draft.issues.len() == 2
+    tell(mut app, "item.field", "name", "One")
+    tell(mut app, "item.field", "quantity", "2")
+    tell(mut app, "item.done", "", "")
+    assert app.dialog is .None
+    add_item(mut app, "Two", "1", "9.99")
+    tell(mut app, "move", "1", "0")
+    tell(mut app, "move", "0", "7")
+    tell(mut app, "item", "0", "")
+    assert app.draft.price == "9.99"
+    tell(mut app, "item.field", "price", "10")
+    tell(mut app, "item.done", "", "")
+    tell(mut app, "remove", "items.1", "")
+    let form = app.form.clone() ?? { return assert false }
+    assert form.invoice.items.len() == 1
+    assert form.invoice.items[0].name == "Two"
+    assert form.invoice.items[0].unit_price.to_str() == "10"
+}
+
+test "what people type can't become markup" {
+    let app = started("/create/invoice", false)
+    add_item(mut app, "<img src=x onerror=alert(1)>", "1", "1")
+    tell(mut app, "field", "companyDetails.name", "\"><script>")
+    let page = app.view()
+    assert !page.contains("<img src=x")
+    assert !page.contains("<script")
+    assert page.contains("&quot;&gt;&lt;script&gt;")
+}
+
+test "a new invoice is saved here, or to the account that syncs" {
+    let here = started("/create/invoice", false)
+    tell(mut here, "save", "", "")
+    let put = asked(here, "db.put") ?? { return assert false }
+    let r = std.json.decode<invoice.Record>(put.value) ?? { return assert false }
+    assert r.id == "new-id" && r.created_at == 1000 && r.status is .Pending
+    tell(mut here, "save", "", "")
+    assert asked(here, "db.put") is .None
+    tell(mut here, "saved", "local/new-id", put.value)
+    assert (asked(here, "go") ?? { return assert false }).key == "/edit/local/new-id"
+    tell(mut here, "go", "/edit/local/new-id", "")
+    assert here.form is .Some(_)
+
+    let away = started("/create/invoice", true)
+    tell(mut away, "save", "", "")
+    assert (asked(away, "http") ?? { return assert false }).key == "POST /api/invoices"
+    refuse(mut away, "saved", "server", "Full")
+    let form = away.form.clone() ?? { return assert false }
+    assert !form.saving && form.saved is .None
+    tell(mut away, "save", "", "")
+    tell(mut away, "saved", "server", "{\"id\":\"s1\"}")
+    assert (asked(away, "go") ?? { return assert false }).key == "/edit/server/s1"
+    tell(mut away, "go", "/edit/server/s1", "")
+    tell(mut away, "save", "", "")
+    assert (asked(away, "http") ?? { return assert false }).key == "PUT /api/invoices/s1"
+}
+
+fn with_one(account: bool) -> App {
+    let app = started("/invoices", account)
+    let record = invoice.Record { id: "x", storage: .Local, invoice_fields: invoice.Invoice.starter("2026-10-05"), created_at: 5, created_day: "2026-10-05" }
+    tell(mut app, "local", "", "[${std.json.encode(record)}]")
+    app
+}
+
+test "a status must change, and paying sets the date" {
+    let app = with_one(false)
+    tell(mut app, "status", "local/x", "")
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "db.put") is .None
+    assert app.view().contains("Try updating to a different status")
+    tell(mut app, "status.field", "", "success")
+    tell(mut app, "confirm", "", "")
+    let put = asked(app, "db.put") ?? { return assert false }
+    let r = std.json.decode<invoice.Record>(put.value) ?? { return assert false }
+    assert r.status is .Success && r.paid_at == .Some(1000)
+}
+
+test "moving to the server deletes the local copy only once it's saved" {
+    let app = with_one(true)
+    tell(mut app, "transfer", "local/x", "")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "POST /api/invoices"
+    refuse(mut app, "transferred", "x", "No room.")
+    assert asked(app, "db.delete") is .None
+    tell(mut app, "confirm", "", "")
+    tell(mut app, "transferred", "x", "{\"id\":\"s1\"}")
+    assert (asked(app, "db.delete") ?? { return assert false }).value == "x"
+
+    let signed_out = with_one(false)
+    tell(mut signed_out, "transfer", "local/x", "")
+    tell(mut signed_out, "confirm", "", "")
+    assert asked(signed_out, "http") is .None
+}
+
+test "filters and the empty table" {
+    let app = with_one(false)
+    assert app.shown().len() == 1
+    tell(mut app, "filter", "text", "JOHN")
+    assert app.shown().len() == 1
+    tell(mut app, "filter", "from", "2026-10-06")
+    assert app.shown().is_empty()
+    assert app.view().contains("No invoices match")
+    tell(mut app, "filter", "clear", "")
+    tell(mut app, "filter", "date", "paid")
+    tell(mut app, "filter", "to", "2026-12-31")
+    assert app.shown().is_empty()
+}
+
+test "uploads are checked before they're stored" {
+    let app = started("/assets", false)
+    tell(mut app, "upload", "logo", "data:image/svg+xml;base64,AAAA")
+    assert asked(app, "db.put") is .None
+    let big = "data:image/png;base64,"
+    for _ in 0..60000 { big.push("AAAAAAAAAA") }
+    tell(mut app, "upload", "logo", big)
+    assert asked(app, "db.put") is .None
+    tell(mut app, "upload", "logo", "data:image/png;base64,AAAA")
+    assert asked(app, "db.put") is .Some(_)
+}
+
+test "fonts are fetched before the first drawing" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "preview", "", "")
+    let fonts = asked(app, "fonts") ?? { return assert false }
+    assert fonts.then == "preview" && fonts.key.contains(".ttf")
+    assert app.pages.is_empty()
+}
+
+test "the chart's scale is round and holds zero" {
+    let s = scale_of(0.0, 4158.54)
+    assert s.low == 0.0 && s.high == 6000.0 && s.step == 2000.0
+    let below = scale_of(0.0 - 50.0, 120.0)
+    assert below.low <= 0.0 - 50.0 && below.high >= 120.0
+    assert compact(1200000.0) == "1.2M"
+    assert day_text("2026-12-04") == "Dec 4, 2026"
+    assert day_text("") == "–"
+}

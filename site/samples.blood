@@ -1,0 +1,71 @@
+/// The invoices shown on the landing page. The app's own code draws them, so they are what a
+/// visitor's download will look like.
+namespace site
+
+/// Each typeface, as the page names it and as its files are named.
+const FACES: [(invoice.BodyFont, str, str); 4] = [
+    (.Geist, "Geist", "geist"),
+    (.Inter, "Inter", "inter"),
+    (.Quicksand, "Quicksand", "quicksand"),
+    (.JetbrainsMono, "JetBrains Mono", "jetbrains"),
+]
+
+const TEMPLATES: [(invoice.Template, str, str); 2] = [
+    (.Default, "Default", "default"),
+    (.Vercel, "Minimal", "minimal"),
+]
+
+fn amount(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
+
+fn sample_invoice() -> invoice.Invoice {
+    let inv = invoice.Invoice.starter("2026-03-02")
+    inv.company_details.name = "Kertas & Co"
+    inv.company_details.address = "14 Jalan Tukang, Kuala Lumpur"
+    inv.company_details.metadata = [invoice.Field { label: "Email", value: "accounts@kertas.example" }]
+    inv.client_details.name = "Harbour Pine Coffee"
+    inv.client_details.address = "Unit 3, 88 Lebuh Pantai, Penang"
+    inv.client_details.metadata = [invoice.Field { label: "Attention", value: "Mei Lin" }]
+    inv.invoice_details.currency = "MYR"
+    inv.invoice_details.serial_number = "0042"
+    inv.invoice_details.theme.base_color = "#2B3A9B"
+    inv.invoice_details.due_date = .Some("2026-04-01")
+    inv.invoice_details.payment_terms = "30 days"
+    inv.invoice_details.billing_details = [invoice.Rate { label: "Service tax", value: amount("8") }]
+    inv.items = []
+    for (name, about, quantity, price) in [
+        ("Brand identity", "Logo, colours and type", "1", "4800"),
+        ("Packaging artwork", "Three bag sizes", "3", "650"),
+        ("Press-ready files", "Per label", "6", "75"),
+    ] {
+        inv.items.push(invoice.Item { name: name.clone(), description: about.clone(), quantity: amount(quantity), unit_price: amount(price) })
+    }
+    inv.metadata.notes = "Thank you for the work."
+    inv.metadata.payment_information = [
+        invoice.Field { label: "Bank", value: "Example Bank" },
+        invoice.Field { label: "Account", value: "0000 1234 5678" },
+    ]
+    inv
+}
+
+fn draw(inv: invoice.Invoice, mut lib: paper.Library) -> str needs { std.sys.Fs } fails { std.sys.IoError, paper.BadFont } {
+    let doc = paper.render(inv, mut lib)
+    while !lib.wanted.is_empty() {
+        for file in lib.wanted.clone() { lib.add(file, std.sys.Fs.read("$OUT/fonts/$file")?)? }
+        doc = paper.render(inv, mut lib)
+    }
+    doc.svg(0, lib, "s")
+}
+
+/// `public/samples/default-geist.svg`, and so on for every pair.
+fn write_samples() needs { std.sys.Fs } fails { std.sys.IoError, paper.BadFont } {
+    if !std.sys.Fs.exists("$OUT/samples")? { std.sys.Fs.create_dir("$OUT/samples")? }
+    let lib = paper.Library.new()
+    let inv = sample_invoice()
+    for (template, _, template_file) in TEMPLATES {
+        for (face, _, face_file) in FACES {
+            inv.invoice_details.theme.template = template
+            inv.invoice_details.theme.font = .Some(face)
+            put("$OUT/samples/$template_file-$face_file.svg", draw(inv, mut lib)?)?
+        }
+    }
+}

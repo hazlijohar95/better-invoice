@@ -1,0 +1,97 @@
+/// Pages as SVG. Letters are drawn as outlines, so what's on screen is exactly what the PDF has
+/// and the browser needs none of the fonts.
+namespace paper
+
+/// One `<svg>` per page. `prefix` keeps the ids of two documents on one web page apart.
+pub fn Document.svg(doc: Document, page: u64, lib: Library, prefix: str) -> str {
+    let marks = doc.pages[page].marks
+    let defs: str = ""
+    let body: str = ""
+    let seen: Set<Glyph> = Set.new()
+    let clips: u64 = 0
+    for m in marks {
+        match m {
+            .Rect { x, y, w, h, radius, color } => {
+                body.push("<rect")
+                attr(mut body, "x", x)
+                attr(mut body, "y", y)
+                attr(mut body, "width", w)
+                attr(mut body, "height", h)
+                if radius > 0.0 { attr(mut body, "rx", radius) }
+                fill(mut body, color)
+                body.push("/>")
+            }
+            .Text { y, size, color, font, glyphs } => {
+                let scale = size / lib.font(font).units
+                body.push("<g")
+                fill(mut body, color)
+                body.push(">")
+                for g in glyphs {
+                    let glyph = Glyph { font, id: g.id }
+                    if g.char == ' ' { continue }
+                    if seen.insert(glyph) {
+                        defs.push("<path id=\"$prefix$font-${g.id}\" d=\"${lib.font(font).path(g.id)}\"/>")
+                    }
+                    body.push("<use href=\"#$prefix$font-${g.id}\" transform=\"translate(")
+                    push_number(mut body, g.x)
+                    body.push(" ")
+                    push_number(mut body, y)
+                    body.push(") scale(")
+                    std.text.push_f64(mut body, scale, 6)
+                    body.push(" -")
+                    std.text.push_f64(mut body, scale, 6)
+                    body.push(")\"/>")
+                }
+                body.push("</g>")
+            }
+            .Picture { x, y, w, h, fit, radius, url } => {
+                // Anything else isn't an image this app stored.
+                if !invoice.is_image_url(url) { continue }
+                clips += 1
+                defs.push("<clipPath id=\"${prefix}c$clips\"><rect")
+                attr(mut defs, "x", x)
+                attr(mut defs, "y", y)
+                attr(mut defs, "width", w)
+                attr(mut defs, "height", h)
+                attr(mut defs, "rx", radius)
+                defs.push("/></clipPath>")
+                body.push("<image clip-path=\"url(#${prefix}c$clips)\"")
+                attr(mut body, "x", x)
+                attr(mut body, "y", y)
+                attr(mut body, "width", w)
+                attr(mut body, "height", h)
+                body.push(if fit is .Contain { " preserveAspectRatio=\"xMaxYMid meet\"" } else { " preserveAspectRatio=\"xMidYMid slice\"" })
+                body.push(" href=\"")
+                push_escaped(mut body, url)
+                body.push("\"/>")
+            }
+        }
+    }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $PAGE_WIDTH $PAGE_HEIGHT\" role=\"img\"><defs>$defs</defs>$body</svg>"
+}
+
+fn attr(mut out: str, name: str, value: f64) {
+    out.push(" ")
+    out.push(name)
+    out.push("=\"")
+    push_number(mut out, value)
+    out.push("\"")
+}
+
+fn fill(mut out: str, color: u32) {
+    out.push(" fill=\"${hex_color(color)}\"")
+}
+
+fn hex_color(color: u32) -> str {
+    let out: str = "#"
+    for i in 0..6u32 {
+        let digit = ((color >> (20 - i * 4)) & 15).to_u8()
+        let c: u8 = if digit < 10 { '0' + digit } else { 'a' + (digit - 10) }
+        std.text.push_byte(mut out, c)
+    }
+    out
+}
+
+fn push_escaped(mut out: str, text: str) {
+    out.push(text.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;"))
+}

@@ -1,0 +1,206 @@
+/// The invoice being written, and how typing changes it. A field is named by its path in the
+/// invoice's JSON: `companyDetails.name`, `invoiceDetails.billingDetails.2.value`.
+namespace web
+
+pub struct Form {
+    /// Where the invoice is already saved, if it is.
+    pub saved: Option<Place> = .None
+    pub invoice: invoice.Invoice
+    /// The value of each billing row as typed, which may not be a number yet.
+    pub rates: Vec<str> = []
+    pub issues: Vec<invoice.Issue> = []
+    pub saving: bool = false
+}
+
+@derive(Eq)
+pub struct Place { pub storage: invoice.Storage, pub id: str }
+
+pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>) -> Form {
+    let rates: Vec<str> = []
+    for r in inv.invoice_details.billing_details { rates.push(r.value.to_str()) }
+    let form = Form { saved: saved.clone(), invoice: move inv, rates: move rates }
+    form.check()
+    form
+}
+
+fn Form.check(mut form: Form) {
+    form.issues = form.invoice.issues()
+    for i in 0..form.rates.len() {
+        let value: Option<decimal.Decimal> = try decimal.Decimal.parse(form.rates[i].trim())
+        if value is .None {
+            form.issues.push(invoice.Issue { path: "invoiceDetails.billingDetails.$i.value", message: "Value must be a number" })
+        }
+    }
+}
+
+/// The row number and the rest: `2.label` is `(2, "label")`.
+fn row_of(rest: str) -> Option<(u64, str)> {
+    let parts = rest.splitn(".", 2)
+    let row = std.num.parse_u64(parts[0]) ?? { return .None }
+    .Some((row, if parts.len() == 2 { parts[1].clone() } else { "" }))
+}
+
+fn after(path: str, start: str) -> Option<str> {
+    if path.starts_with(start) { .Some(path[start.len()..].clone()) } else { .None }
+}
+
+fn set_row(mut rows: Vec<invoice.Field>, rest: str, value: str) {
+    if row_of(rest) is .Some((i, name)) && i < rows.len() {
+        if name == "label" { rows[i].label = value.clone() } else { rows[i].value = value.clone() }
+    }
+}
+
+/// The fields an invoice shares with the saved default details.
+fn set_party(mut company: invoice.Company, mut client: invoice.Client, path: str, value: str) {
+    match path {
+        "companyDetails.name" => { company.name = value.clone() }
+        "companyDetails.address" => { company.address = value.clone() }
+        "companyDetails.logo" => { company.logo = filled(value) }
+        "companyDetails.signature" => { company.signature = filled(value) }
+        "clientDetails.name" => { client.name = value.clone() }
+        "clientDetails.address" => { client.address = value.clone() }
+        _ => {
+            if after(path, "companyDetails.metadata.") is .Some(rest) { set_row(mut company.metadata, rest, value) }
+            if after(path, "clientDetails.metadata.") is .Some(rest) { set_row(mut client.metadata, rest, value) }
+        }
+    }
+}
+
+fn filled(value: str) -> Option<str> { if value.is_empty() { .None } else { .Some(value.clone()) } }
+
+fn font_of(name: str) -> Option<invoice.BodyFont> {
+    for (font, id, _) in FONTS {
+        if id == name { return .Some(font) }
+    }
+    .None
+}
+
+const FONTS: [(invoice.BodyFont, str, str); 4] = [
+    (.Quicksand, "quicksand", "Quicksand"),
+    (.Geist, "geist", "Geist"),
+    (.Inter, "inter", "Inter"),
+    (.JetbrainsMono, "jetbrainsmono", "JetBrains Mono"),
+]
+
+pub fn Form.set(mut form: Form, path: str, value: str) {
+    match path {
+        "invoiceDetails.currency" => { form.invoice.invoice_details.currency = value.clone() }
+        "invoiceDetails.prefix" => { form.invoice.invoice_details.prefix = value.clone() }
+        "invoiceDetails.serialNumber" => { form.invoice.invoice_details.serial_number = value.clone() }
+        "invoiceDetails.date" => { form.invoice.invoice_details.date = value.clone() }
+        "invoiceDetails.dueDate" => { form.invoice.invoice_details.due_date = filled(value) }
+        "invoiceDetails.paymentTerms" => { form.invoice.invoice_details.payment_terms = value.clone() }
+        "invoiceDetails.theme.baseColor" => { form.invoice.invoice_details.theme.base_color = value.clone() }
+        "invoiceDetails.theme.mode" => { form.invoice.invoice_details.theme.mode = if value == "dark" { .Dark } else { .Light } }
+        "invoiceDetails.theme.template" => { form.invoice.invoice_details.theme.template = if value == "vercel" { .Vercel } else { .Default } }
+        "invoiceDetails.theme.font" => { form.invoice.invoice_details.theme.font = font_of(value) }
+        "metadata.notes" => { form.invoice.metadata.notes = value.clone() }
+        "metadata.terms" => { form.invoice.metadata.terms = value.clone() }
+        _ => {
+            if after(path, "metadata.paymentInformation.") is .Some(rest) {
+                set_row(mut form.invoice.metadata.payment_information, rest, value)
+            } else if after(path, "invoiceDetails.billingDetails.") is .Some(rest) {
+                form.set_rate(rest, value)
+            } else {
+                set_party(mut form.invoice.company_details, mut form.invoice.client_details, path, value)
+            }
+        }
+    }
+    form.check()
+}
+
+fn Form.set_rate(mut form: Form, rest: str, value: str) {
+    let (i, name) = row_of(rest) ?? { return }
+    if i >= form.rates.len() { return }
+    match name {
+        "label" => { form.invoice.invoice_details.billing_details[i].label = value.clone() }
+        "type" => { form.invoice.invoice_details.billing_details[i].kind = if value == "percentage" { .Percentage } else { .Fixed } }
+        "value" => {
+            form.rates[i] = value.clone()
+            form.invoice.invoice_details.billing_details[i].value = decimal.Decimal.parse(value.trim()) ?? decimal.Decimal.ZERO
+        }
+        _ => {}
+    }
+}
+
+fn add_party_row(mut company: invoice.Company, mut client: invoice.Client, list: str) {
+    if list == "companyDetails.metadata" { company.metadata.push(invoice.Field {}) }
+    if list == "clientDetails.metadata" { client.metadata.push(invoice.Field {}) }
+}
+
+fn drop_row(mut rows: Vec<invoice.Field>, i: u64) {
+    let _ = rows.try_remove(i)
+}
+
+fn remove_party_row(mut company: invoice.Company, mut client: invoice.Client, path: str) {
+    if after(path, "companyDetails.metadata.") is .Some(rest) && row_of(rest) is .Some((i, _)) { drop_row(mut company.metadata, i) }
+    if after(path, "clientDetails.metadata.") is .Some(rest) && row_of(rest) is .Some((i, _)) { drop_row(mut client.metadata, i) }
+}
+
+pub fn Form.add_row(mut form: Form, list: str) {
+    match list {
+        "invoiceDetails.billingDetails" => {
+            form.invoice.invoice_details.billing_details.push(invoice.Rate { kind: .Fixed })
+            form.rates.push("0")
+        }
+        "metadata.paymentInformation" => { form.invoice.metadata.payment_information.push(invoice.Field {}) }
+        _ => add_party_row(mut form.invoice.company_details, mut form.invoice.client_details, list)
+    }
+    form.check()
+}
+
+pub fn Form.remove_row(mut form: Form, path: str) {
+    if after(path, "invoiceDetails.billingDetails.") is .Some(rest) {
+        if row_of(rest) is .Some((i, _)) && i < form.rates.len() {
+            let _ = form.invoice.invoice_details.billing_details.try_remove(i)
+            let _ = form.rates.try_remove(i)
+        }
+    } else if after(path, "metadata.paymentInformation.") is .Some(rest) {
+        if row_of(rest) is .Some((i, _)) { drop_row(mut form.invoice.metadata.payment_information, i) }
+    } else if after(path, "items.") is .Some(rest) {
+        if row_of(rest) is .Some((i, _)) && i < form.invoice.items.len() { let _ = form.invoice.items.try_remove(i) }
+    } else {
+        remove_party_row(mut form.invoice.company_details, mut form.invoice.client_details, path)
+    }
+    form.check()
+}
+
+pub fn Form.move_item(mut form: Form, from: u64, to: u64) {
+    if from >= form.invoice.items.len() || to >= form.invoice.items.len() { return }
+    let item = form.invoice.items.try_remove(from) ?? { return }
+    form.invoice.items.insert(to, move item) ?? ()
+    form.check()
+}
+
+/// An item in its dialog. The numbers stay as typed until it's added.
+pub struct ItemDraft {
+    /// The row being edited, or none for a new item.
+    pub row: Option<u64> = .None
+    pub name: str = ""
+    pub description: str = ""
+    pub quantity: str = "1"
+    pub price: str = "1"
+    pub issues: Vec<invoice.Issue> = []
+}
+
+pub fn ItemDraft.edit(item: invoice.Item, row: u64) -> ItemDraft {
+    ItemDraft {
+        row: .Some(row)
+        name: item.name.clone()
+        description: item.description.clone()
+        quantity: item.quantity.to_str()
+        price: item.unit_price.to_str()
+    }
+}
+
+/// The item, or none with `issues` saying why. A number that can't be read is no positive number.
+pub fn ItemDraft.finish(mut d: ItemDraft) -> Option<invoice.Item> {
+    let item = invoice.Item {
+        name: d.name.clone()
+        description: d.description.clone()
+        quantity: decimal.Decimal.parse(d.quantity.trim()) ?? decimal.Decimal.ZERO
+        unit_price: decimal.Decimal.parse(d.price.trim()) ?? decimal.Decimal.ZERO
+    }
+    d.issues = item.issues("item")
+    if d.issues.is_empty() { .Some(move item) } else { .None }
+}
