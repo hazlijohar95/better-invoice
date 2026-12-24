@@ -38,6 +38,8 @@ pub struct App {
     fresh: str = ""
     /// One of `THEMES`. The page keeps it, since it's needed before the app has loaded.
     theme: str = ""
+    /// Whether to ask for a star on GitHub: until the link has been followed once in this browser.
+    asks_star: bool = false
 
     library: Library = Library {}
     editor: Editor = Editor {}
@@ -122,7 +124,13 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(list_defaults().then("defaults", ""))
             app.library.papers.load(.Local, mut app.commands)
             app.commands.push(Command { name: "recall", key: "vault-view", then: "vault.recalled" })
+            app.commands.push(Command { name: "recall", key: "starred", then: "star.recalled" })
             app.arrive(e.key)
+        }
+        "star.recalled" => { app.asks_star = e.value.is_empty() }
+        "starred" => {
+            app.asks_star = false
+            app.commands.push(Command { name: "remember", key: "starred", value: "yes" })
         }
         "go" => app.arrive(e.key)
         // A link was followed.

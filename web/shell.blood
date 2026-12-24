@@ -1,7 +1,7 @@
 /// The frame around every screen: the sidebar, the header and the open dialog.
 namespace web
 
-const GITHUB: str = "https://github.com/hazlijohar95"
+const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
 const PLACES: [(str, str, str); 5] = [
     ("/dashboard", "dashboard", "Dashboard"),
@@ -80,7 +80,9 @@ fn App.sidebar(app: App) -> str {
             out.push("<p class=\"note\">Your invoices are kept in this browser.</p>")
         }
     }
-    out.push("<a class=\"source\" href=\"$GITHUB\" target=\"_blank\" rel=\"noreferrer noopener\">${icon("github")}GitHub</a></div></aside>")
+    // Only GitHub can add the star, so this opens the page it's given on.
+    if app.asks_star { out.push("<a class=\"source\" href=\"$REPO\" target=\"_blank\" rel=\"noreferrer noopener\" data-on=\"starred\">${icon("github")}Star us on GitHub${icon("star")}</a>") }
+    out.push("</div></aside>")
     out
 }
 

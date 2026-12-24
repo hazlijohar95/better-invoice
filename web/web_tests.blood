@@ -598,3 +598,14 @@ test "someone who logged in without sync is offered it" {
     assert (asked(app, "toast") ?? { return assert false }).value.contains("Sync is on")
     assert !started("/vault", false).view().contains("Sync is off")
 }
+
+test "the star is asked for until the link is followed" {
+    let app = started("/dashboard", false)
+    assert !app.view().contains("Star us")
+    tell(mut app, "star.recalled", "", "")
+    assert app.view().contains("Star us")
+    tell(mut app, "starred", "", "")
+    assert !app.view().contains("Star us") && (asked(app, "remember") ?? { return assert false }).key == "starred"
+    tell(mut app, "star.recalled", "", "yes")
+    assert !app.view().contains("Star us")
+}

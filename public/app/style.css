@@ -168,6 +168,8 @@ small.error { color: var(--destructive); }
 .source { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-md); color: var(--muted-foreground); font-size: 12px; }
 .source:hover { background: var(--accent); color: var(--foreground); }
 .source .icon { width: 15px; height: 15px; }
+.source .icon:last-child { margin-left: auto; transition: color 0.15s, fill 0.15s; }
+.source:hover .icon:last-child { color: oklch(0.8 0.16 85); fill: currentColor; }
 .user { height: 44px; padding: 0 6px; justify-content: flex-start; }
 .avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius-md); background: color-mix(in oklab, var(--primary) 18%, transparent); color: color-mix(in oklab, var(--primary), var(--ink-mix)); font-size: 12px; font-weight: 600; }
 .who { display: flex; flex-direction: column; flex: 1; min-width: 0; text-align: left; line-height: 1.25; }
