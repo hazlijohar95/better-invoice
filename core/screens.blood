@@ -1,0 +1,9 @@
+/// The app's addresses. All of them are one page, `dashboard.html`, which reads the address itself.
+namespace invoice
+
+/// The app's own address, where that page is.
+pub const HOME: str = "/dashboard"
+
+/// Every address the app answers at. `*` stands for anything after it. `site` writes these into
+/// `_redirects`, for Cloudflare, and into the app's page, for `host.js`; `web` says what's at each.
+pub const SCREENS: [str; 6] = [HOME, "/invoices", "/create/invoice", "/settings", "/settings/*", "/edit/*"]

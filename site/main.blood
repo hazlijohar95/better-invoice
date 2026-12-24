@@ -14,19 +14,27 @@ pub fn main() -> u8 {
         } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
             paper.BadFont { reason } => { std.sys.Stdio.eprintln("A font can't be read: $reason"); 1 }
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("A blog post isn't UTF-8 text"); 1 }
+            NoExcerpt { path } => { std.sys.Stdio.eprintln("$path: the part that /blood shows isn't there"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("A blog post or a source file isn't UTF-8 text"); 1 }
         }
     }
 }
 
 fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? }
 
-fn write_site(origin: str, posts: [Post]) needs { std.sys.Fs } fails { std.sys.IoError } {
+const FLOW: str = "liquid/flow.blood"
+
+/// The part of a source file that a page shows isn't in it any more.
+struct NoExcerpt { path: str }
+
+fn write_site(origin: str, posts: [Post]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NoExcerpt } {
     put("$OUT/index.html", home_page(origin).as_str())?
-    // `_redirects` serves this one at each of the app's addresses.
     put("$OUT/dashboard.html", app_page(origin).as_str())?
-    let flow = std.sys.Fs.read_text("liquid/flow.blood") ?? ""
-    put("$OUT/blood.html", blood_page(origin, excerpt(flow, "    // Held drops only", "\n}\n")).as_str())?
+    put("$OUT/_redirects", redirects())?
+    let flow = excerpt(std.sys.Fs.read_text(FLOW)?, "    // Held drops only", "\n}\n")
+    // The page shows this part, so it has to be there.
+    if flow.is_empty() { fail NoExcerpt { path: FLOW } }
+    put("$OUT/blood.html", blood_page(origin, flow).as_str())?
     put("$OUT/404.html", missing_page(origin).as_str())?
     put("$OUT/blogs.html", blogs_page(origin, posts).as_str())?
     if !std.sys.Fs.exists("$OUT/blog")? { std.sys.Fs.create_dir("$OUT/blog")? }

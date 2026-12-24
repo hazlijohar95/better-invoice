@@ -70,3 +70,12 @@ test "the page after dark bills its line the way the app does" {
     assert html.contains("<code>drops[j].x += sx</code>")
     assert excerpt("a\n    b\n}\n", "a", "\n}\n") == "a\nb"
 }
+
+test "every address of the app gets the app's page" {
+    let text = redirects()
+    assert text.contains("\n/settings/* /dashboard 200\n") && text.contains("\n/edit/* /dashboard 200\n")
+    // A page that's sent to itself would never load.
+    assert !text.contains("\n/dashboard ")
+    let page = app_page("https://x.test")
+    assert page.as_str().contains("data-screens=\"/dashboard /invoices ")
+}

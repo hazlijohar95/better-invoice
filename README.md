@@ -19,7 +19,7 @@ pnpm start              # http://localhost:3000
 
 Use a Neon branch of its own for local work, so it never touches live data. A branch made from production already has the tables.
 
-`pnpm start` serves the production build. `cf dev` works for the API, but it ignores `public/_redirects` and `public/_headers`, so addresses such as `/invoices` give a 404 there.
+`pnpm start` serves the production build. `cf dev` works for the API, but it ignores `public/_redirects`, which the build writes, and `public/_headers`, so addresses such as `/invoices` give a 404 there.
 
 Without the Google client the app still works, and keeps invoices in the browser.
 
@@ -64,12 +64,16 @@ Only `/api/*` runs code. Each request gets a new wasm instance, which pauses whi
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
+The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+
+The app's addresses are listed once, in `core/screens.blood`.
+
 ## Check it
 
 ```sh
 blood check
 blood lint
-blood test core      # or paper, server, site, web
+blood test core      # or bill, liquid, paper, server, site, web
 pnpm typecheck
 ```
 
