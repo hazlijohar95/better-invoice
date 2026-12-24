@@ -31,10 +31,12 @@ fn started(path: str, account: bool) -> App {
     tell(mut app, "local", "", "")
     tell(mut app, "images", "", "[]")
     tell(mut app, "defaults", "", "[]")
+    tell(mut app, "papers", "local", "[]")
     if account {
         tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}")
         tell(mut app, "server", "1", "")
         tell(mut app, "images.server", "", "[]")
+        tell(mut app, "papers", "server/1", "[]")
     } else {
         tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
     }
@@ -352,7 +354,7 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 6
+    assert invoice.SCREENS.len() == 8
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
@@ -380,7 +382,7 @@ test "a browser's data goes only once the word is typed, and the account's stays
     let app = with_data()
     tell(mut app, "field", "defaults.companyDetails.name", "Mine")
     tell(mut app, "erase", "local", "")
-    assert app.view().contains("1 invoice and 1 image")
+    assert app.view().contains("1 invoice, 1 image and 0 documents")
     tell(mut app, "confirm", "", "")
     assert app.commands.is_empty()
     tell(mut app, "erase.field", "", " Delete ")
@@ -439,4 +441,171 @@ test "the chart's scale is round and holds zero" {
     assert compact(1200000.0) == "1.2M"
     assert day_text("2026-12-04") == "Dec 4, 2026"
     assert day_text("") == "–"
+}
+
+/// A document as the page describes it, stored in `storage`.
+fn paper(storage: str, id: str, name: str, more: str) -> str {
+    "{\"storage\":\"$storage\",\"id\":\"$id\",\"fileName\":\"$name\",\"createdDay\":\"2026-01-0${id.len()}\"$more}"
+}
+
+/// The vault of an account with two documents, and one that's only in this browser.
+fn with_papers(path: str) -> App {
+    let app = started(path, true)
+    tell(mut app, "papers", "local", "[${paper("local", "ccc", "Notes.txt", ",\"format\":\"text\",\"size\":3000")}]")
+    let first = paper("server", "a", "Zed invoice.pdf", ",\"format\":\"pdf\",\"category\":\"invoice\",\"size\":50,\"createdAt\":1")
+    let second = paper("server", "bb", "alpha.csv", ",\"format\":\"csv\",\"size\":10,\"createdAt\":2,\"title\":\"March & <April>\"")
+    // The answer to the first request, which is the last one made.
+    tell(mut app, "papers", "server/1", "[$first,$second]")
+    app
+}
+
+fn shown(app: App) -> str { std.text.join(app.keys_shown(), " ") }
+
+test "the vault shows both places' documents, filtered, sorted and under an address" {
+    let app = with_papers("/vault")
+    assert shown(app) == "server/bb server/a local/ccc" && app.address() == "/vault"
+    assert app.view().contains("March &amp; &lt;April&gt;") && !app.view().contains("<April>")
+    tell(mut app, "vault.sort", "name", "")
+    assert shown(app) == "server/bb local/ccc server/a"
+    tell(mut app, "vault.sort", "name", "")
+    assert shown(app) == "server/a local/ccc server/bb"
+    assert (asked(app, "replace") ?? { return assert false }).key == "/vault?sort=name"
+    tell(mut app, "vault.sort", "size", "")
+    assert shown(app) == "local/ccc server/a server/bb"
+    tell(mut app, "vault.filter", "text", " ZED ")
+    assert shown(app) == "server/a"
+    tell(mut app, "vault.filter", "text", "alpha")
+    assert shown(app) == "server/bb"
+    tell(mut app, "vault.filter", "text", "nothing & like/it?")
+    assert shown(app).is_empty() && app.view().contains("No results found")
+    let link = app.address()
+    assert VaultFilter.read(split_address(link).1) == VaultFilter { text: "nothing & like/it?", sort: "size" }
+    tell(mut app, "vault.unfilter", "clear", "")
+    assert app.address() == "/vault"
+    tell(mut app, "vault.filter", "file:pdf", "on")
+    tell(mut app, "vault.filter", "file:documents", "on")
+    assert shown(app) == "server/a local/ccc"
+    tell(mut app, "vault.filter", "by:local", "on")
+    assert shown(app) == "local/ccc"
+    let same = with_papers(app.address())
+    assert shown(same) == "local/ccc" && same.vault.filter == app.vault.filter
+    assert shown(with_papers("/vault?file=bogus&sort=x&type=%3Cb%3E&by=me")) == "server/bb server/a local/ccc"
+}
+
+test "only documents that are shown can be chosen, and they're deleted together" {
+    let app = with_papers("/vault")
+    tell(mut app, "vault.delete", "", "")
+    assert app.prompt.dialog is .None
+    tell(mut app, "vault.pick", "all", "on")
+    assert app.vault.chosen.len() == 3 && app.view().contains("3 selected")
+    tell(mut app, "vault.filter", "text", "notes")
+    assert app.vault.chosen.len() == 1
+    tell(mut app, "vault.filter", "text", "")
+    tell(mut app, "vault.pick", "server/a", "on")
+    tell(mut app, "vault.delete", "", "")
+    assert app.view().contains("Delete 2 documents?")
+    tell(mut app, "confirm", "", "")
+    let gone = asked(app, "docs.delete") ?? { return assert false }
+    assert gone.value == "local/ccc server/a"
+    refuse(mut app, "vault.deleted", gone.tag, "Offline")
+    assert app.prompt.dialog is .DropPapers(_) && app.library.papers.server.len() == 2
+    tell(mut app, "confirm", "", "")
+    tell(mut app, "vault.deleted", gone.tag, "")
+    assert shown(app) == "server/bb" && app.vault.chosen.is_empty() && app.prompt.dialog is .None
+}
+
+test "a file is listed while it's sent, can be tried again, and lands once" {
+    let app = with_papers("/vault")
+    tell(mut app, "vault.add", "", "[{\"id\":\"n1\",\"name\":\"Bill.pdf\",\"size\":9,\"head\":\"JVBERi0xLjc=\"},{\"id\":\"n2\",\"name\":\"empty\",\"size\":0},{\"id\":\"n3\",\"name\":\"dir\",\"folder\":true},{\"id\":\"n4\",\"name\":\"big\",\"size\":25000001}]")
+    assert app.vault.sending.len() == 1 && app.vault.busy()
+    assert app.vault.sending[0].paper.format is .Pdf && app.vault.sending[0].paper.category == "bill"
+    let problem = asked(app, "toast") ?? { return assert false }
+    assert problem.value.contains("3 files") && problem.tag.contains("empty") && problem.tag.contains("folder") && problem.tag.contains("25 MB")
+    assert app.view().contains("Uploading 1 document…")
+    refuse(mut app, "vault.sent", "n1", "Offline")
+    assert app.view().contains("Offline") && !app.vault.busy()
+    tell(mut app, "vault.retry", "n1", "")
+    assert asked(app, "docs.send") is .Some(_) && app.vault.busy()
+    tell(mut app, "vault.sent", "n1", paper("server", "n1", "Bill.pdf", ""))
+    tell(mut app, "vault.sent", "n1", paper("server", "n1", "Bill.pdf", ""))
+    assert app.vault.sending.is_empty() && app.library.papers.server.len() == 3
+}
+
+test "the same file is sent once, and a name that's taken gets a number" {
+    let app = with_papers("/vault")
+    let zed = paper("server", "a", "Zed invoice.pdf", ",\"hash\":\"h1\"")
+    app.library.papers.server = []
+    app.library.papers.put(std.json.decode<invoice.Document>(zed) ?? { return assert false }, mut app.commands)
+    let same = "{\"id\":\"n1\",\"name\":\"Copy.pdf\",\"size\":9,\"hash\":\"h1\"}"
+    let other = "{\"id\":\"n2\",\"name\":\"zed invoice.pdf\",\"size\":9,\"hash\":\"h2\"}"
+    let twin = "{\"id\":\"n3\",\"name\":\"Again.pdf\",\"size\":9,\"hash\":\"h2\"}"
+    let unread = "{\"id\":\"n4\",\"name\":\"Zed invoice.pdf\",\"size\":9}"
+    tell(mut app, "vault.add", "", "[$same,$other,$twin,$unread]")
+    assert app.vault.sending.len() == 2
+    assert app.vault.sending[0].paper.file_name == "zed invoice (2).pdf"
+    assert app.vault.sending[1].paper.file_name == "Zed invoice (3).pdf"
+    let told = asked(app, "toast") ?? { return assert false }
+    assert told.value.contains("2 files are already") && told.tag.contains("Copy.pdf is the same file as Zed invoice.pdf.")
+    assert asked(app, "docs.forget") is .Some(_)
+    // Another device was first with this one.
+    tell(mut app, "vault.sent", "n4", zed)
+    assert app.vault.sending.len() == 1 && app.library.papers.server.len() == 1
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("Already in your vault")
+}
+
+test "one document's words are saved, and it can be moved to the account" {
+    let app = with_papers("/vault/file/local/ccc")
+    assert app.path() == "/vault" && app.view().contains("Notes.txt")
+    tell(mut app, "vault.edit", "title", "  Meeting ")
+    assert (asked(app, "docs.edit") ?? { return assert false }).key == "local/ccc"
+    assert app.library.papers.local[0].title == "Meeting"
+    tell(mut app, "vault.edit", "title", "Meeting")
+    assert app.commands.is_empty()
+    tell(mut app, "vault.edit", "category", "contract")
+    refuse(mut app, "vault.edited", "local/ccc", "Disk")
+    assert asked(app, "docs.list") is .Some(_)
+    tell(mut app, "vault.move", "local/ccc", "")
+    assert asked(app, "docs.move") is .Some(_)
+    refuse(mut app, "vault.moved", "local/ccc", "Offline.")
+    assert app.library.papers.local.len() == 1
+    tell(mut app, "vault.moved", "local/ccc", paper("server", "ccc", "Notes.txt", ""))
+    assert app.library.papers.local.is_empty() && app.library.papers.server.len() == 3
+    assert started("/vault/file/server/nope", true).view().contains("Document not found")
+}
+
+test "logging out takes the account's documents off the screen" {
+    let app = with_papers("/vault")
+    tell(mut app, "vault.pick", "all", "on")
+    app.forget(.Server)
+    app.library.user = .None
+    assert shown(app) == "local/ccc" && app.vault.chosen.is_empty()
+    tell(mut app, "papers", "server/1", "[${paper("server", "a", "late.pdf", "")}]")
+    tell(mut app, "vault.sent", "z", paper("server", "z", "late.pdf", ""))
+    assert app.library.papers.server.is_empty()
+}
+
+test "someone who logged in without sync is offered it" {
+    let app = started("/vault", true)
+    assert !app.view().contains("Sync is off")
+    tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":false},\"canSignIn\":true}")
+    assert app.view().contains("Sync is off") && app.view().contains("data-on=\"sync.on\"")
+    tell(mut app, "sync.on", "", "")
+    assert (asked(app, "http") ?? { return assert false }).value.contains("true")
+    refuse(mut app, "synced", "on", "Offline")
+    assert app.view().contains("Sync is off")
+    tell(mut app, "synced", "on", "")
+    assert app.library.syncs() && !app.view().contains("Sync is off")
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("Sync is on")
+    assert !started("/vault", false).view().contains("Sync is off")
+}
+
+test "the star is asked for until the link is followed" {
+    let app = started("/dashboard", false)
+    assert !app.view().contains("Star us")
+    tell(mut app, "star.recalled", "", "")
+    assert app.view().contains("Star us")
+    tell(mut app, "starred", "", "")
+    assert !app.view().contains("Star us") && (asked(app, "remember") ?? { return assert false }).key == "starred"
+    tell(mut app, "star.recalled", "", "yes")
+    assert !app.view().contains("Star us")
 }

@@ -1,0 +1,514 @@
+/// The vault: which documents are shown and chosen, the files on their way in, and what happens to
+/// each. `vault_view.blood` draws it, and `documents.js` moves the files, which never come in here.
+namespace web
+
+/// The documents kept in both places. Only what's written about them: the files stay where they are.
+pub struct Papers {
+    pub local: Vec<invoice.Document> = []
+    pub local_state: Load = .Waiting
+    pub server: Vec<invoice.Document> = []
+    pub server_state: Load = .Waiting
+    /// Which request for the account's list counts, and whether it's still on its way.
+    pub turn: u64 = 0
+    pub asked: bool = false
+}
+
+fn Papers.rows(p: Papers, storage: invoice.Storage) -> [invoice.Document] from { p } { if storage is .Local { p.local } else { p.server } }
+
+fn Papers.find(p: Papers, place: Place) -> Option<view invoice.Document> {
+    for d in p.rows(place.storage) { if d.id == place.id { return .Some(d) } }
+    .None
+}
+
+fn paper_place(d: invoice.Document) -> Place { Place { storage: d.storage, id: d.id.clone() } }
+
+/// Asks for the documents in one place.
+fn Papers.load(mut p: Papers, storage: invoice.Storage, mut out: Vec<Command>) {
+    if storage is .Local {
+        out.push(list_documents(.Local).then("papers", "local"))
+        return
+    }
+    p.turn += 1
+    p.asked = true
+    out.push(list_documents(.Server).then("papers", "server/${p.turn}"))
+}
+
+/// Takes a list. One that failed leaves what's here.
+fn Papers.fill(mut p: Papers, e: Event) {
+    let rows = e.read<Vec<invoice.Document>>()
+    let state = load_of(rows.is_some())
+    if e.key == "local" {
+        p.local_state = state
+        if rows is .Some(list) { p.local = list.clone() }
+    } else if e.key == "server/${p.turn}" {
+        p.asked = false
+        p.server_state = state
+        if rows is .Some(list) { p.server = list.clone() }
+    }
+}
+
+fn Papers.put(mut p: Papers, d: invoice.Document, mut out: Vec<Command>) {
+    let rows = if d.storage is .Local { std.mem.take(mut p.local) } else { std.mem.take(mut p.server) }
+    match rows.find_index({ x => x.id == d.id }) {
+        .Some(i) => { rows[i] = d.clone() }
+        .None => rows.push(d.clone())
+    }
+    if d.storage is .Local { p.local = move rows } else { p.server = move rows }
+    // A list that's still on its way was read before this.
+    if d.storage is .Server && p.asked { p.load(.Server, mut out) }
+}
+
+fn Papers.drop(mut p: Papers, keys: Vec<str>, mut out: Vec<Command>) {
+    p.local.retain({ d => !keys.contains(paper_place(d).key()) })
+    p.server.retain({ d => !keys.contains(paper_place(d).key()) })
+    if p.asked { p.load(.Server, mut out) }
+}
+
+fn Papers.forget(mut p: Papers, storage: invoice.Storage) {
+    if storage is .Local {
+        p.local = []
+    } else {
+        p.server = []
+        p.server_state = .Waiting
+        // An answer that's still on its way is about someone who has left.
+        p.turn += 1
+        p.asked = false
+    }
+}
+
+/// What the lists can be narrowed to by file type, with the icon that stands for it.
+const KINDS: [(invoice.FormatGroup, str, str); 4] = [
+    (.Pdf, "pdf", "PDF"),
+    (.Sheets, "sheets", "Spreadsheets"),
+    (.Documents, "documents", "Documents"),
+    (.Images, "images", "Images"),
+]
+
+const SORTS: [(str, str); 4] = [("created", "Uploaded On"), ("name", "Document Name"), ("size", "File Size"), ("category", "Document Type")]
+
+/// What the list shows, and in what order. The address holds all of it, so a link or going back
+/// shows the same list.
+@derive(Eq)
+pub struct VaultFilter {
+    pub text: str = ""
+    pub kinds: Vec<str> = []
+    pub categories: Vec<str> = []
+    /// Who uploaded them: `server` for the account, `local` for this browser.
+    pub by: Vec<str> = []
+    pub sort: str = "created"
+    pub descending: bool = true
+}
+
+fn VaultFilter.narrows(f: VaultFilter) -> bool { !(f.text.trim().is_empty() && f.kinds.is_empty() && f.categories.is_empty() && f.by.is_empty()) }
+
+fn VaultFilter.sorted(f: VaultFilter) -> bool { f.sort != "created" || !f.descending }
+
+fn kind_name(kind: str) -> str {
+    for (_, key, name) in KINDS { if key == kind { return name.clone() } }
+    ""
+}
+
+fn sort_name(sort: str) -> str {
+    for (key, name) in SORTS { if key == sort { return name.clone() } }
+    ""
+}
+
+fn push_part(mut to: str, key: str, value: str) {
+    if value.is_empty() { return }
+    to.push(if to.is_empty() { "?" } else { "&" })
+    std.url.push_query(mut to, key, value)
+}
+
+fn joined(parts: [str]) -> str { std.text.join([p.clone() for p in parts], ",") }
+
+fn VaultFilter.address(f: VaultFilter) -> str {
+    let query: str = ""
+    push_part(mut query, "query", f.text.trim())
+    push_part(mut query, "file", joined(f.kinds))
+    push_part(mut query, "type", joined(f.categories))
+    push_part(mut query, "by", joined(f.by))
+    if f.sort != "created" { push_part(mut query, "sort", f.sort) }
+    if !f.descending { push_part(mut query, "order", "ascending") }
+    "/vault$query"
+}
+
+/// The parts of `text` that `known` recognises. An address can say anything.
+fn known_parts(text: str, known: str -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") { if known(part) && !out.contains(part) { out.push(part.clone()) } }
+    out
+}
+
+fn VaultFilter.read(query: str) -> VaultFilter {
+    let sort = std.url.query_param(query, "sort") ?? ""
+    VaultFilter {
+        text: std.url.query_param(query, "query") ?? ""
+        kinds: known_parts(std.url.query_param(query, "file") ?? "", { k => !kind_name(k).is_empty() })
+        categories: known_parts(std.url.query_param(query, "type") ?? "", { c => !invoice.category_name(c).is_empty() })
+        by: known_parts(std.url.query_param(query, "by") ?? "", { b => b == "server" || b == "local" })
+        sort: if sort_name(sort).is_empty() { "created" } else { sort }
+        descending: (std.url.query_param(query, "order") ?? "") != "ascending"
+    }
+}
+
+fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document) -> bool {
+    if !f.by.is_empty() && !f.by.contains(d.storage.name()) { return false }
+    if !f.categories.is_empty() && !f.categories.contains(d.category) { return false }
+    if !f.kinds.is_empty() {
+        let kept = false
+        for (group, key, _) in KINDS { if d.format.group() == .Some(group) && f.kinds.contains(key) { kept = true } }
+        if !kept { return false }
+    }
+    let text = std.text.lower(f.text.trim())
+    text.is_empty() || std.text.lower("${d.title}\n${d.file_name}\n${d.summary}").contains(text)
+}
+
+fn compare_papers(a: invoice.Document, b: invoice.Document, by: str) -> Ordering {
+    let order = match by {
+        "name" => std.text.cmp(std.text.lower(a.name()), std.text.lower(b.name()))
+        "size" => in_order(a.size, b.size)
+        "category" => std.text.cmp(invoice.category_name(a.category), invoice.category_name(b.category))
+        _ => in_order(a.created_at, b.created_at)
+    }
+    // Files uploaded together can have everything else in common, and mustn't trade places.
+    if order is .Equal { std.text.cmp(a.id, b.id) } else { order }
+}
+
+/// A file on its way in, and why it didn't make it, or "" while it still may.
+pub struct Sending { pub paper: invoice.Document, pub problem: str = "" }
+
+/// The vault's screen.
+pub struct Vault {
+    pub filter: VaultFilter = VaultFilter {}
+    pub grid: bool = false
+    pub page: u64 = 0
+    /// The chosen documents, as `server/9f2c`. Only ones that are shown.
+    pub chosen: Vec<str> = []
+    pub sending: Vec<Sending> = []
+    /// Files are being fetched to be saved.
+    pub saving: bool = false
+    /// Whether the panel beside a document is folded away.
+    pub folded: bool = false
+}
+
+/// Whether closing the page would lose a file that's still on its way.
+fn Vault.busy(v: Vault) -> bool {
+    for s in v.sending { if s.problem.is_empty() { return true } }
+    false
+}
+
+/// A file someone chose or dropped, as the page describes it.
+@derive(std.Json)
+struct NewFile {
+    id: str
+    name: str
+    size: i64 = 0
+    /// Its first bytes, in base64.
+    head: str = ""
+    hash: str = ""
+    /// A folder, which can't be uploaded.
+    folder: bool = false
+}
+
+/// A document for the page to fetch and save as `name`.
+@derive(std.Json)
+struct Fetched { place: str, name: str }
+
+fn App.papers_shown(app: App) -> Vec<view invoice.Document> {
+    let f = app.vault.filter
+    let rows: Vec<view invoice.Document> = []
+    for d in app.library.papers.server {
+        let one: view invoice.Document = d
+        if f.keeps(d) { rows.push(one) }
+    }
+    for d in app.library.papers.local {
+        let one: view invoice.Document = d
+        if f.keeps(d) { rows.push(one) }
+    }
+    rows.sort_by { a, b => if f.descending { compare_papers(b, a, f.sort) } else { compare_papers(a, b, f.sort) } }
+    rows
+}
+
+fn App.keys_shown(app: App) -> Vec<str> {
+    let keys: Vec<str> = []
+    for d in app.papers_shown() { keys.push(paper_place(d).key()) }
+    keys
+}
+
+/// Whether everything that can be listed is.
+fn App.papers_settled(app: App) -> bool {
+    let lib = app.library
+    if lib.me is .Waiting || lib.papers.local_state is .Waiting { return false }
+    lib.user is .None || !(lib.papers.server_state is .Waiting)
+}
+
+/// Shows the list as the filter now has it.
+fn App.refilter(mut app: App) {
+    app.vault.page = 0
+    // What can't be seen mustn't be deleted with the rest.
+    let shown = app.keys_shown()
+    app.vault.chosen.retain({ k => shown.contains(k) })
+    app.commands.push(Command { name: "replace", key: app.vault.filter.address() })
+}
+
+fn toggle(mut list: Vec<str>, value: str, on: bool) {
+    list.retain({ v => v != value })
+    if on { list.push(value.clone()) }
+}
+
+fn App.filter_papers(mut app: App, key: str, value: str) {
+    let on = value == "on"
+    let parts = key.splitn(":", 2)
+    if key == "text" {
+        app.vault.filter.text = value.clone()
+    } else if key == "clear" {
+        app.vault.filter = VaultFilter {}
+    } else if key == "sort" {
+        app.vault.filter.sort = "created"
+        app.vault.filter.descending = true
+    } else if parts.len() == 2 {
+        match parts[0] {
+            "file" => toggle(mut app.vault.filter.kinds, parts[1], on)
+            "type" => toggle(mut app.vault.filter.categories, parts[1], on)
+            _ => toggle(mut app.vault.filter.by, parts[1], on)
+        }
+    }
+    app.refilter()
+}
+
+/// The names in use in one place, with those on their way there.
+fn App.taken_names(app: App, storage: invoice.Storage) -> Vec<str> {
+    let names: Vec<str> = []
+    for d in app.library.papers.rows(storage) { names.push(d.file_name.clone()) }
+    for s in app.vault.sending { if s.paper.storage == storage { names.push(s.paper.file_name.clone()) } }
+    names
+}
+
+/// What the file with this hash is called where files go now, if it's there or on its way.
+fn App.twin(app: App, hash: str) -> Option<str> {
+    if hash.is_empty() { return .None }
+    let storage = app.library.target()
+    for d in app.library.papers.rows(storage) { if d.hash == hash { return .Some(d.name()) } }
+    for s in app.vault.sending { if s.paper.storage == storage && s.paper.hash == hash { return .Some(s.paper.file_name.clone()) } }
+    .None
+}
+
+fn App.say_twins(mut app: App, twins: [(str, str)]) {
+    if twins.is_empty() { return }
+    let lines: Vec<str> = []
+    for (name, has) in twins {
+        if lines.len() == 3 { break }
+        lines.push(if name == has { "$name is here." } else { "$name is the same file as $has." })
+    }
+    if twins.len() > 3 { lines.push("And others.") }
+    app.good(if twins.len() == 1 { "Already in your vault" } else { "${twins.len()} files are already in your vault" }, std.text.join(lines, " "))
+}
+
+/// Takes in the files someone chose. Each is listed at once, and settles when it's stored.
+fn App.add_files(mut app: App, e: Event) {
+    let files = e.read<Vec<NewFile>>() ?? { return }
+    if app.library.me is .Waiting {
+        app.bad("Checking your account", "Try again in a moment.")
+        return
+    }
+    let refused: Vec<str> = []
+    let twins: Vec<(str, str)> = []
+    let before: i64 = 0
+    for f in files {
+        let name = invoice.clean_file_name(f.name)
+        if f.folder {
+            refused.push("$name is a folder.")
+            continue
+        }
+        if invoice.size_problem(f.size) is .Some(problem) {
+            refused.push("$name: $problem")
+            continue
+        }
+        if app.twin(f.hash) is .Some(has) {
+            twins.push((move name, has))
+            app.commands.push(Command { name: "docs.forget", key: f.id.clone() })
+            continue
+        }
+        let name = invoice.free_name(name, app.taken_names(app.library.target()))
+        let head = std.enc.base64_decode_vec(std.bytes.of_str(f.head), .Standard) ?? []
+        let paper = invoice.Document {
+            id: f.id.clone()
+            storage: app.library.target()
+            category: invoice.guess_category(name)
+            format: invoice.Format.of(name, head)
+            file_name: move name
+            size: f.size
+            hash: f.hash.clone()
+            // The first one chosen comes first among them.
+            created_at: e.now - before
+            created_day: e.today.clone()
+        }
+        before += 1
+        app.commands.push(send_document(paper))
+        app.vault.sending.push(Sending { paper: move paper })
+    }
+    app.say_twins(twins)
+    if !refused.is_empty() {
+        let title = if refused.len() == 1 { "A file wasn't uploaded" } else { "${refused.len()} files weren't uploaded" }
+        let more = refused.len() > 3
+        if more { refused.truncate(3) }
+        app.bad(title, "${std.text.join(refused, " ")}${when(more, " And others.")}")
+    }
+}
+
+/// The answer to a file that was sent.
+fn App.on_sent(mut app: App, e: Event) {
+    let i = app.vault.sending.find_index({ s => s.paper.id == e.key })
+    let stored = e.read<invoice.Document>()
+    if i is .Some(at) {
+        if stored is .Some(d) {
+            // Another tab or device was first with the same file.
+            if d.id != e.key { app.say_twins([(app.vault.sending[at].paper.file_name.clone(), d.name())]) }
+            app.vault.sending.retain({ s => s.paper.id != e.key })
+        } else {
+            app.vault.sending[at].problem = if e.ok { "The answer can't be read." } else { e.value.clone() }
+            app.bad("Could not upload ${app.vault.sending[at].paper.file_name}", app.vault.sending[at].problem)
+        }
+    }
+    if stored is .Some(d) {
+        // It went to an account that's since been left.
+        if d.storage is .Server && app.library.user is .None { return }
+        app.library.papers.put(d, mut app.commands)
+    }
+}
+
+/// Fetches documents and saves them: one as it is, more in a zip.
+fn App.save_papers(mut app: App, keys: [str]) {
+    if app.vault.saving { return }
+    let list: Vec<Fetched> = []
+    for key in keys {
+        if place_of(key) is .Some(place) && app.library.papers.find(place) is .Some(d) { list.push(Fetched { place: key.clone(), name: d.file_name.clone() }) }
+    }
+    if list.is_empty() { return }
+    app.vault.saving = true
+    app.commands.push(Command { name: "docs.fetch", key: "documents-${app.today}.zip", value: std.json.encode(list), then: "vault.saved" })
+}
+
+/// The documents an event is about: the one it names, or else the chosen ones.
+fn App.meant(app: App, e: Event) -> Vec<str> { if e.key.is_empty() { app.vault.chosen.clone() } else { [e.key.clone()] } }
+
+fn App.on_papers_deleted(mut app: App, e: Event) {
+    app.prompt.busy = false
+    if !e.ok {
+        app.bad("Could not delete everything", e.value)
+        // Some may be gone.
+        app.load_papers()
+        return
+    }
+    app.prompt.dialog = .None
+    let keys = e.key.split(" ")
+    app.library.papers.drop(keys, mut app.commands)
+    app.vault.chosen.retain({ k => !keys.contains(k) })
+    app.good(if keys.len() == 1 { "Document deleted" } else { "${keys.len()} documents deleted" }, "")
+    if app.route is .Paper(place) && keys.contains(place.key()) { app.go(app.vault.filter.address()) }
+}
+
+fn App.load_papers(mut app: App) {
+    app.library.papers.load(.Local, mut app.commands)
+    if app.library.user is .Some(_) { app.library.papers.load(.Server, mut app.commands) }
+}
+
+/// Writes something about the open document. It shows at once, and the stored copy follows.
+fn App.edit_paper(mut app: App, e: Event) {
+    let place = if app.route is .Paper(at) { at.clone() } else { return }
+    let edit = match e.key {
+        "title" => invoice.DocumentEdit { title: .Some(e.value.clone()) }
+        "summary" => invoice.DocumentEdit { summary: .Some(e.value.clone()) }
+        _ => invoice.DocumentEdit { category: .Some(e.value.clone()) }
+    }
+    let clean = edit.clean()
+    let old = (app.library.papers.find(place) ?? { return }).to_owned()
+    let new = old.clone()
+    new.apply(clean)
+    if new == old { return }
+    app.library.papers.put(new, mut app.commands)
+    app.commands.push(edit_document(place, clean).then("vault.edited", place.key()))
+}
+
+/// What happens in the vault. Its events all start with `vault.`.
+fn App.on_vault(mut app: App, e: Event) {
+    match e.name {
+        "vault.add" => app.add_files(e)
+        "vault.sent" => app.on_sent(e)
+        "vault.retry" => {
+            let i = app.vault.sending.find_index({ s => s.paper.id == e.key }) ?? { return }
+            if app.vault.sending[i].problem.is_empty() { return }
+            app.vault.sending[i].problem = ""
+            app.commands.push(send_document(app.vault.sending[i].paper))
+        }
+        "vault.dismiss" => {
+            app.vault.sending.retain({ s => s.paper.id != e.key || s.problem.is_empty() })
+            app.commands.push(Command { name: "docs.forget", key: e.key.clone() })
+        }
+        "vault.filter" => app.filter_papers(e.key, e.value)
+        "vault.unfilter" => app.filter_papers(e.key, "off")
+        "vault.sort" => {
+            if sort_name(e.key).is_empty() { return }
+            if app.vault.filter.sort == e.key {
+                app.vault.filter.descending = !app.vault.filter.descending
+            } else {
+                app.vault.filter.sort = e.key.clone()
+                // Names and types read from A, dates and sizes from the most.
+                app.vault.filter.descending = e.key == "created" || e.key == "size"
+            }
+            app.refilter()
+        }
+        "vault.view" => {
+            app.vault.grid = e.value == "grid"
+            app.commands.push(Command { name: "remember", key: "vault-view", value: e.value.clone() })
+        }
+        "vault.recalled" => { app.vault.grid = e.value == "grid" }
+        "vault.page" => {
+            app.vault.page = std.num.parse_u64(e.key) ?? 0
+            app.commands.push(Command { name: "top" })
+        }
+        "vault.pick" => {
+            if e.key == "all" {
+                app.vault.chosen = if e.value == "on" { app.keys_shown() } else { [] }
+            } else {
+                toggle(mut app.vault.chosen, e.key, e.value == "on")
+            }
+        }
+        "vault.unpick" => { app.vault.chosen = [] }
+        "vault.save" => app.save_papers(app.meant(e))
+        "vault.saved" => {
+            app.vault.saving = false
+            if !e.ok { app.bad("Could not download", e.value) }
+        }
+        "vault.delete" => {
+            let keys = app.meant(e)
+            if !keys.is_empty() { app.prompt.dialog = .DropPapers(move keys) }
+        }
+        "vault.deleted" => app.on_papers_deleted(e)
+        "vault.edit" => app.edit_paper(e)
+        "vault.edited" => {
+            if e.ok { return }
+            app.bad("Your change wasn't saved", e.value)
+            app.load_papers()
+        }
+        "vault.move" => {
+            let place = place_of(e.key) ?? { return }
+            if !app.library.syncs() || !(place.storage is .Local) { return }
+            let paper = (app.library.papers.find(place) ?? { return }).to_owned()
+            paper.file_name = invoice.free_name(paper.file_name, app.taken_names(.Server))
+            app.commands.push(move_document(paper).then("vault.moved", place.key()))
+        }
+        "vault.moved" => {
+            let d = e.read<invoice.Document>() ?? {
+                app.bad("Could not move the document", "${e.value} It's still in this browser.")
+                return
+            }
+            app.library.papers.drop([e.key.clone()], mut app.commands)
+            app.vault.chosen.retain({ k => k != e.key })
+            app.library.papers.put(d, mut app.commands)
+            app.good("Document moved to your account", "")
+        }
+        "vault.fold" => { app.vault.folded = !app.vault.folded }
+        _ => {}
+    }
+}

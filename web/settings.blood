@@ -67,12 +67,12 @@ fn App.theme_setting(app: App) -> str {
 fn App.account_settings(app: App) -> str {
     if app.library.user is .Some(u) {
         let sync = "<input type=\"checkbox\" class=\"switch-input\" role=\"switch\" aria-label=\"Allow Data Sync\" data-input=\"sync\"${when(u.syncs, " checked")}>"
-        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices and images are saved to your account. When it's off, they stay in this browser.", sync)}"
+        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices, images and documents are saved to your account. When it's off, they stay in this browser.", sync)}"
     }
     match app.library.me {
         .Waiting => setting("Checking your account...", "", "")
         .Failed => setting("Your account couldn't be checked", "The server didn't answer.", button("outline", "refresh", "", "Retry"))
-        .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.library.can_sign_in, button("", "login", "", "Login")))
+        .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.library.can_sign_in, app.google_button()))
     }
 }
 
@@ -103,7 +103,7 @@ fn App.data_settings(app: App) -> str {
 
 fn App.copy_setting(app: App, storage: invoice.Storage) -> str {
     let control = "<button type=\"button\" class=\"button outline\" data-on=\"copy\" data-key=\"${storage.name()}\"${when(app.copying, " disabled")}>${icon(if app.copying { "loader-circle" } else { "file-download" })}Download</button>"
-    setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included.", control)
+    setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included. Documents are only listed in it: download their files from the vault.", control)
 }
 
 /// What has to be typed before everything in one place is deleted.
@@ -152,7 +152,7 @@ fn App.erase(mut app: App, storage: invoice.Storage) {
 }
 
 fn App.on_erased(mut app: App, storage: invoice.Storage) {
-    app.library.forget(storage)
+    app.forget(storage)
     match storage {
         .Local => app.good("Data deleted", "Nothing of yours is left in this browser's storage.")
         .Server => app.good("Account deleted", "You're logged out.")

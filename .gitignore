@@ -9,6 +9,8 @@ build/
 /public/app/app.wasm
 /public/app/bill.wasm
 /public/app/liquid.wasm
+/public/app/pdf/
+/public/app/office/
 /public/*.html
 /public/blog/
 /public/samples/

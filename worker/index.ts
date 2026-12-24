@@ -27,18 +27,29 @@ type Cell = { n?: number | null; s?: string | null };
 
 type Ask =
 	| { Sql: { queries: { text: string; values: Cell[] }[] } }
-	| { Google: { url: string; form: string; token: string } };
+	| { Google: { url: string; form: string; token: string } }
+	| { Store: { name: string; size: number; head: number } }
+	| { Drop: { names: string[] } };
 
 /** Room for an invoice with the largest logo and signature the app takes. */
 const MAX_BODY = 2 * 1024 * 1024;
 /** How long Postgres or Google may take to answer. */
 const WAIT_MS = 10_000;
 
+/** How long a file may take to arrive. */
+const UPLOAD_MS = 600_000;
+/** How the API says which kept file to answer with. */
+const FILE_HEADER = "X-File";
+/** The most files R2 deletes in one go. */
+const DROP_SIZE = 1000;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export default {
 	async fetch(request) {
+		// A file goes to R2 without passing through the API, which only says where to.
+		if (isFile(request)) return handle(request, new Uint8Array());
 		const body = await read(request);
 		if (!body) return refuse(413, "This is too large to save. Try a smaller logo or signature.");
 		return handle(request, body);
@@ -47,6 +58,10 @@ export default {
 
 function refuse(status: number, message: string): Response {
 	return Response.json({ code: String(status), message }, { status });
+}
+
+function isFile(request: Request): boolean {
+	return request.body !== null && request.headers.get("Content-Type") === "application/octet-stream";
 }
 
 /** The body, or nothing as soon as it turns out to be larger than `MAX_BODY`. */
@@ -70,7 +85,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 	const text = (at: number, size: number) => decoder.decode(bytes(at, size));
 	const host = {
 		cf_ask: new WebAssembly.Suspending(async (at, size) => {
-			answer = encoder.encode(JSON.stringify(await carryOut(JSON.parse(text(at, size)))));
+			answer = encoder.encode(JSON.stringify(await carryOut(JSON.parse(text(at, size)), request)));
 			return answer.length;
 		}),
 		cf_take: (at: number, size: number) => bytes(at, size).set(answer),
@@ -104,17 +119,82 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 			.map((name) => [name, request.headers.get(name)])
 			.filter(([, value]) => value)
 			.map(([name, value]) => `${name}: ${value}\r\n`)
+			.concat(isFile(request) ? `X-File-Size: ${Number(request.headers.get("Content-Length")) || 0}\r\n` : "")
 			.join(""),
 		origin: url.origin,
 		googleId: env.GOOGLE_CLIENT_ID ?? "",
 		googleSecret: env.GOOGLE_CLIENT_SECRET ?? "",
 	};
 	await WebAssembly.promising(wasm.cf_handle)(...put(encoder.encode(JSON.stringify(head))), ...put(body));
-	return response ?? refuse(500, "Error Occured!");
+	if (!response) return refuse(500, "Error Occured!");
+	const file = response.headers.get(FILE_HEADER);
+	return file === null ? response : withFile(request, response, file);
 }
 
-async function carryOut(ask: Ask): Promise<object> {
-	return "Sql" in ask ? runQueries(ask.Sql.queries) : askGoogle(ask.Google);
+async function carryOut(ask: Ask, request: Request): Promise<object> {
+	if ("Sql" in ask) return runQueries(ask.Sql.queries);
+	if ("Google" in ask) return askGoogle(ask.Google);
+	if ("Store" in ask) return storeFile(ask.Store, request);
+	await dropFiles(ask.Drop.names);
+	return {};
+}
+
+/** Streams the request's body to R2, and gives its first bytes in base64 and its SHA-256 in hex. */
+async function storeFile({ name, size, head }: { name: string; size: number; head: number }, request: Request): Promise<{ head?: string; hash?: string }> {
+	if (!request.body) return {};
+	const start = new Uint8Array(Math.min(head, size));
+	let seen = 0;
+	const hash = new crypto.DigestStream("SHA-256");
+	const hashing = hash.getWriter();
+	// It fails along with the upload, which is dealt with below.
+	hash.digest.catch(() => {});
+	const watch = new TransformStream<Uint8Array, Uint8Array>({
+		async transform(part, out) {
+			await hashing.write(part);
+			if (seen < start.length) start.set(part.subarray(0, start.length - seen), seen);
+			seen += part.length;
+			out.enqueue(part);
+		},
+	});
+	// It fails when the body isn't exactly this long, and then R2 keeps nothing.
+	const exact = new FixedLengthStream(size);
+	try {
+		await Promise.all([
+			request.body.pipeThrough(watch).pipeTo(exact.writable, { signal: AbortSignal.timeout(UPLOAD_MS) }),
+			env.DOCUMENTS.put(name, exact.readable),
+		]);
+		await hashing.close();
+		const sum = new Uint8Array(await hash.digest);
+		return { head: btoa(String.fromCharCode(...start)), hash: Array.from(sum, (b) => b.toString(16).padStart(2, "0")).join("") };
+	} catch (error) {
+		console.error(`storing a file: ${error}`);
+		hashing.abort(error).catch(() => {});
+		return {};
+	}
+}
+
+/** Nothing points at these files any more, so one that stays behind is only logged. */
+async function dropFiles(names: string[]): Promise<void> {
+	try {
+		for (let i = 0; i < names.length; i += DROP_SIZE) await env.DOCUMENTS.delete(names.slice(i, i + DROP_SIZE));
+	} catch (error) {
+		console.error(`deleting files: ${error}`);
+	}
+}
+
+/** The API's answer with a file from R2 as its body, unless the browser has that file already. */
+async function withFile(request: Request, answer: Response, name: string): Promise<Response> {
+	const file = await env.DOCUMENTS.get(name, { onlyIf: request.headers });
+	if (!file) {
+		console.error(`a file is missing: ${name}`);
+		return refuse(404, "This file can't be found.");
+	}
+	const headers = new Headers(answer.headers);
+	headers.delete(FILE_HEADER);
+	headers.set("ETag", file.httpEtag);
+	if (!("body" in file)) return new Response(null, { status: 304, headers });
+	headers.set("Content-Length", String(file.size));
+	return new Response(file.body, { headers });
 }
 
 /** Values as Postgres writes them, so a document isn't parsed here only to be written out again. */

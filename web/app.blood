@@ -6,6 +6,9 @@ namespace web
 pub enum Route {
     Dashboard
     Invoices
+    Vault
+    /// One document in the vault.
+    Paper(Place)
     Settings(Section)
     Create
     Edit(Place)
@@ -35,10 +38,13 @@ pub struct App {
     fresh: str = ""
     /// One of `THEMES`. The page keeps it, since it's needed before the app has loaded.
     theme: str = ""
+    /// Whether to ask for a star on GitHub: until the link has been followed once in this browser.
+    asks_star: bool = false
 
     library: Library = Library {}
     editor: Editor = Editor {}
     prompt: Prompt = Prompt {}
+    vault: Vault = Vault {}
 
     months: u64 = 6
     currency: str = ""
@@ -56,13 +62,22 @@ pub struct App {
 
 fn App.new() -> App { App {} }
 
-fn route_of(path: str) -> Route {
+/// An address without what follows its `?`, and that by itself.
+fn split_address(address: str) -> (str, str) {
+    let parts = address.splitn("?", 2)
+    (parts[0].clone(), if parts.len() == 2 { parts[1].clone() } else { "" })
+}
+
+fn route_of(address: str) -> Route {
+    let (path, _) = split_address(address)
     match path {
         "/dashboard" => .Dashboard
         "/invoices" => .Invoices
+        "/vault" => .Vault
         "/create/invoice" => .Create
         _ => {
             if Section.at(path) is .Some(section) { return .Settings(section) }
+            if place_of(after(path, "/vault/file/") ?? "") is .Some(place) { return .Paper(place.clone()) }
             if place_of(after(path, "/edit/") ?? "") is .Some(place) { .Edit(place.clone()) } else { .Missing }
         }
     }
@@ -107,9 +122,17 @@ fn App.handle(mut app: App, e: Event) {
             app.load_local()
             app.commands.push(list_pictures(.Local).then("images", ""))
             app.commands.push(list_defaults().then("defaults", ""))
-            app.open(route_of(e.key))
+            app.library.papers.load(.Local, mut app.commands)
+            app.commands.push(Command { name: "recall", key: "vault-view", then: "vault.recalled" })
+            app.commands.push(Command { name: "recall", key: "starred", then: "star.recalled" })
+            app.arrive(e.key)
         }
-        "go" => app.open(route_of(e.key))
+        "star.recalled" => { app.asks_star = e.value.is_empty() }
+        "starred" => {
+            app.asks_star = false
+            app.commands.push(Command { name: "remember", key: "starred", value: "yes" })
+        }
+        "go" => app.arrive(e.key)
         // A link was followed.
         "visit" => { if app.unsaved() { app.prompt.dialog = .Leave(e.key.clone()) } else { app.go(e.key) } }
         // The browser went back or forward, and shows the new address already.
@@ -118,7 +141,7 @@ fn App.handle(mut app: App, e: Event) {
                 app.commands.push(Command { name: "address", key: app.address() })
                 app.prompt.dialog = .Leave(e.key.clone())
             } else {
-                app.open(route_of(e.key))
+                app.arrive(e.key)
             }
         }
         "page" => { app.page = std.num.parse_u64(e.key) ?? 0 }
@@ -127,6 +150,7 @@ fn App.handle(mut app: App, e: Event) {
             if app.library.me is .Failed { app.load_account() }
             app.load_local()
             app.library.load_server(mut app.commands)
+            app.load_papers()
         }
         "close" => { if !app.prompt.busy { app.prompt.dialog = .None } }
         "theme" => {
@@ -145,7 +169,11 @@ fn App.handle(mut app: App, e: Event) {
                 app.filter.descending = true
             }
         }
-        "sync" => app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: e.value == "on" })).then("synced", e.value))
+        // The switch in Settings, and the button in the sidebar.
+        "sync" | "sync.on" => {
+            let on = e.name == "sync.on" || e.value == "on"
+            app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on })).then("synced", if on { "on" } else { "off" }))
+        }
         "sign-out" => {
             if app.unsaved() {
                 app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
@@ -155,12 +183,13 @@ fn App.handle(mut app: App, e: Event) {
         }
         "signed-out" => {
             if e.ok {
-                app.library.forget(.Server)
+                app.forget(.Server)
                 app.go("/dashboard")
             } else {
                 app.bad("Could not sign out", e.value)
             }
         }
+        _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     app.settle()
@@ -178,6 +207,25 @@ fn App.filter_by(mut app: App, key: str, value: str) {
         "clear" => { app.filter = Filter { sort: app.filter.sort.clone(), descending: app.filter.descending } }
         _ => {}
     }
+}
+
+/// Drops everything that came from one place, files on their way there included.
+fn App.forget(mut app: App, storage: invoice.Storage) {
+    app.library.forget(storage)
+    app.vault.sending.retain({ s => s.paper.storage != storage })
+    app.vault.chosen = []
+}
+
+/// Opens an address. The vault's says which documents to show.
+fn App.arrive(mut app: App, address: str) {
+    let (_, query) = split_address(address)
+    let route = route_of(address)
+    if route is .Vault {
+        app.vault.filter = VaultFilter.read(query)
+        app.vault.chosen = []
+        app.vault.page = 0
+    }
+    app.open(route)
 }
 
 /// Shows the screen at an address, and leaves the one that was open.

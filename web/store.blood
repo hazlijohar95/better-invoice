@@ -143,3 +143,23 @@ fn erase(storage: invoice.Storage) -> Command {
         .Server => http("DELETE /api/me", "")
     }
 }
+
+/// Documents. `documents.js` knows both places, since it's the one that holds the files.
+fn list_documents(storage: invoice.Storage) -> Command { Command { name: "docs.list", key: storage.name() } }
+
+/// Stores the file that the page has under this document's id.
+fn send_document(d: invoice.Document) -> Command {
+    Command { name: "docs.send", key: d.storage.name(), value: std.json.encode(d) }.then("vault.sent", d.id)
+}
+
+fn edit_document(place: Place, edit: invoice.DocumentEdit) -> Command {
+    Command { name: "docs.edit", key: place.key(), value: std.json.encode(edit) }
+}
+
+/// Copies one of this browser's documents to the account, and deletes it here once it's there.
+fn move_document(d: invoice.Document) -> Command { Command { name: "docs.move", value: std.json.encode(d) } }
+
+fn delete_papers(keys: [str]) -> Command {
+    let list = std.text.join([k.clone() for k in keys], " ")
+    Command { name: "docs.delete", value: list.clone() }.then("vault.deleted", list)
+}

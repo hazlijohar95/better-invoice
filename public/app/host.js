@@ -1,8 +1,11 @@
 // Runs the app, which is written in Blood and built to app.wasm. The app holds all the state and
 // writes all the HTML; this file sends it what happened and carries out what it asks for.
 
+import { describe, documentCommands, dropped, showThumbs } from "./documents.js"
 import { morphChildren } from "./morph.js"
+import { checked, reach, saveFile } from "./net.js"
 import { all, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
+import { syncViewer } from "./viewer.js"
 
 const root = document.getElementById("app")
 const REPLY = 0
@@ -51,6 +54,10 @@ function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   next.innerHTML = reply.html
   morphChildren(root, next.content)
   for (const d of root.querySelectorAll("dialog[data-modal]:not([open])")) d.showModal()
+  // A redraw takes away where an open menu was put, and may have moved its button.
+  root.querySelectorAll(".menu:popover-open").forEach(placeMenu)
+  showThumbs(root)
+  syncViewer(root)
   for (const command of reply.commands) carryOut(command, reply.pages)
 }
 
@@ -59,6 +66,7 @@ function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
 const timers = new Map()
 
 const commands = {
+  ...documentCommands,
   "db.all": async ({ key }) => JSON.stringify(await all(key)),
   "db.invoices": async ({ key }) => lines(await all(key)),
   "db.save": async ({ key, value }) => JSON.stringify(withDays(await save(key, JSON.parse(value)))),
@@ -78,6 +86,19 @@ const commands = {
     root.querySelector("main").scrollTo(0, 0)
   },
   address: ({ key }) => history.pushState(null, "", key),
+  replace: ({ key }) => history.replaceState(null, "", key),
+  top: () => root.querySelector("main").scrollTo(0, 0),
+  // Small choices about how things look. A browser that keeps nothing just forgets them.
+  remember({ key, value }) {
+    try {
+      localStorage.setItem(key, value)
+    } catch {}
+  },
+  recall({ key }) {
+    try {
+      return localStorage.getItem(key)
+    } catch {}
+  },
   // From theme.js, which runs before this.
   theme: ({ key }) => setTheme(key),
   toast: ({ key, value, tag }) => toast(key, value, tag),
@@ -104,20 +125,12 @@ async function carryOut(command, pages) {
   if (command.then) send(command.then, { key: command.tag, ...answer })
 }
 
-async function checked(response) {
-  if (response.ok) return response
-  const problem = await response.json().catch(() => null)
-  throw Object.assign(new Error(problem?.message ?? `The server answered ${response.status}.`), { code: problem?.code })
-}
-
 async function request({ key, value }) {
   const [method, path] = key.split(" ")
-  const response = await fetch(path, {
+  const response = await reach(path, {
     method,
     headers: value ? { "Content-Type": "application/json" } : {},
     body: value || undefined,
-  }).catch(() => {
-    throw new Error("The server could not be reached.")
   })
   const text = await (await checked(response)).text()
   if (!text || !path.startsWith("/api/invoices")) return text
@@ -149,14 +162,6 @@ function dataUrl(blob) {
 function showPages(pages) {
   const preview = document.getElementById("preview")
   if (preview) preview.innerHTML = pages.join("")
-}
-
-function saveFile(file, name) {
-  const link = document.createElement("a")
-  link.href = URL.createObjectURL(file)
-  link.download = name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }
 
 function openFile(file) {
@@ -236,7 +241,7 @@ document.addEventListener("click", (e) => {
   if (link && link.origin === location.origin && isScreen(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     document.documentElement.classList.remove("sidebar-open")
-    send("visit", { key: link.pathname })
+    send("visit", { key: link.pathname + link.search })
     return
   }
   if (e.target.closest("[data-sidebar]")) {
@@ -253,19 +258,73 @@ document.addEventListener("click", (e) => {
   send(button.dataset.on, { key: button.dataset.key })
 })
 
+// Text that's saved while it's being written: shortly after a pause, or on leaving the field.
+let writing
+
+function commit() {
+  if (!writing) return
+  const { field, timer } = writing
+  clearTimeout(timer)
+  writing = undefined
+  send(field.dataset.commit, { key: field.dataset.key, value: field.value })
+}
+
+root.addEventListener("change", (e) => {
+  if (writing?.field === e.target) commit()
+})
+
+root.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("[data-line]")) return
+  e.preventDefault()
+  e.target.blur()
+})
+
 root.addEventListener("input", (e) => {
   const { input, key } = e.target.dataset
+  if (e.target.dataset.commit) {
+    if (writing?.field !== e.target) commit()
+    clearTimeout(writing?.timer)
+    writing = { field: e.target, timer: setTimeout(commit, 800) }
+  }
   if (input) send(input, { key, value: e.target.type === "checkbox" ? (e.target.checked ? "on" : "off") : e.target.value })
 })
 
 root.addEventListener("change", async (e) => {
-  const { file: name, key } = e.target.dataset
+  const { file: name, files: many, key } = e.target.dataset
+  if (many) {
+    const files = [...e.target.files].map((file) => ({ file }))
+    e.target.value = ""
+    if (files.length) send(many, { value: await describe(files) })
+    return
+  }
   const [file] = e.target.files ?? []
   if (!name || !file) return
   e.target.value = ""
   // The app has its own, smaller limit. This one is only so that a huge file isn't read at all.
   if (file.size > 5_000_000) return send(name, { key, ok: false, value: "The file is too large." })
   send(name, { key, value: await dataUrl(file) })
+})
+
+// Dropping files anywhere on a screen that takes them.
+const takesFiles = (e) => e.dataTransfer?.types.includes("Files") && root.querySelector("[data-drop]") && !root.querySelector("dialog[open]")
+const dropping = (on) => document.documentElement.classList.toggle("dropping", on)
+
+document.addEventListener("dragover", (e) => {
+  if (!takesFiles(e)) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = "copy"
+  dropping(true)
+})
+// Without a related element it left the window, not just one part of the page for another.
+document.addEventListener("dragleave", (e) => {
+  if (!e.relatedTarget) dropping(false)
+})
+document.addEventListener("drop", async (e) => {
+  dropping(false)
+  if (!takesFiles(e)) return
+  e.preventDefault()
+  const files = dropped(e.dataTransfer)
+  if (files.length) send("vault.add", { value: await describe(files) })
 })
 
 root.addEventListener("submit", (e) => {
@@ -281,13 +340,16 @@ root.addEventListener("cancel", (e) => {
 }, true)
 
 // Menus open beside their button, inside the window.
-root.addEventListener("toggle", (e) => {
-  if (!e.target.matches(".menu") || e.newState !== "open") return
-  const button = root.querySelector(`[popovertarget="${CSS.escape(e.target.id)}"]`).getBoundingClientRect()
-  const box = e.target.getBoundingClientRect()
+function placeMenu(menu) {
+  const button = root.querySelector(`[popovertarget="${CSS.escape(menu.id)}"]`).getBoundingClientRect()
+  const box = menu.getBoundingClientRect()
   const below = button.bottom + 4 + box.height <= innerHeight
-  e.target.style.top = `${Math.max(8, below ? button.bottom + 4 : button.top - 4 - box.height)}px`
-  e.target.style.left = `${Math.max(8, Math.min(button.right - box.width, innerWidth - box.width - 8))}px`
+  menu.style.top = `${Math.max(8, below ? button.bottom + 4 : button.top - 4 - box.height)}px`
+  menu.style.left = `${Math.max(8, Math.min(button.right - box.width, innerWidth - box.width - 8))}px`
+}
+
+root.addEventListener("toggle", (e) => {
+  if (e.target.matches(".menu") && e.newState === "open") placeMenu(e.target)
 }, true)
 
 // Reordering items: drag the grip, or use the arrow keys on it.
@@ -380,12 +442,16 @@ root.addEventListener("click", (e) => {
   }
 })
 
-addEventListener("popstate", () => send("back", { key: location.pathname }))
+addEventListener("popstate", () => {
+  // What was being written belongs to the screen that's being left.
+  commit()
+  send("back", { key: location.pathname + location.search })
+})
 addEventListener("beforeunload", (e) => {
-  if (unsaved) e.preventDefault()
+  if (unsaved || writing) e.preventDefault()
 })
 
-send("start", { key: location.pathname, value: chosenTheme() })
+send("start", { key: location.pathname + location.search, value: chosenTheme() })
 if (new URLSearchParams(location.search).get("login") === "failed") {
   history.replaceState(null, "", location.pathname)
   toast("bad", "Sign-in failed", "Google didn't confirm who you are. Please try again.")

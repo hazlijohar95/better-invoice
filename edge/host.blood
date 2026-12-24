@@ -21,6 +21,9 @@ enum Ask {
     /// Carried out in order as one transaction, in one round trip.
     Sql { queries: Vec<Statement> }
     Google { url: str, form: str, token: str }
+    /// Keeps the file that came with the request.
+    Store { name: str, size: i64, head: u64 }
+    Drop { names: Vec<str> }
 }
 
 @derive(std.Json)
@@ -47,6 +50,10 @@ struct SqlResult {
 
 @derive(std.Json)
 struct GoogleAnswer { body: Option<str> = .None }
+
+/// The file's first bytes in base64, or none when it wasn't kept.
+@derive(std.Json)
+struct StoreAnswer { head: Option<str> = .None, hash: str = "" }
 
 fn ask(what: Ask) -> Vec<u8> needs { Host } {
     let answer: Vec<u8> = Vec.zeroed_u8(Host.ask(std.bytes.of_str(std.json.encode(what))).to_u64())
@@ -127,6 +134,19 @@ pub layer Fetch: server.Google needs { Host } {
     fn ask(url: str, form: str, token: str) -> Option<str> {
         let answer = std.json.decode_bytes<GoogleAnswer>(ask(.Google { url: url.clone(), form: form.clone(), token: token.clone() })) ?? { return .None }
         answer.body.clone()
+    }
+}
+
+pub layer Bucket: server.Files needs { Host } {
+    fn store(name: str, size: i64) -> Option<server.Stored> {
+        let answer = std.json.decode_bytes<StoreAnswer>(ask(.Store { name: name.clone(), size, head: invoice.HEAD })) ?? { return .None }
+        let head = (try std.enc.base64_decode_vec(std.bytes.of_str(answer.head?), .Standard)).ok()?
+        .Some(server.Stored { head, hash: answer.hash.clone() })
+    }
+    fn drop(names: [str]) {
+        let list: Vec<str> = []
+        for name in names { list.push(name.clone()) }
+        let _ = ask(.Drop { names: move list })
     }
 }
 

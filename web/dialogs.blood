@@ -5,7 +5,6 @@ pub enum Dialog {
     None
     Errors
     Import
-    Login
     /// Adding or editing the item in `draft`.
     Item
     /// Choosing the picture for a field of the invoice.
@@ -17,6 +16,8 @@ pub enum Dialog {
     Move(Place)
     Delete(Place)
     DropPicture(Place)
+    /// Deleting documents, each named like `server/9f2c`.
+    DropPapers(Vec<str>)
     /// Deleting everything in one place, and what's typed so far to confirm it.
     Erase(invoice.Storage, str)
     /// The open invoice was changed somewhere else since it was opened here.
@@ -37,7 +38,6 @@ pub struct Prompt {
 
 fn App.on_prompt(mut app: App, e: Event) {
     match e.name {
-        "login" => { app.prompt.dialog = .Login }
         "errors" => { app.prompt.dialog = .Errors }
         "import" => {
             app.prompt.dialog = .Import
@@ -226,6 +226,11 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .DropPicture(place) => {
             let ask = delete_picture(place).then("confirmed", "picture")
+            app.prompt.busy = true
+            app.commands.push(move ask)
+        }
+        .DropPapers(keys) => {
+            let ask = delete_papers(keys)
             app.prompt.busy = true
             app.commands.push(move ask)
         }

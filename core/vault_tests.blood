@@ -1,0 +1,98 @@
+namespace invoice
+
+test "a file is what its bytes say, not what its name says" {
+    assert Format.of("a.pdf", b"%PDF-1.7\n") is .Pdf
+    assert Format.of("a.txt", b"junk first\n%PDF-1.4") is .Pdf
+    assert Format.of("a.pdf", b"not a pdf") is .Other
+    assert Format.of("photo.jpg", b"\x89PNG\r\n\x1a\n0000") is .Png
+    assert Format.of("x", b"\xff\xd8\xff\xe0") is .Jpeg
+    assert Format.of("x", b"RIFF0000WEBPVP8 ") is .Webp
+    assert Format.of("x", b"RIFF0000WAVEfmt ") is .Other
+    assert Format.of("x", b"\x00\x00\x00\x18ftypheic") is .Heic
+    assert Format.of("x.mp4", b"\x00\x00\x00\x18ftypisom") is .Other
+    assert Format.of("Book.XLSX", b"PK\x03\x04zz") is .Sheet
+    assert Format.of("old.doc", b"\xd0\xcf\x11\xe0zz") is .Word
+    assert Format.of("a.zip", b"PK\x03\x04zz") is .Other
+    assert Format.of("a.csv", b"a,b\n1,2") is .Csv
+    assert Format.of("a.csv", b"a\x00b") is .Other
+    assert Format.of("page.html", b"<script>") is .Other
+    assert Format.of("a.csv", b"") is .Csv
+    assert Format.parse("sheet") is .Sheet && Format.parse("nonsense") is .Other
+}
+
+fn paper(name: str, format: Format) -> Document { Document { id: "x", file_name: name.clone(), format } }
+
+test "labels don't repeat a name's claim that isn't true" {
+    assert paper("a.pdf", .Pdf).label() == "PDF"
+    assert paper("a.pdf", .Other).label() == "Unknown"
+    assert paper("a.jpg", .Other).label() == "Unknown"
+    assert paper("a.xlsx", .Other).label() == "Unknown"
+    assert paper("a.zip", .Other).label() == "ZIP"
+    assert paper("noext", .Other).label() == "Unknown"
+    assert paper(".env", .Other).label() == "Unknown"
+    assert paper("a.xlsx", .Sheet).label() == "XLSX"
+    assert paper("a.JPEG", .Jpeg).label() == "JPG"
+}
+
+test "sizes" {
+    assert size_text(0) == "0 B" && size_text(999) == "999 B"
+    assert size_text(1000) == "1 KB" && size_text(44_940) == "44.9 KB"
+    assert size_text(999_949) == "999.9 KB" && size_text(999_950) == "1 MB"
+    assert size_text(25_000_000) == "25 MB" && size_text(1_000_000_000) == "1 GB"
+    assert size_problem(0).is_some() && size_problem(1).is_none()
+    assert size_problem(MAX_FILE).is_none() && size_problem(MAX_FILE + 1).is_some()
+}
+
+test "names lose folders and characters that hide things" {
+    assert clean_file_name("../../etc/passwd") == "..-..-etc-passwd"
+    assert clean_file_name("C:\\x\\a.pdf") == "C:-x-a.pdf"
+    assert clean_file_name("  ") == "Untitled" && clean_file_name("..") == "Untitled"
+    assert clean_file_name("inv\u{202e}fdp.exe") == "invfdp.exe"
+    assert clean_file_name("a\nb") == "a b"
+    assert clean_file_name("名前 & <b>.csv") == "名前 & <b>.csv"
+    let long: str = ""
+    for _ in 0..300 { long.push("名") }
+    assert clean_file_name(long).len() == 600
+    assert clean_summary(" one\r\ntwo\x07 ") == "one\ntwo"
+    assert clean_title(" one\ntwo ") == "one two"
+}
+
+test "a name that's taken gets a number" {
+    let taken: Vec<str> = ["Bill.pdf", "bill (2).PDF", "notes", ".env", "a.b c d e f g h i"]
+    assert free_name("New.pdf", taken) == "New.pdf"
+    assert free_name("Bill.pdf", taken) == "Bill (3).pdf"
+    assert free_name("BILL.PDF", taken) == "BILL (3).PDF"
+    assert free_name("notes", taken) == "notes (2)"
+    assert free_name(".env", taken) == ".env (2)"
+    assert free_name("a.b c d e f g h i", taken) == "a.b c d e f g h i (2)"
+    let long: str = ""
+    for _ in 0..196 { long.push("x") }
+    long.push(".pdf")
+    let next = free_name(long, [long.clone()])
+    // It's still whole after the server cleans it.
+    assert next.ends_with("x (2).pdf") && clean_file_name(next) == next
+}
+
+test "a category is guessed only from whole words" {
+    assert guess_category("Invoice-0041.pdf") == "invoice"
+    assert guess_category("maybank_BANK_statement_2026.pdf") == "bank-statement"
+    assert guess_category("Trial Balance FY25.xlsx") == "trial-balance"
+    assert guess_category("billing notes.txt") == ""
+    assert guess_category("INV-000101.pdf") == ""
+    for (_, category) in CLUES { assert !category_name(category).is_empty() }
+}
+
+test "an edit changes only what it names" {
+    let d = paper("a.pdf", .Pdf)
+    d.apply(DocumentEdit { title: .Some("  New \n"), category: .Some("bill") }.clean())
+    assert d.name() == "New" && d.category == "bill"
+    d.apply(DocumentEdit { title: .Some("  "), category: .Some("made-up") }.clean())
+    assert d.name() == "a.pdf" && d.category == ""
+}
+
+test "a long file name keeps its extension" {
+    let long = clean_file_name("${std.text.repeat("名", 300)}.pdf")
+    assert long.ends_with("名.pdf") && extension(long) == "pdf"
+    assert !clean_file_name("a.${std.text.repeat("x", 400)}").is_empty()
+    assert clean_file_name(".env") == ".env"
+}

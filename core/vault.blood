@@ -1,0 +1,326 @@
+/// The vault: documents people keep beside their invoices. The rules here are the browser's and the
+/// server's: what a file is, how much fits, and what may be written about it.
+namespace invoice
+
+/// What a file really is, going by its first bytes. A name can say anything.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Format { Pdf, Png, Jpeg, Gif, Webp, Heic, Tiff, Csv, Text, Sheet, Word, Slides, Other }
+
+/// What the filter puts together.
+@derive(Copy, Eq)
+pub enum FormatGroup { Pdf, Sheets, Documents, Images }
+
+/// Each format's name in the database, label, group and media type.
+const FORMATS: [(Format, str, str, Option<FormatGroup>, str); 13] = [
+    (.Pdf, "pdf", "PDF", .Some(.Pdf), "application/pdf"),
+    (.Png, "png", "PNG", .Some(.Images), "image/png"),
+    (.Jpeg, "jpeg", "JPG", .Some(.Images), "image/jpeg"),
+    (.Gif, "gif", "GIF", .Some(.Images), "image/gif"),
+    (.Webp, "webp", "WEBP", .Some(.Images), "image/webp"),
+    (.Heic, "heic", "HEIC", .Some(.Images), "image/heic"),
+    (.Tiff, "tiff", "TIFF", .Some(.Images), "image/tiff"),
+    (.Csv, "csv", "CSV", .Some(.Sheets), "text/csv"),
+    (.Text, "text", "TXT", .Some(.Documents), "text/plain"),
+    (.Sheet, "sheet", "XLS", .Some(.Sheets), "application/octet-stream"),
+    (.Word, "word", "DOC", .Some(.Documents), "application/octet-stream"),
+    (.Slides, "slides", "PPT", .Some(.Documents), "application/octet-stream"),
+    (.Other, "other", "", .None, "application/octet-stream"),
+]
+
+pub fn Format.name(f: Format) -> str {
+    for (each, name, _, _, _) in FORMATS { if each == f { return name.clone() } }
+    "other"
+}
+
+pub fn Format.parse(text: str) -> Format {
+    for (each, name, _, _, _) in FORMATS { if name == text { return each } }
+    .Other
+}
+
+pub fn Format.group(f: Format) -> Option<FormatGroup> {
+    for (each, _, _, group, _) in FORMATS { if each == f { return group } }
+    .None
+}
+
+pub fn Format.media_type(f: Format) -> str {
+    for (each, _, _, _, media) in FORMATS { if each == f { return media.clone() } }
+    "application/octet-stream"
+}
+
+/// How many of a file's first bytes `Format.of` looks at.
+pub const HEAD: u64 = 1024
+
+/// The part of a file name after its last dot, in lower case.
+pub fn extension(name: str) -> str {
+    let dot = std.text.rfind(name, ".") ?? { return "" }
+    if dot == 0 { return "" }
+    std.text.lower(name[dot + 1..])
+}
+
+fn has_at(head: [u8], at: u64, mark: [u8]) -> bool { head.len() >= at + mark.len() && std.slice.eq(head[at..at + mark.len()], mark) }
+
+fn holds(head: [u8], mark: [u8]) -> bool {
+    for at in 0..head.len() { if has_at(head, at, mark) { return true } }
+    false
+}
+
+/// Spreadsheets and the like are zip files or OLE containers, which only their names tell apart.
+fn office(ext: str) -> Format {
+    match ext {
+        "xlsx" | "xlsm" | "xls" | "ods" | "numbers" => .Sheet
+        "docx" | "doc" | "odt" | "pages" => .Word
+        "pptx" | "ppt" | "odp" | "key" => .Slides
+        _ => .Other
+    }
+}
+
+/// What the file `name` that starts with `head` is.
+pub fn Format.of(name: str, head: [u8]) -> Format {
+    // A PDF may have other bytes before its mark.
+    if holds(head, b"%PDF-") { return .Pdf }
+    if has_at(head, 0, b"\x89PNG\r\n\x1a\n") { return .Png }
+    if has_at(head, 0, b"\xff\xd8\xff") { return .Jpeg }
+    if has_at(head, 0, b"GIF8") { return .Gif }
+    if has_at(head, 0, b"RIFF") && has_at(head, 8, b"WEBP") { return .Webp }
+    if has_at(head, 0, b"II*\x00") || has_at(head, 0, b"MM\x00*") { return .Tiff }
+    if has_at(head, 4, b"ftyp") {
+        for brand in ["heic", "heix", "hevc", "mif1", "msf1"] { if has_at(head, 8, std.bytes.of_str(brand)) { return .Heic } }
+        return .Other
+    }
+    let ext = extension(name)
+    if has_at(head, 0, b"PK\x03\x04") || has_at(head, 0, b"\xd0\xcf\x11\xe0") { return office(ext) }
+    for byte in head { if byte == 0 { return .Other } }
+    match ext {
+        "csv" | "tsv" => .Csv
+        "txt" | "md" | "log" => .Text
+        _ => .Other
+    }
+}
+
+/// The biggest file that can be kept, and the most of them in one account.
+pub const MAX_FILE: i64 = 25_000_000
+pub const MAX_VAULT: i64 = 1_000_000_000
+pub const MAX_DOCUMENTS: i64 = 2_000
+/// The biggest picture of a first page.
+pub const MAX_THUMB: i64 = 300_000
+
+pub const VAULT_FULL: str = "Your vault is full. Delete some documents to make room."
+
+/// Why a file of this size can't be kept, or nothing when it can.
+pub fn size_problem(size: i64) -> Option<str> {
+    if size <= 0 { return .Some("This file is empty.") }
+    if size > MAX_FILE { return .Some("This file is too large. The most is ${size_text(MAX_FILE)}.") }
+    .None
+}
+
+/// `44.9 KB`. Whole numbers have no decimals.
+pub fn size_text(size: i64) -> str {
+    if size < 1000 { return "$size B" }
+    let units: [str; 3] = ["KB", "MB", "GB"]
+    let unit: u64 = 0
+    // In tenths, rounded.
+    let tenths = (size + 50) / 100
+    while tenths >= 10_000 && unit < 2 {
+        tenths = (tenths + 500) / 1000
+        unit += 1
+    }
+    "${tenths / 10}${if tenths % 10 == 0 { "" } else { ".${tenths % 10}" }} ${units[unit]}"
+}
+
+/// What a document is about, as it's stored and as it's shown.
+pub const CATEGORIES: [(str, str); 25] = [
+    ("ap-aging", "AP Aging"),
+    ("ar-aging", "AR Aging"),
+    ("balance-sheet", "Balance Sheet"),
+    ("bank-statement", "Bank Statement"),
+    ("bill", "Bill"),
+    ("budget", "Budget"),
+    ("cash-flow", "Cash Flow Statement"),
+    ("compliance", "Compliance"),
+    ("contract", "Contract"),
+    ("equity", "Equity"),
+    ("expense-report", "Expense Report"),
+    ("general-ledger", "General Ledger"),
+    ("invoice", "Invoice"),
+    ("loan-agreement", "Loan Agreement"),
+    ("payroll", "Payroll"),
+    ("profit-loss", "Profit & Loss"),
+    ("purchase-order", "Purchase Order"),
+    ("quotation", "Quotation"),
+    ("receipt", "Receipt"),
+    ("schedule", "Schedule"),
+    ("tax-id", "Tax ID"),
+    ("tax-return", "Tax Return"),
+    ("trial-balance", "Trial Balance"),
+    ("valuation", "Valuation"),
+    ("other", "Other"),
+]
+
+/// The shown name of a category, or "" for one that isn't in the list.
+pub fn category_name(category: str) -> str {
+    for (each, name) in CATEGORIES { if each == category { return name.clone() } }
+    ""
+}
+
+/// Words in a file name that say what it is. The first that fits counts.
+const CLUES: [(str, str); 22] = [
+    ("balance sheet", "balance-sheet"),
+    ("trial balance", "trial-balance"),
+    ("general ledger", "general-ledger"),
+    ("cash flow", "cash-flow"),
+    ("profit and loss", "profit-loss"),
+    ("profit loss", "profit-loss"),
+    ("income statement", "profit-loss"),
+    ("bank statement", "bank-statement"),
+    ("loan agreement", "loan-agreement"),
+    ("purchase order", "purchase-order"),
+    ("expense report", "expense-report"),
+    ("tax return", "tax-return"),
+    ("ap aging", "ap-aging"),
+    ("ar aging", "ar-aging"),
+    ("receipt", "receipt"),
+    ("quotation", "quotation"),
+    ("invoice", "invoice"),
+    ("bill", "bill"),
+    ("payslip", "payroll"),
+    ("payroll", "payroll"),
+    ("contract", "contract"),
+    ("budget", "budget"),
+]
+
+/// The category a file's name gives away, or "" when it doesn't. Its owner can change it.
+pub fn guess_category(file_name: str) -> str {
+    let words: str = " "
+    for c in std.text.lower(file_name).chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if letter { std.text.push_scalar(mut words, c) } else if !words.ends_with(" ") { words.push(" ") }
+    }
+    words.push(" ")
+    for (clue, category) in CLUES { if words.contains(" $clue ") { return category.clone() } }
+    ""
+}
+
+/// `text` on one line, without what can't be seen or turns the text around it, and at most `most`
+/// characters long.
+fn one_line(text: str, most: u64) -> str {
+    let out: str = ""
+    let count: u64 = 0
+    for c in text.trim().chars() {
+        if count >= most { break }
+        if (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
+        std.text.push_scalar(mut out, if c < 32 || c == 127 { ' ' } else { c })
+        count += 1
+    }
+    out.trim()
+}
+
+/// A file name to keep and to give back: no folders in it, and never empty. One that's too long
+/// loses the end of its stem, not its extension.
+pub fn clean_file_name(name: str) -> str {
+    let flat = one_line(name.replace("/", "-").replace("\\", "-"), 5000)
+    let out = one_line(flat, 200)
+    let dot = std.text.rfind(flat, ".") ?? 0
+    if out.len() < flat.len() && dot > 0 && flat.len() - dot <= 10 { out = "${one_line(flat, 190)}${flat[dot..]}" }
+    if out.is_empty() || out == "." || out == ".." { "Untitled" } else { out }
+}
+
+/// `name` when none of the names in `taken` is the same, and otherwise with the first number that
+/// sets it apart: `Bill (2).pdf`. Capitals don't count: they don't on most people's disks.
+pub fn free_name(name: str, taken: [str]) -> str {
+    let used: Vec<str> = []
+    for t in taken { used.push(std.text.lower(t)) }
+    if !used.contains(std.text.lower(name)) { return name.clone() }
+    let dot = std.text.rfind(name, ".") ?? 0
+    let cut = if dot > 0 && name.len() - dot <= 10 { dot } else { name.len() }
+    let stem = one_line(name[..cut], 180)
+    let n: u64 = 2
+    loop {
+        let numbered = "$stem ($n)${name[cut..]}"
+        if !used.contains(std.text.lower(numbered)) { return numbered }
+        n += 1
+    }
+}
+
+pub fn clean_title(title: str) -> str { one_line(title, 200) }
+
+pub const MAX_SUMMARY: u64 = 2000
+
+pub fn clean_summary(summary: str) -> str {
+    let out: str = ""
+    let count: u64 = 0
+    for c in summary.trim().chars() {
+        if count >= MAX_SUMMARY { break }
+        if c >= 32 || c == '\n' {
+            std.text.push_scalar(mut out, c)
+            count += 1
+        }
+    }
+    out.trim()
+}
+
+/// A document in the vault. The file itself is kept apart.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Document {
+    pub id: str
+    pub storage: Storage = .Server
+    /// What the file was called when it came.
+    pub file_name: str
+    /// What its owner calls it, or "" to go by the file's name.
+    pub title: str = ""
+    pub summary: str = ""
+    pub format: Format = .Other
+    /// One of `CATEGORIES`, or "".
+    pub category: str = ""
+    pub size: i64 = 0
+    /// The file's SHA-256 in hex, by which the same file is known under any name. "" when the browser
+    /// couldn't read it.
+    pub hash: str = ""
+    /// Whether there's a picture of its first page.
+    pub thumb: bool = false
+    /// Milliseconds since 1970, and the same as `YYYY-MM-DD` where the reader is.
+    pub created_at: i64 = 0
+    pub created_day: str = ""
+}
+
+pub fn Document.name(d: Document) -> str { if d.title.is_empty() { d.file_name.clone() } else { d.title.clone() } }
+
+/// `PDF`, or `Unknown` for a file that isn't what its name says.
+pub fn Document.label(d: Document) -> str {
+    let ext = extension(d.file_name)
+    if d.format is .Other {
+        let known = ext.is_empty() || ext.len() > 5 || !(office(ext) is .Other)
+        for (_, name, label, _, _) in FORMATS { if ext == name || ext == std.text.lower(label) { known = true } }
+        return if known || ext == "tsv" || ext == "md" || ext == "log" { "Unknown" } else { std.text.upper(ext) }
+    }
+    if d.format is .Sheet | .Word | .Slides { return std.text.upper(ext) }
+    for (each, _, label, _, _) in FORMATS { if each == d.format { return label.clone() } }
+    "Unknown"
+}
+
+/// Changes to what's written about a document. A field that isn't there stays as it is.
+@derive(std.Json)
+pub struct DocumentEdit {
+    pub title: Option<str> = .None
+    pub summary: Option<str> = .None
+    pub category: Option<str> = .None
+}
+
+/// The same edit, as it may be stored.
+pub fn DocumentEdit.clean(e: DocumentEdit) -> DocumentEdit {
+    let out = DocumentEdit {}
+    if e.title is .Some(t) { out.title = .Some(clean_title(t)) }
+    if e.summary is .Some(s) { out.summary = .Some(clean_summary(s)) }
+    if e.category is .Some(c) { out.category = .Some(if category_name(c).is_empty() { "" } else { c.clone() }) }
+    out
+}
+
+pub fn Document.apply(mut d: Document, edit: DocumentEdit) {
+    if edit.title is .Some(t) { d.title = t.clone() }
+    if edit.summary is .Some(s) { d.summary = s.clone() }
+    if edit.category is .Some(c) { d.category = c.clone() }
+}
+
+@derive(std.Json)
+pub struct DocumentIds { pub ids: Vec<str> }

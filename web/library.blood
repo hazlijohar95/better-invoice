@@ -60,6 +60,7 @@ pub struct Library {
     pub turn: u64 = 0
     pub asked: bool = false
 
+    pub papers: Papers = Papers {}
     pub pictures: Vec<Picture> = []
     pub server_pictures: Load = .Waiting
     pub defaults: Defaults = Defaults {}
@@ -111,12 +112,12 @@ fn Library.unreadable(lib: Library) -> str {
 /// How much is saved in one place, without numbers while they aren't known.
 fn Library.holds(lib: Library, storage: invoice.Storage) -> str {
     let here = storage is .Local
-    let known = if here { lib.local.state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready }
-    if !known { return "your invoices and images" }
+    let known = if here { lib.local.state is .Ready && lib.papers.local_state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready && lib.papers.server_state is .Ready }
+    if !known { return "your invoices, images and documents" }
     let invoices = if here { lib.local.rows.len() + lib.local.unreadable } else { lib.server.rows.len() + lib.server.unreadable }
     let images: u64 = 0
     for p in lib.pictures { if p.storage == storage { images += 1 } }
-    "${plural(invoices, "invoice", "invoices")} and ${plural(images, "image", "images")}"
+    "${plural(invoices, "invoice", "invoices")}, ${plural(images, "image", "images")} and ${plural(lib.papers.rows(storage).len(), "document", "documents")}"
 }
 
 /// Asks for the account's invoices, when someone is logged in.
@@ -159,6 +160,7 @@ fn Library.show_deleted(mut lib: Library, place: Place, mut out: Vec<Command>) {
 /// when nobody is logged in any more.
 fn Library.forget(mut lib: Library, storage: invoice.Storage) {
     lib.pictures.retain({ p => p.storage != storage })
+    lib.papers.forget(storage)
     if storage is .Local {
         lib.local = Shelf { state: lib.local.state }
         lib.defaults = Defaults {}
@@ -185,8 +187,12 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
                 lib.user = m.user.clone()
             }
             lib.load_server(mut out)
-            if lib.user is .Some(_) { out.push(list_pictures(.Server).then("images.server", "")) }
+            if lib.user is .Some(_) {
+                out.push(list_pictures(.Server).then("images.server", ""))
+                lib.papers.load(.Server, mut out)
+            }
         }
+        "papers" => lib.papers.fill(e)
         "local" => lib.local.fill(e)
         "server" => {
             // Logging out, or a later request, makes an answer worthless.
@@ -225,6 +231,7 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
                 out.push(bad("Caution! Error Occured!", e.value))
             } else if std.mem.take(mut lib.user) is .Some(u) {
                 lib.user = .Some(invoice.Account { syncs: e.key == "on", ..u })
+                if e.key == "on" { out.push(good("Sync is on", "New invoices and documents go to your account. What's already in this browser stays here until you move it.")) }
             }
         }
         _ => return false

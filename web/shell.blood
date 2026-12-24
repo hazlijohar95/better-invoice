@@ -1,9 +1,12 @@
 /// The frame around every screen: the sidebar, the header and the open dialog.
 namespace web
 
-const PLACES: [(str, str, str); 4] = [
+const REPO: str = "https://github.com/hazlijohar95/better-invoice"
+
+const PLACES: [(str, str, str); 5] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
+    ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
     ("/create/invoice", "receipt", "Create Invoice"),
 ]
@@ -13,6 +16,7 @@ fn App.path(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard"
         .Invoices => "/invoices"
+        .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
         .Edit(_) | .Missing => ""
@@ -23,6 +27,8 @@ fn App.path(app: App) -> str {
 fn App.address(app: App) -> str {
     match app.route {
         .Edit(place) => "/edit/${place.key()}"
+        .Vault => app.vault.filter.address()
+        .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
         _ => app.path()
     }
@@ -46,6 +52,8 @@ fn App.view(app: App) -> str {
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
+        .Vault => app.vault_view()
+        .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
         .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
@@ -59,19 +67,31 @@ fn App.sidebar(app: App) -> str {
         if path == "/create/invoice" { out.push("<h2>Create</h2>") }
         out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name</a>")
     }
-    out.push("</nav><div class=\"sidebar-foot\"><a class=\"source\" href=\"https://github.com/legions-developer/invoicely\" target=\"_blank\" rel=\"noreferrer noopener\">${icon("github")}Built on Invoicely</a>")
+    out.push("</nav><div class=\"sidebar-foot\">")
     if app.library.user is .Some(u) {
+        // An account starts without sync, and logging in looks as if it were enough.
+        if !u.syncs { out.push("<div class=\"sync-off\"><span>Sync is off</span>${button("xs", "sync.on", "", "Turn on")}</div>") }
         let who = "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span><span class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></span>${icon("chevrons-up-down")}"
         out.push(menu("user-menu", "ghost user", who, "Your account", menu_item("sign-out", "", "log-out", "Log out")))
     } else if app.library.me is .Ready {
         if app.library.can_sign_in {
-            out.push("<div class=\"login-card\"><strong>Login</strong><p>Login to your account to save your data and access your data anywhere</p>${button("", "login", "", "Login")}</div>")
+            out.push("<div class=\"login\"><p>Sync across your devices</p>${app.google_button()}</div>")
         } else {
             out.push("<p class=\"note\">Your invoices are kept in this browser.</p>")
         }
     }
+    // Only GitHub can add the star, so this opens the page it's given on.
+    if app.asks_star { out.push("<a class=\"source\" href=\"$REPO\" target=\"_blank\" rel=\"noreferrer noopener\" data-on=\"starred\">${icon("github")}Star us on GitHub${icon("star")}</a>") }
     out.push("</div></aside>")
     out
+}
+
+/// Goes to Google, and comes back to the open screen.
+fn App.google_button(app: App) -> str {
+    let back: str = ""
+    let at = app.address()
+    std.url.push_query(mut back, "back", if at.is_empty() { "/dashboard" } else { at })
+    "<a class=\"button google\" href=\"/api/auth/google?${esc(back)}\">${icon("google")}Continue with Google</a>"
 }
 
 fn initials(name: str, email: str) -> str {
@@ -105,7 +125,6 @@ fn id_field(place: Place) -> str {
 fn App.dialog_view(app: App) -> str {
     match app.prompt.dialog {
         .None => ""
-        .Login => app.modal("fingerprint", "Welcome back!", "Login with your google account to continue", "<a class=\"google\" href=\"/api/auth/google?back=/dashboard\"><img class=\"when-light\" src=\"/social/google-login-btn-light.svg\" alt=\"Continue with Google\"><img class=\"when-dark\" src=\"/social/google-login-btn-dark.svg\" alt=\"Continue with Google\"></a>", "")
         .Errors => {
             let body = "<ul class=\"issues\">"
             if app.editor.form is .Some(form) {
@@ -150,6 +169,10 @@ fn App.dialog_view(app: App) -> str {
         .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that aren't saved.", "", app.actions("danger", "Leave", true))
         .Erase(storage, typed) => app.erase_dialog(storage, typed)
+        .DropPapers(keys) => {
+            let one = keys.len() == 1
+            app.modal("triangle-alert", if one { "Delete document?" } else { "Delete ${keys.len()} documents?" }, "This action cannot be undone.", app.doomed(keys), app.actions("danger", "Delete", true))
+        }
         .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
     }
 }

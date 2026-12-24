@@ -5,13 +5,17 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 2)
+    const request = indexedDB.open("invoicelygg", 3)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
         if (db.objectStoreNames.contains(name)) continue
         const store = db.createObjectStore(name, { keyPath: "id" })
         if (name !== "inv_default_details") store.createIndex("id", "id", { unique: true })
+      }
+      // What's written about a document, and apart from it the file, so that listing stays quick.
+      for (const name of ["inv_documents", "inv_files"]) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
     }
     request.onsuccess = () => {
@@ -43,15 +47,56 @@ async function run(store, mode, work) {
 
 export const all = async (store) => {
   const rows = await run(store, "readonly", (s) => s.getAll())
-  return store === "inv_invoices" ? rows : rows.map(plain)
+  return ["inv_invoices", "inv_documents"].includes(store) ? rows : rows.map(plain)
 }
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
 /** What every store holds, as it's stored, so that invoices the app can't read are there too. */
 export async function everything() {
-  const [invoices, images, defaultDetails] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details"].map(all))
-  return { invoices, images, defaultDetails }
+  const [invoices, images, defaultDetails, documents] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents"].map(all))
+  return { invoices, images, defaultDetails, documents }
+}
+
+/** Does `work` on the documents and their files, all of it or none. */
+async function onDocuments(work) {
+  const db = await open()
+  return new Promise((resolve, reject) => {
+    const change = db.transaction(["inv_documents", "inv_files"], "readwrite")
+    const done = work(change.objectStore("inv_documents"), change.objectStore("inv_files"))
+    change.oncomplete = () => resolve(done?.result)
+    change.onabort = () => reject(change.error)
+  })
+}
+
+export const documentFile = (id) => run("inv_files", "readonly", (s) => s.get(id))
+
+export const putDocument = (document, file) =>
+  onDocuments((documents, files) => {
+    documents.put(document)
+    files.put(file)
+  })
+
+export const dropDocuments = (ids) =>
+  onDocuments((documents, files) => {
+    for (const id of ids) {
+      documents.delete(id)
+      files.delete(id)
+    }
+  })
+
+/** Changes some fields of a document, and leaves those that are null. */
+export async function changeDocument(id, change) {
+  let changed
+  await onDocuments((documents) => {
+    documents.get(id).onsuccess = (e) => {
+      if (!e.target.result) return
+      changed = { ...e.target.result, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v != null)) }
+      documents.put(changed)
+    }
+  })
+  if (!changed) throw new Error("This document is no longer in this browser.")
+  return changed
 }
 
 /** Empties every store in one transaction, so that a failure leaves everything as it was. */

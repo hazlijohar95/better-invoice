@@ -31,11 +31,18 @@ enum Route {
     Image
     DeleteImage
     Picture
+    Documents
+    AddDocument
+    EditDocument
+    DeleteDocuments
+    DocumentFile
+    DocumentThumb
+    SetThumb
 }
 
 struct Entry { method: http.Method, path: str, route: Route }
 
-const ROUTES: [Entry; 19] = [
+const ROUTES: [Entry; 26] = [
     Entry { method: .Get, path: "/api/health", route: .Health },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -55,9 +62,16 @@ const ROUTES: [Entry; 19] = [
     Entry { method: .Get, path: "/api/images/{id}", route: .Image },
     Entry { method: .Delete, path: "/api/images/{id}", route: .DeleteImage },
     Entry { method: .Get, path: "/api/pictures/{id}", route: .Picture },
+    Entry { method: .Get, path: "/api/documents", route: .Documents },
+    Entry { method: .Post, path: "/api/documents", route: .AddDocument },
+    Entry { method: .Post, path: "/api/documents/delete", route: .DeleteDocuments },
+    Entry { method: .Put, path: "/api/documents/{id}", route: .EditDocument },
+    Entry { method: .Get, path: "/api/documents/{id}/file", route: .DocumentFile },
+    Entry { method: .Get, path: "/api/documents/{id}/thumb", route: .DocumentThumb },
+    Entry { method: .Put, path: "/api/documents/{id}/thumb", route: .SetThumb },
 ]
 
-pub layer App(move config: Config): http.App needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() { b.add(ROUTES[i].method, ROUTES[i].path, i.to_u32())? }
     }
@@ -71,7 +85,7 @@ pub layer App(move config: Config): http.App needs { sql.Db, Google, std.sys.Clo
 
 /// Runs the route and turns a failure into its reply. What went wrong inside goes to the log, not
 /// to the browser.
-fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         run(config, req, ROUTES[req.route_id.to_u64()].route)?
     } catch {
@@ -89,7 +103,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Go
 
 fn refuse(status: u16, message: str) -> http.Response { http.Response.error_json(status, "$status", message) }
 
-fn run(config: Config, req: http.Request, route: Route) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+fn run(config: Config, req: http.Request, route: Route) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
     if !(req.method() is .Get) && !same_site(req) { return refuse(403, "This request came from another site.") }
     let id = req.param(0) ?? ""
     match route {
@@ -120,7 +134,10 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             http.Response.no_content()
         }
         .DeleteAccount => {
-            need_user(delete_account(caller(req)?)?)?
+            let gone = delete_account(caller(req)?)?
+            let owner = if gone.user is .Some(u) { u.id.clone() } else { "" }
+            let ids = gone.known()?
+            drop_files(owner, ids)
             signed_out(config)
         }
         .Everything => {
@@ -201,6 +218,16 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             let found = delete_image(caller(req)?, id)?.known()?
             if found { http.Response.no_content() } else { refuse(404, "Image not found.") }
         }
+        .Documents => {
+            let found = list_documents(caller(req)?)?.known()?
+            json(200, found)
+        }
+        .AddDocument => take_document(req)?
+        .EditDocument => change_document(req, id)?
+        .DeleteDocuments => remove_documents(req)?
+        .DocumentFile => give_document(req, id)?
+        .DocumentThumb => give_thumb(req, id)?
+        .SetThumb => take_thumb(req, id)?
     }
 }
 
