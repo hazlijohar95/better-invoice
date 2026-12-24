@@ -348,6 +348,14 @@ test "every settings section has its own address" {
     assert started("/settings/nothing", false).route is .Missing
 }
 
+test "the app has a screen at every address it's served at" {
+    for screen in invoice.SCREENS {
+        if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
+    }
+    assert invoice.SCREENS.len() == 6
+    for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
+}
+
 test "the theme shows what the page has, and changes it" {
     let app = App.new()
     tell(mut app, "start", "/settings", "system")

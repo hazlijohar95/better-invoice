@@ -137,7 +137,7 @@ const THEME_SWITCH: str = "<button class=\"switch theme-switch\" type=\"button\"
 
 fn app_page(origin: str) -> http.SafeHtml {
     let b = begin(origin, TITLE, SUMMARY, "/dashboard", BANNER, STYLE)
-    b.raw("$APP_FILES<div id=\"app\"><noscript>$NAME needs JavaScript to run.</noscript></div><script type=\"module\" src=\"/app/host.js\"></script></body></html>")
+    b.raw("$APP_FILES<div id=\"app\" data-screens=\"${std.text.join([s.clone() for s in invoice.SCREENS], " ")}\"><noscript>$NAME needs JavaScript to run.</noscript></div><script type=\"module\" src=\"/app/host.js\"></script></body></html>")
     b.finish()
 }
 
@@ -211,6 +211,15 @@ fn missing_page(origin: str) -> http.SafeHtml {
     let b = begin(origin, "Not found - $NAME", SUMMARY, "/", BANNER, STYLE)
     b.raw("<div class=\"missing\"><h1>404</h1><p>This page doesn't exist.</p><a class=\"button\" href=\"/\">Go home</a></div></body></html>")
     b.finish()
+}
+
+/// Cloudflare's `_redirects`: the app's page at each of its addresses, and addresses that have moved.
+fn redirects() -> str {
+    let out: str = "/blog /blogs 301\n/assets /settings/images 301\n"
+    for screen in invoice.SCREENS {
+        if screen != invoice.HOME { out.push("$screen ${invoice.HOME} 200\n") }
+    }
+    out
 }
 
 fn sitemap(origin: str, posts: [Post]) -> str {

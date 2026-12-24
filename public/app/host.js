@@ -226,12 +226,14 @@ function toast(look, title, text) {
 
 // Events
 
-const APP_PATH = /^\/(dashboard|invoices|settings(\/[a-z]+)?|create\/invoice|edit\/(local|server)\/[^/]+)$/
+// The app's own addresses, as the page lists them: each is the whole path, or all of it up to a `*`.
+const screens = root.dataset.screens.split(" ")
+const isScreen = (path) => screens.some((s) => (s.endsWith("*") ? path.startsWith(s.slice(0, -1)) : path === s))
 
 document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element)) return
   const link = e.target.closest("a[href]")
-  if (link && link.origin === location.origin && APP_PATH.test(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+  if (link && link.origin === location.origin && isScreen(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     document.documentElement.classList.remove("sidebar-open")
     send("visit", { key: link.pathname })
