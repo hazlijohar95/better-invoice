@@ -7,6 +7,7 @@ const TRIP_SECONDS: u64 = 600
 
 const NOT_ALLOWED: str = "Not allowed to save data. Please allow saving data in your account settings."
 const NO_INVOICE: str = "Invoice not found! Please try again later."
+const TOO_MANY_INVOICES: str = "You have reached the maximum number of invoices in your account! Try deleting some invoices."
 const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
 
 @derive(Copy, Eq)
@@ -97,72 +98,113 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
         }
         .Me => {
-            let account: Option<invoice.Account> = match current_user(req)? {
+            let user: Option<User> = match cookie(req, SESSION_COOKIE) {
+                .Some(token) => session_user(Caller.new(token))?
+                .None => .None
+            }
+            let account: Option<invoice.Account> = match user {
                 .Some(u) => .Some(invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 })
                 .None => .None
             }
             json(200, invoice.Me { user: move account, can_sign_in: config.can_sign_in() })
         }
         .SetSyncs => {
-            let user = need_user(req)?
-            set_syncs(user.id, req.json<invoice.Syncs>()?.syncs)?
+            let who = caller(req)?
+            let asked = set_syncs(who, req.json<invoice.Syncs>()?.syncs)?
+            need_user(asked.user)?
             http.Response.no_content()
         }
-        .Invoices => json(200, list_invoices(need_user(req)?.id)?)
+        .Invoices => {
+            let asked = list_invoices(caller(req)?)?
+            need_user(asked.user)?
+            json(200, asked.found)
+        }
         .AddInvoice => {
-            let user = need_syncing_user(req)?
+            let who = caller(req)?
             let body = req.json<invoice.NewInvoice>()?
             need_valid(body.invoice_fields)?
-            // Only a paid invoice has a date it was paid.
-            let paid_at: Option<i64> = if body.status is .Success { .Some(body.paid_at ?? now_ms()) } else { .None }
-            json(201, invoice.Made { id: add_invoice(user.id, body.invoice_fields, body.status, paid_at)? })
+            let asked = try { add_invoice(who, body)? } catch {
+                sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
+                e => fail e
+            }
+            need_syncing(asked.user)?
+            if asked.found.record is .Some(row) { return saved(201, row) }
+            if asked.found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
         }
-        .Invoice => match find_invoice(need_user(req)?.id, id)? {
-            .Some(record) => json(200, record)
-            .None => refuse(404, NO_INVOICE)
+        .Invoice => {
+            let asked = find_invoice(caller(req)?, id)?
+            need_user(asked.user)?
+            if asked.found is .Some(row) { saved(200, row) } else { refuse(404, NO_INVOICE) }
         }
         .EditInvoice => {
-            let user = need_user(req)?
-            let inv = req.json<invoice.Invoice>()?
-            need_valid(inv)?
-            if edit_invoice(user.id, id, inv)? { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
+            let who = caller(req)?
+            let body = req.json<invoice.Edited>()?
+            need_valid(body.invoice_fields)?
+            let asked = try { edit_invoice(who, id, body)? } catch {
+                sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
+                e => fail e
+            }
+            need_user(asked.user)?
+            if asked.found.record is .Some(row) { return saved(200, row) }
+            if asked.found.exists { changed() } else { refuse(404, NO_INVOICE) }
         }
         .SetStatus => {
-            let user = need_user(req)?
-            if set_status(user.id, id, req.json<invoice.NewStatus>()?.status)? {
-                http.Response.no_content()
-            } else if find_invoice(user.id, id)?.is_some() {
-                refuse(400, invoice.SAME_STATUS)
-            } else {
-                refuse(404, NO_INVOICE)
-            }
+            let who = caller(req)?
+            let asked = set_status(who, id, req.json<invoice.NewStatus>()?.status)?
+            need_user(asked.user)?
+            if asked.found.record is .Some(row) { return saved(200, row) }
+            if asked.found.exists { refuse(400, invoice.SAME_STATUS) } else { refuse(404, NO_INVOICE) }
         }
-        .DeleteInvoice => if delete_invoice(need_user(req)?.id, id)? { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
-        .Images => json(200, list_images(need_user(req)?.id)?)
+        .DeleteInvoice => {
+            let asked = delete_invoice(caller(req)?, id)?
+            need_user(asked.user)?
+            if asked.found { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
+        }
+        .Images => {
+            let asked = list_images(caller(req)?)?
+            need_user(asked.user)?
+            json(200, asked.found)
+        }
         .AddImage => {
-            let user = need_syncing_user(req)?
+            let who = caller(req)?
             let body = req.json<invoice.NewImage>()?
             let .Some(kind) = invoice.ImageKind.parse(body.kind) else { return refuse(422, "An image is a logo or a signature.") }
-            let .Some((_, bytes)) = image_bytes(body.url) else { return refuse(422, "Only PNG and JPG images can be uploaded.") }
-            if bytes.len() > kind.limit() {
-                return refuse(413, "Image is too large. ${kind.name()} can only be below ${kind.limit() / 1000} KB")
-            }
-            match add_image(user.id, body.kind, body.url)? {
-                .Some(made) => json(201, invoice.Made { id: made })
+            need_image(kind, body.url)?
+            let asked = add_image(who, body.kind, body.url)?
+            need_syncing(asked.user)?
+            match asked.found {
+                .Some(made) => json(201, invoice.Made { id: made.clone() })
                 .None => refuse(403, TOO_MANY_IMAGES)
             }
         }
-        .Image => match find_image(need_user(req)?.id, id)? {
-            .Some(url) => match image_bytes(url) {
+        .Image => {
+            let asked = find_image(caller(req)?, id)?
+            need_user(asked.user)?
+            let .Some(row) = asked.found else { return refuse(404, "Image not found.") }
+            match image_bytes(row.url) {
                 // An image never changes under its id.
                 .Some((mime, bytes)) => http.Response.bytes(200, move bytes).with_content_type(mime).with_header("Cache-Control", "private, max-age=31536000, immutable")
                 .None => refuse(404, "Image not found.")
             }
-            .None => refuse(404, "Image not found.")
         }
-        .DeleteImage => if delete_image(need_user(req)?.id, id)? { http.Response.no_content() } else { refuse(404, "Image not found.") }
+        .DeleteImage => {
+            let asked = delete_image(caller(req)?, id)?
+            need_user(asked.user)?
+            if asked.found { http.Response.no_content() } else { refuse(404, "Image not found.") }
+        }
     }
 }
+
+/// The invoice as it's now stored.
+fn saved(status: u16, row: InvoiceRow) -> http.Response needs { std.sys.Stdio } {
+    if row.record() is .Some(record) { json(status, record) } else { refuse(500, "This invoice is stored, but it can't be read.") }
+}
+
+fn changed() -> http.Response {
+    http.Response.error_json(409, invoice.CHANGED, "This invoice was changed somewhere else since you opened it.")
+}
+
+fn number_taken(inv: invoice.Invoice) -> http.Response { refuse(409, "You already have an invoice numbered ${inv.number()}.") }
 
 /// Answers about a person aren't kept by caches.
 fn json<T: std.Json>(status: u16, value: T) -> http.Response {
@@ -193,27 +235,35 @@ fn same_site(req: http.Request) -> bool {
     origin == "http://$host" || origin == "https://$host"
 }
 
-fn current_user(req: http.Request) -> Option<User> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    match cookie(req, SESSION_COOKIE) {
-        .Some(token) => session_user(token)?
-        .None => .None
-    }
+const LOG_IN: str = "Please log in first."
+
+fn caller(req: http.Request) -> Caller needs { std.sys.Clock } fails { http.Answered } {
+    let token = cookie(req, SESSION_COOKIE) ?? fail http.Answered { answer: refuse(401, LOG_IN) }
+    Caller.new(token)
 }
 
-fn need_user(req: http.Request) -> User needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
-    current_user(req)? ?? fail http.Answered { answer: refuse(401, "Please log in first.") }
+fn need_user(user: Option<User>) fails { http.Answered } {
+    if user is .None { fail http.Answered { answer: refuse(401, LOG_IN) } }
 }
 
-fn need_syncing_user(req: http.Request) -> User needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
-    let user = need_user(req)?
-    if user.syncs == 0 { fail http.Answered { answer: refuse(403, NOT_ALLOWED) } }
-    user
+fn need_syncing(user: Option<User>) fails { http.Answered } {
+    need_user(user)?
+    if user is .Some(u) && u.syncs == 0 { fail http.Answered { answer: refuse(403, NOT_ALLOWED) } }
 }
 
 fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     let issues = inv.issues()
     if !issues.is_empty() {
         fail http.Answered { answer: refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    }
+    if inv.company_details.logo is .Some(url) { need_image(.Logo, url)? }
+    if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
+}
+
+fn need_image(kind: invoice.ImageKind, url: str) fails { http.Answered } {
+    let .Some((_, bytes)) = image_bytes(url) else { fail http.Answered { answer: refuse(422, "Only PNG and JPG images can be uploaded.") } }
+    if bytes.len() > kind.limit() {
+        fail http.Answered { answer: refuse(413, "Image is too large. ${kind.name()} can only be below ${kind.limit() / 1000} KB") }
     }
 }
 

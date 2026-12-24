@@ -183,6 +183,8 @@ pub struct Record {
     pub created_at: i64 = 0
     pub updated_at: i64 = 0
     pub paid_at: Option<i64> = .None
+    /// Names the last edit. Saving from an older copy is refused.
+    pub revision: str = ""
     pub created_day: str = ""
     pub paid_day: Option<str> = .None
 }

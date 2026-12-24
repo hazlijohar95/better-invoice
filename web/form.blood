@@ -3,8 +3,19 @@
 namespace web
 
 pub struct Form {
+    /// Tells this form from any other, so that an answer meant for one never lands on the next.
+    pub key: str = ""
     /// Where the invoice is already saved, if it is.
     pub saved: Option<Place> = .None
+    /// The stored revision these edits are made to, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+    /// The name of the next save. A save that's tried again keeps it, so it's stored once.
+    pub revision: str = ""
+    /// How often the invoice was changed here, and how many of those changes are being saved and
+    /// are saved.
+    pub edits: u64 = 0
+    pub sent: u64 = 0
+    pub kept: u64 = 0
     pub invoice: invoice.Invoice
     /// The value of each billing row as typed, which may not be a number yet.
     pub rates: Vec<str> = []
@@ -15,12 +26,37 @@ pub struct Form {
 @derive(Eq)
 pub struct Place { pub storage: invoice.Storage, pub id: str }
 
-pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>) -> Form {
+fn rates_of(inv: invoice.Invoice) -> Vec<str> {
     let rates: Vec<str> = []
     for r in inv.invoice_details.billing_details { rates.push(r.value.to_str()) }
-    let form = Form { saved: saved.clone(), invoice: move inv, rates: move rates }
+    rates
+}
+
+/// A form for a new invoice, or for the stored one `saved` names. `key` is a fresh random id.
+pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>, revision: str, key: str) -> Form {
+    let from: Option<str> = if saved is .Some(_) { .Some(revision.clone()) } else { .None }
+    let rates = rates_of(inv)
+    let form = Form { key: key.clone(), saved: saved.clone(), from: move from, revision: key.clone(), invoice: move inv, rates: move rates }
     form.check()
     form
+}
+
+/// Whether leaving now would lose something.
+pub fn Form.unsaved(form: Form) -> bool { form.saving || form.edits != form.kept }
+
+/// Takes over another invoice, but not its number: each number is used once.
+pub fn Form.fill(mut form: Form, move inv: invoice.Invoice) {
+    inv.invoice_details.prefix = form.invoice.invoice_details.prefix.clone()
+    inv.invoice_details.serial_number = form.invoice.invoice_details.serial_number.clone()
+    form.rates = rates_of(inv)
+    form.invoice = move inv
+    form.changed()
+}
+
+/// To be called after every change.
+fn Form.changed(mut form: Form) {
+    form.edits += 1
+    form.check()
 }
 
 fn Form.check(mut form: Form) {
@@ -106,7 +142,7 @@ pub fn Form.set(mut form: Form, path: str, value: str) {
             }
         }
     }
-    form.check()
+    form.changed()
 }
 
 fn Form.set_rate(mut form: Form, rest: str, value: str) {
@@ -146,7 +182,7 @@ pub fn Form.add_row(mut form: Form, list: str) {
         "metadata.paymentInformation" => { form.invoice.metadata.payment_information.push(invoice.Field {}) }
         _ => add_party_row(mut form.invoice.company_details, mut form.invoice.client_details, list)
     }
-    form.check()
+    form.changed()
 }
 
 pub fn Form.remove_row(mut form: Form, path: str) {
@@ -162,14 +198,14 @@ pub fn Form.remove_row(mut form: Form, path: str) {
     } else {
         remove_party_row(mut form.invoice.company_details, mut form.invoice.client_details, path)
     }
-    form.check()
+    form.changed()
 }
 
 pub fn Form.move_item(mut form: Form, from: u64, to: u64) {
     if from >= form.invoice.items.len() || to >= form.invoice.items.len() { return }
     let item = form.invoice.items.try_remove(from) ?? { return }
     form.invoice.items.insert(to, move item) ?? ()
-    form.check()
+    form.changed()
 }
 
 /// An item in its dialog. The numbers stay as typed until it's added.

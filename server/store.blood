@@ -1,7 +1,9 @@
 /// Everything the database holds. `migrations/` has the tables. The SQL is PostgreSQL's, and
 /// SQLite's too, which the tests use.
 ///
-/// Every query on a person's data takes their id, so one person can't reach another's rows.
+/// Every query on a person's data takes the `Caller`, so one person can't reach another's rows.
+/// The session is checked in the same batch as the query it's for: Neon runs a batch as one
+/// transaction in one round trip.
 namespace server
 
 /// Milliseconds since 1970.
@@ -49,14 +51,30 @@ fn end_session(token: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM sessions WHERE token_hash = ${hash_token(token)}".exec()?
 }
 
-fn session_user(token: str) -> Option<User> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    sql"SELECT u.id, u.email, u.name, u.syncs FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.token_hash = ${hash_token(token)} AND s.expires_at > ${now_ms()}".query_opt<User>()?
+/// Whoever holds a session's token.
+struct Caller { hash: str, now: i64 }
+
+fn Caller.new(token: str) -> Caller needs { std.sys.Clock } { Caller { hash: hash_token(token), now: now_ms() } }
+
+/// The person's id inside another query, or NULL when the session has ended.
+fn Caller.id(who: Caller) -> sql.Query {
+    sql"(SELECT user_id FROM sessions WHERE token_hash = ${who.hash} AND expires_at > ${who.now})"
 }
 
-fn set_syncs(user_id: str, syncs: bool) needs { sql.Db } fails { sql.Error } {
+fn Caller.user(who: Caller) -> sql.Query { sql"SELECT id, email, name, syncs FROM users WHERE id = ${who.id()}" }
+
+/// What a query found, and who asked. With no user the session has ended, and nothing was changed.
+struct Asked<T> { user: Option<User>, found: T }
+
+fn session_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } { who.user().query_opt<User>()? }
+
+fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let value: i64 = if syncs { 1 } else { 0 }
-    let _ = sql"UPDATE users SET syncs = $value WHERE id = $user_id".exec()?
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let set = b.exec(sql"UPDATE users SET syncs = $value WHERE id = ${who.id()}")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(set)? > 0 }
 }
 
 @derive(sql.Row)
@@ -67,11 +85,23 @@ struct InvoiceRow {
     created_at: i64
     updated_at: i64
     paid_at: Option<i64>
+    revision: str
+    logo: Option<str>
+    signature: Option<str>
 }
 
+/// An invoice without its pictures: a list of a hundred would carry the same logo a hundred times.
+const PLAIN: str = "id, status, document, created_at, updated_at, paid_at, revision, NULL AS logo, NULL AS signature"
+
 /// `.None` when the stored document doesn't read as an invoice.
-fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> {
-    let fields = (try std.json.decode<invoice.Invoice>(row.document)).ok()?
+fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> needs { std.sys.Stdio } {
+    let fields = (try std.json.decode<invoice.Invoice>(row.document)).ok() ?? {
+        std.sys.Stdio.eprintln("invoice ${row.id} can't be read")
+        return .None
+    }
+    // An invoice from before 0003_fill_pictures.sql ran still has its pictures inside.
+    if row.logo is .Some(_) { fields.company_details.logo = row.logo.clone() }
+    if row.signature is .Some(_) { fields.company_details.signature = row.signature.clone() }
     .Some(invoice.Record {
         id: row.id.clone()
         storage: .Server
@@ -80,59 +110,158 @@ fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> {
         created_at: row.created_at
         updated_at: row.updated_at
         paid_at: row.paid_at
+        revision: row.revision.clone()
     })
 }
 
-/// A person's invoices, newest first, without their images: a list of a hundred would carry the
-/// same logo a hundred times. The database leaves them out, so they're never read into memory.
-fn list_invoices(user_id: str) -> Vec<invoice.Record> needs { sql.Db } fails { sql.Error } {
-    let rows = match sql.Db.dialect() {
-        .Postgres => sql"SELECT id, status, document #- '{companyDetails,logo}' #- '{companyDetails,signature}' AS document,
-                created_at, updated_at, paid_at
-            FROM invoices WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<InvoiceRow>()?
-        _ => sql"SELECT id, status, json_remove(document, '$$.companyDetails.logo', '$$.companyDetails.signature') AS document,
-                created_at, updated_at, paid_at
-            FROM invoices WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<InvoiceRow>()?
+/// A person's invoices, newest first, without their pictures. One that can't be read is `.None`,
+/// so that its owner is told about it.
+fn list_invoices(who: Caller) -> Asked<Vec<Option<invoice.Record>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let rows = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<Option<invoice.Record>> = []
+    for row in out.rows(rows)? {
+        found.push(match row.record() {
+            .Some(r) => .Some(without_pictures(r.clone()))
+            .None => .None
+        })
     }
-    let out: Vec<invoice.Record> = []
-    for row in rows { if row.record() is .Some(r) { out.push(move r) } }
-    out
+    Asked { user: out.opt(user)?, found: move found }
 }
 
-fn find_invoice(user_id: str, id: str) -> Option<invoice.Record> needs { sql.Db } fails { sql.Error } {
-    let row = sql"SELECT id, status, document, created_at, updated_at, paid_at FROM invoices
-        WHERE user_id = $user_id AND id = $id".query_opt<InvoiceRow>()?
-    match row {
-        .Some(r) => r.record()
-        .None => .None
+fn without_pictures(move r: invoice.Record) -> invoice.Record {
+    r.invoice_fields.company_details.logo = .None
+    r.invoice_fields.company_details.signature = .None
+    r
+}
+
+fn find_invoice(who: Caller, id: str) -> Asked<Option<InvoiceRow>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.query_opt<InvoiceRow>(sql"SELECT i.id, i.status, i.document, i.created_at, i.updated_at, i.paid_at, i.revision,
+            (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.logo) AS logo,
+            (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.signature) AS signature
+        FROM invoices i WHERE i.user_id = ${who.id()} AND i.id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+/// An invoice as it's stored: its pictures apart from the rest.
+struct Parts { document: str, logo: Option<str>, signature: Option<str> }
+
+/// Queues the pictures of `inv` to be stored, for someone who may add or change invoices.
+fn store_pictures(mut b: sql.Batch, who: Caller, inv: invoice.Invoice) -> Parts {
+    let rest = inv.clone()
+    let logo = std.mem.take(mut rest.company_details.logo)
+    let signature = std.mem.take(mut rest.company_details.signature)
+    Parts { document: std.json.encode(rest), logo: store_picture(mut b, who, logo), signature: store_picture(mut b, who, signature) }
+}
+
+fn store_picture(mut b: sql.Batch, who: Caller, url: Option<str>) -> Option<str> {
+    let .Some(u) = url else { return .None }
+    let hash = hash_token(u)
+    let _ = b.exec(sql"INSERT INTO pictures(user_id, hash, url) SELECT id, $hash, $u FROM users WHERE id = ${who.id()}
+        ON CONFLICT(user_id, hash) DO NOTHING")
+    .Some(hash)
+}
+
+/// Queues the removal of pictures that no invoice shows any more.
+fn drop_pictures(mut b: sql.Batch, who: Caller) {
+    let _ = b.exec(sql"DELETE FROM pictures WHERE user_id = ${who.id()} AND NOT EXISTS (
+        SELECT 1 FROM invoices i WHERE i.user_id = pictures.user_id AND (i.logo = pictures.hash OR i.signature = pictures.hash))")
+}
+
+/// The most invoices one account may hold.
+const MAX_INVOICES: i64 = 10_000
+
+struct Added {
+    record: Option<InvoiceRow>
+    /// Whether the account has no room left. Otherwise no record means the id is taken.
+    full: bool
+}
+
+/// Adds an invoice for someone who syncs. The same id and revision again replace the first try,
+/// whose answer may have been lost. Fails with `UniqueViolation` when its number is in use.
+fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = if invoice.is_id(new.id) { new.id.clone() } else { new_id()? }
+    let revision = if invoice.is_id(new.revision) { new.revision.clone() } else { new_id()? }
+    let created_at = new.created_at ?? who.now
+    if created_at <= 0 || created_at > who.now { created_at = who.now }
+    // Only a paid invoice has a date it was paid.
+    let paid_at: Option<i64> = if new.status is .Success { .Some(new.paid_at ?? who.now) } else { .None }
+    let status = new.status.name()
+    let number = new.invoice_fields.number()
+
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let parts = store_pictures(mut b, who, new.invoice_fields)
+    let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, status, document, logo, signature, number, revision, created_at, updated_at, paid_at)
+        SELECT $id, id, $status, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now}, $paid_at FROM users
+        WHERE id = ${who.id()} AND syncs = 1
+            AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES
+        ON CONFLICT(id) DO UPDATE SET status = excluded.status, document = excluded.document, logo = excluded.logo,
+            signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at, paid_at = excluded.paid_at
+        WHERE invoices.user_id = excluded.user_id AND invoices.revision = excluded.revision
+        RETURNING ${sql.frag(PLAIN)}")
+    drop_pictures(mut b, who)
+    let count = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()}")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: Added { record: out.opt(row)?, full: out.one(count)?.n >= MAX_INVOICES } }
+}
+
+@derive(sql.Row)
+struct Count { n: i64 }
+
+struct Changed {
+    record: Option<InvoiceRow>
+    /// Whether the invoice is there, changed or not.
+    exists: bool
+}
+
+/// Replaces the document and leaves the status and dates alone. No record when the invoice is gone
+/// or was edited since `from`. Fails with `UniqueViolation` when its new number is in use.
+fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
+    let number = edit.invoice_fields.number()
+    // The edit itself may be stored already, when its answer was lost.
+    let unchanged = match edit.from {
+        .Some(from) => sql"AND revision IN ($from, $revision)"
+        .None => sql.frag("")
     }
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let parts = store_pictures(mut b, who, edit.invoice_fields)
+    let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
+            repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
+        WHERE user_id = ${who.id()} AND id = $id $unchanged RETURNING ${sql.frag(PLAIN)}")
+    drop_pictures(mut b, who)
+    let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }
 }
 
-fn add_invoice(user_id: str, inv: invoice.Invoice, status: invoice.Status, paid_at: Option<i64>) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
-    let id = new_id()?
-    let now = now_ms()
-    let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at, paid_at)
-        VALUES($id, $user_id, ${status.name()}, ${std.json.encode(inv)}, $now, $now, $paid_at)".exec()?
-    id
-}
-
-/// Replaces the document and leaves the status and dates alone. `false` when there's no such invoice.
-fn edit_invoice(user_id: str, id: str, inv: invoice.Invoice) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    sql"UPDATE invoices SET document = ${std.json.encode(inv)}, updated_at = ${now_ms()}
-        WHERE user_id = $user_id AND id = $id".exec()? > 0
-}
-
-/// Changes the status. `false` when it already was `status`, or there's no such invoice.
-fn set_status(user_id: str, id: str, status: invoice.Status) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let now = now_ms()
-    let paid_at: Option<i64> = if status is .Success { .Some(now) } else { .None }
+/// Changes the status. No record when it already was `status`, or there's no such invoice.
+fn set_status(who: Caller, id: str, status: invoice.Status) -> Asked<Changed> needs { sql.Db } fails { sql.Error } {
+    let paid_at: Option<i64> = if status is .Success { .Some(who.now) } else { .None }
     let name = status.name()
-    sql"UPDATE invoices SET status = $name, paid_at = $paid_at, updated_at = $now
-        WHERE user_id = $user_id AND id = $id AND status <> $name".exec()? > 0
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET status = $name, paid_at = $paid_at, updated_at = ${who.now}
+        WHERE user_id = ${who.id()} AND id = $id AND status <> $name RETURNING ${sql.frag(PLAIN)}")
+    let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }
 }
 
-fn delete_invoice(user_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"DELETE FROM invoices WHERE user_id = $user_id AND id = $id".exec()? > 0
+fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let gone = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    drop_pictures(mut b, who)
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
 }
 
 @derive(sql.Row, std.Json, Eq)
@@ -140,25 +269,42 @@ pub struct ImageInfo { pub id: str, pub kind: str }
 
 const MAX_IMAGES: i64 = 25
 
-fn list_images(user_id: str) -> Vec<ImageInfo> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, kind FROM images WHERE user_id = $user_id ORDER BY created_at DESC, id".query_as<ImageInfo>()?
+fn list_images(who: Caller) -> Asked<Vec<ImageInfo>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let rows = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.rows(rows)? }
 }
 
-/// `.None` when the account already holds the most images it may. Counting and adding are one
-/// statement, so two uploads at once can't both take the last place.
-fn add_image(user_id: str, kind: str, url: str) -> Option<str> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+/// Adds an image for someone who syncs. `.None` when the account already holds the most images it
+/// may. Counting and adding are one statement, so two uploads at once can't both take the last place.
+fn add_image(who: Caller, kind: str, url: str) -> Asked<Option<str>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
-    let now = now_ms()
-    let added = sql"INSERT INTO images(id, user_id, kind, url, created_at)
-        SELECT $id, id, $kind, $url, $now FROM users
-        WHERE id = $user_id AND (SELECT count(*) FROM images WHERE user_id = $user_id) < $MAX_IMAGES".exec()?
-    if added > 0 { .Some(id) } else { .None }
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let added = b.exec(sql"INSERT INTO images(id, user_id, kind, url, created_at)
+        SELECT $id, id, $kind, $url, ${who.now} FROM users
+        WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: if out.exec(added)? > 0 { .Some(id) } else { .None } }
 }
 
-fn find_image(user_id: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT url FROM images WHERE user_id = $user_id AND id = $id".scalar_opt<str>()?
+@derive(sql.Row)
+struct Url { url: str }
+
+fn find_image(who: Caller, id: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.query_opt<Url>(sql"SELECT url FROM images WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
 }
 
-fn delete_image(user_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"DELETE FROM images WHERE user_id = $user_id AND id = $id".exec()? > 0
+fn delete_image(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let gone = b.exec(sql"DELETE FROM images WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
 }

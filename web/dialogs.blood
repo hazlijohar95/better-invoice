@@ -5,7 +5,10 @@ fn App.on_dialog(mut app: App, e: Event) {
     match e.name {
         "login" => { app.dialog = .Login }
         "errors" => { app.dialog = .Errors }
-        "import" => { app.dialog = .Import }
+        "import" => {
+            app.dialog = .Import
+            app.import_page = 0
+        }
         "item" => {
             app.dialog = .Item
             app.draft = ItemDraft {}
@@ -27,6 +30,8 @@ fn App.on_dialog(mut app: App, e: Event) {
         "picked" => app.pick(e)
         "import.pick" => app.import(e)
         "imported" => {
+            // For a form that's since been left.
+            if !(if app.form is .Some(form) { form.key == e.key } else { false }) { return }
             app.busy = false
             if e.read<invoice.Record>() is .Some(r) {
                 app.fill(r.invoice_fields.clone())
@@ -67,18 +72,30 @@ fn App.on_dialog(mut app: App, e: Event) {
             app.busy = false
             app.dialog = .None
             if e.ok {
+                app.show_deleted(Place { storage: .Local, id: e.key.clone() })
                 app.good("Invoice moved to server", "The invoice is saved to your account and its local copy has been removed.")
             } else {
-                app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. Delete it manually instead of moving it again.")
+                app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. It shows again when you log out, and you can delete it then.")
             }
+        }
+        "reopen" => {
+            app.dialog = .None
+            app.form = .None
             app.load_local()
-            app.load_server()
+            app.local_state = .Waiting
+            app.open(app.route.clone())
         }
         "sync" => {
             let on = e.value == "on"
             app.http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on }), "synced", e.value)
         }
-        "sign-out" => app.http("POST /api/auth/sign-out", "", "signed-out", "")
+        "sign-out" => {
+            if app.unsaved() {
+                app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
+                return
+            }
+            app.http("POST /api/auth/sign-out", "", "signed-out", "")
+        }
         _ => {}
     }
 }
@@ -92,7 +109,7 @@ fn App.finish_item(mut app: App) {
     } else {
         form.invoice.items.push(move item)
     }
-    form.check()
+    form.changed()
     app.form = .Some(move form)
     app.draw_soon("0")
 }
@@ -126,7 +143,7 @@ fn App.import(mut app: App, e: Event) {
     if app.busy { return }
     if place.storage is .Server {
         app.busy = true
-        app.http("GET /api/invoices/${place.id}", "", "imported", "")
+        app.http("GET /api/invoices/${place.id}", "", "imported", if app.form is .Some(form) { form.key.clone() } else { "" })
     } else if app.find(place) is .Some(r) {
         app.fill(r.invoice_fields.clone())
     }
@@ -134,9 +151,11 @@ fn App.import(mut app: App, e: Event) {
 
 /// Replaces what's in the form. It still saves to wherever the form's own invoice is.
 fn App.fill(mut app: App, move inv: invoice.Invoice) {
-    let saved: Option<Place> = if app.form is .Some(form) { form.saved.clone() } else { .None }
     app.dialog = .None
-    app.edit(move inv, saved)
+    let form = std.mem.take(mut app.form) ?? { return }
+    form.fill(move inv)
+    app.form = .Some(move form)
+    app.draw_soon("0")
 }
 
 fn App.upload(mut app: App, e: Event) {
@@ -179,26 +198,36 @@ fn App.confirm(mut app: App, e: Event) {
             if at.storage is .Server {
                 app.http("PUT /api/invoices/${at.id}/status", std.json.encode(invoice.NewStatus { status: new }), "confirmed", "status")
             } else {
+                let from = r.revision.clone()
                 r.status = new
                 r.paid_at = if new is .Success { .Some(e.now) } else { .None }
                 r.updated_at = e.now
-                app.put(INVOICES, std.json.encode(r), "confirmed", "status")
+                r.revision = e.id.clone()
+                app.keep(LocalSave { from: .Some(from), record: move r }, "confirmed", "status")
             }
         }
         .Move(place) => {
             let r = (app.find(place) ?? { return }).to_owned()
             if !app.syncs() { return }
             app.busy = true
-            let made = invoice.NewInvoice { invoice_fields: move r.invoice_fields, status: r.status, paid_at: r.paid_at }
-            app.http("POST /api/invoices", std.json.encode(made), "transferred", r.id)
+            // It keeps its id, so that moving it again after a lost answer doesn't add it twice.
+            let new = invoice.NewInvoice {
+                id: r.id.clone()
+                revision: if r.revision.is_empty() { r.id.clone() } else { r.revision.clone() }
+                invoice_fields: r.invoice_fields.clone()
+                status: r.status
+                created_at: .Some(r.created_at)
+                paid_at: r.paid_at
+            }
+            app.http("POST /api/invoices", std.json.encode(new), "transferred", r.id)
         }
         .Delete(place) => {
             let at = place.clone()
             app.busy = true
             if at.storage is .Server {
-                app.http("DELETE /api/invoices/${at.id}", "", "confirmed", "delete")
+                app.http("DELETE /api/invoices/${at.id}", "", "confirmed", "delete ${at.key()}")
             } else {
-                app.run(Command { name: "db.delete", key: INVOICES, value: at.id.clone(), then: "confirmed", tag: "delete" })
+                app.run(Command { name: "db.delete", key: INVOICES, value: at.id.clone(), then: "confirmed", tag: "delete ${at.key()}" })
             }
         }
         .DropPicture(place) => {
@@ -210,30 +239,48 @@ fn App.confirm(mut app: App, e: Event) {
                 app.run(Command { name: "db.delete", key: IMAGES, value: at.id.clone(), then: "confirmed", tag: "picture" })
             }
         }
+        .Conflict => {
+            app.dialog = .None
+            let form = std.mem.take(mut app.form) ?? { return }
+            form.from = .None
+            app.form = .Some(move form)
+            app.save(e)
+        }
+        .Leave(path) => {
+            let to = path.clone()
+            app.dialog = .None
+            app.go(to)
+        }
         _ => {}
     }
 }
 
 fn App.on_confirmed(mut app: App, e: Event) {
     app.busy = false
-    let failure: str = match e.key { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", _ => "Failed to delete image" }
+    let parts = e.key.splitn(" ", 2)
+    let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
+        // So that trying again starts from what the other tab stored.
+        if e.code == invoice.CHANGED { app.load_local() }
         return
     }
     app.dialog = .None
-    match e.key {
-        "status" => app.good("Status updated successfully!", "The status of the invoice has been updated successfully.")
-        "delete" => app.good("Invoice deleted successfully!", "")
+    match parts[0] {
+        "status" => {
+            if e.read<invoice.Record>() is .Some(r) { app.show_saved(r) }
+            app.good("Status updated successfully!", "The status of the invoice has been updated successfully.")
+        }
+        "delete" => {
+            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.show_deleted(place) }
+            app.good("Invoice deleted successfully!", "")
+        }
         _ => {
             app.good("Image deleted successfully", "")
             app.load_images()
             app.load_server_images()
-            return
         }
     }
-    app.load_local()
-    app.load_server()
 }
 
 /// The server has the invoice; only now does the copy in this browser go.
@@ -243,5 +290,6 @@ fn App.on_transferred(mut app: App, e: Event) {
         app.bad("Could not move invoice to server", "${e.value} Your local invoice has been kept.")
         return
     }
-    app.run(Command { name: "db.delete", key: INVOICES, value: e.key.clone(), then: "cleaned" })
+    if e.read<invoice.Record>() is .Some(r) { app.show_saved(r) }
+    app.run(Command { name: "db.delete", key: INVOICES, value: e.key.clone(), then: "cleaned", tag: e.key.clone() })
 }

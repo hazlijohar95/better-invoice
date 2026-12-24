@@ -41,9 +41,52 @@ async function run(store, mode, work) {
   })
 }
 
-export const all = async (store) => (await run(store, "readonly", (s) => s.getAll())).map(store === "inv_invoices" ? withDays : plain)
+export const all = async (store) => {
+  const rows = await run(store, "readonly", (s) => s.getAll())
+  return store === "inv_invoices" ? rows : rows.map(plain)
+}
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
+
+/**
+ * Stores an invoice, unless the one it replaces has been changed since revision `from`. Looking and
+ * storing are one transaction, so another tab can't come in between. Without `from` it always does.
+ */
+export async function save(store, { from, record }) {
+  const db = await open()
+  return new Promise((resolve, reject) => {
+    const change = db.transaction(store, "readwrite")
+    const invoices = change.objectStore(store)
+    let refusal
+    const refuse = (message, code) => {
+      refusal = Object.assign(new Error(message), { code })
+      change.abort()
+    }
+    const look = invoices.get(record.id)
+    look.onsuccess = () => {
+      const found = look.result
+      if (from != null && !found) return refuse("It's no longer in this browser.", "gone")
+      // The save itself may be there already, when it's tried again.
+      if (from != null && ![from, record.revision].includes(found.revision ?? "")) {
+        return refuse("This invoice was changed in another tab. Try again.", "changed")
+      }
+      invoices.put(record)
+    }
+    change.oncomplete = () => resolve(record)
+    change.onabort = () => reject(refusal ?? change.error)
+  })
+}
+
+/** Invoices as text, one on each line. One that isn't an invoice becomes a line the app can't read. */
+export const lines = (records) => records.map(line).join("\n")
+
+function line(record) {
+  try {
+    return JSON.stringify(withDays(record))
+  } catch {
+    return "null"
+  }
+}
 
 /** `YYYY-MM-DD` in the reader's time zone. */
 export function dayOf(time) {

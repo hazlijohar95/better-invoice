@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -f migrations/0001_start.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -25,11 +25,13 @@ Without the Google client the app still works, and keeps invoices in the browser
 
 ## Deploy it
 
-1. In `cloudflare.config.ts`, set `accountId` to yours, and the route under `triggers` to your domain.
-2. Run the files in `migrations/` on Neon's production branch with `psql`.
+1. In `cloudflare.config.ts`, set `accountId` to yours, the route under `triggers` to your domain, and the region under `placement` to your Neon project's.
+2. Run the files in `migrations/` that Neon's production branch doesn't have yet, in order, with `psql -v ON_ERROR_STOP=1 -1 -f <file>`. Do this before deploying: the API needs the new columns.
 3. `BASE_URL=https://your-domain pnpm run build`, then `pnpm cf deploy --secrets-file <file>`. The file holds `DATABASE_URL` for the production branch and the two Google values, and nothing else: every line of it becomes a secret. Later deploys keep the secrets and don't need the option.
 4. If the domain has redirect rules, exempt the site's paths in them: redirects run before the Worker.
 5. Add `https://your-domain/api/auth/callback/google` as a redirect address at Google.
+
+After deploying over a version from before `0002_pictures.sql`, run `0003_fill_pictures.sql` once more. It picks up invoices saved between the migration and the deploy.
 
 ### If data is lost
 
@@ -52,6 +54,10 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 
 The browser and the server run the same validation and totals from `core`. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
 
+A save names itself with a random id. Sending it again, after an answer that got lost, stores it once; an edit made from an older copy is refused, and the app asks which version to keep. An invoice number can be used once per account.
+
+Each API request is one transaction, in one round trip to Neon: it checks the session and does the work. Logos and signatures are in their own table, stored once per account however many invoices show them.
+
 Only `/api/*` runs code. Each request gets a new wasm instance, which pauses while Neon or Google answers, so requests don't wait for each other.
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
@@ -67,7 +73,7 @@ pnpm typecheck
 
 ## Different from the original
 
-- Images are stored in the database, not in Cloudflare R2, and invoices hold a copy of theirs. Links to images on other sites are refused.
+- Images are stored in the database, not in Cloudflare R2, and invoices keep theirs when the image is deleted. Links to images on other sites are refused.
 - Editing an invoice keeps its status and dates.
 - There's no analytics or error tracking, and avatars are initials: nothing about a user goes to a third party except Google at sign-in.
 - Shared links show one fixed picture instead of one made per page.

@@ -18,9 +18,13 @@ shareable extern service Host {
 
 @derive(std.Json)
 enum Ask {
-    Sql { text: str, values: Vec<Cell> }
+    /// Carried out in order as one transaction, in one round trip.
+    Sql { queries: Vec<Statement> }
     Google { url: str, form: str, token: str }
 }
+
+@derive(std.Json)
+struct Statement { text: str, values: Vec<Cell> }
 
 /// A database value: a number, text, or neither for null.
 @derive(std.Json)
@@ -28,8 +32,14 @@ struct Cell { n: Option<i64> = .None, s: Option<str> = .None }
 
 @derive(std.Json)
 struct SqlAnswer {
-    /// What went wrong, or "".
+    /// What went wrong, or "", and Postgres's code for it.
     error: str = ""
+    code: str = ""
+    results: Vec<SqlResult> = []
+}
+
+@derive(std.Json)
+struct SqlResult {
     changes: i64 = 0
     columns: Vec<str> = []
     rows: Vec<Vec<Cell>> = []
@@ -44,43 +54,69 @@ fn ask(what: Ask) -> Vec<u8> needs { Host } {
     answer
 }
 
+fn cells(params: [sql.Val]) -> Vec<Cell> fails { sql.Error } {
+    let out: Vec<Cell> = []
+    for p in params {
+        out.push(match p {
+            .Null => Cell {}
+            .Int(n) => Cell { n: .Some(n) }
+            .Bool(b) => Cell { n: .Some(if b { 1 } else { 0 }) }
+            .Text(t) => Cell { s: .Some(t.clone()) }
+            // Nothing here stores fractions or bytes.
+            _ => fail sql.Error.Usage
+        })
+    }
+    out
+}
+
+/// One result for each query, or a failure that left everything as it was.
+fn carry_out(move queries: Vec<Statement>) -> Vec<SqlResult> needs { Host } fails { sql.Error } {
+    let count = queries.len()
+    let answer = std.json.decode_bytes<SqlAnswer>(ask(.Sql { queries: move queries })) ?? fail sql.Error.Decode
+    if answer.code == "23505" { fail sql.Error.UniqueViolation }
+    if !answer.error.is_empty() {
+        Host.log(std.bytes.of_str(answer.error))
+        fail sql.Error.Internal
+    }
+    if answer.results.len() != count { fail sql.Error.Decode }
+    answer.results
+}
+
+fn batch_out(kind: sql.BatchKind, result: SqlResult) -> sql.BatchOut {
+    if kind is .Exec { return .Exec { changes: result.changes } }
+    let items: Vec<sql.Record> = []
+    for row in result.rows {
+        let vals: Vec<sql.Val> = []
+        for cell in row {
+            vals.push(match cell {
+                Cell { n: .Some(n), .. } => sql.Val.Int(n)
+                Cell { s: .Some(t), .. } => sql.Val.Text(t.clone())
+                _ => sql.Val.Null
+            })
+        }
+        items.push(sql.Record { vals: move vals })
+    }
+    .Rows { rows: sql.Rows { columns: result.columns.clone(), items: move items } }
+}
+
 pub layer Neon: sql.Db needs { Host } {
     fn dialect() -> sql.Dialect { .Postgres }
 
     fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
-        let values: Vec<Cell> = []
-        for p in params {
-            values.push(match p {
-                .Null => Cell {}
-                .Int(n) => Cell { n: .Some(n) }
-                .Bool(b) => Cell { n: .Some(if b { 1 } else { 0 }) }
-                .Text(t) => Cell { s: .Some(t.clone()) }
-                // Nothing here stores fractions or bytes.
-                _ => fail sql.Error.Usage
-            })
-        }
-        let answer = std.json.decode_bytes<SqlAnswer>(ask(.Sql { text: s.clone(), values: move values })) ?? fail sql.Error.Decode
-        if !answer.error.is_empty() {
-            Host.log(std.bytes.of_str(answer.error))
-            fail sql.Error.Internal
-        }
-        if kind is .Exec { return .Exec { changes: answer.changes } }
-        let items: Vec<sql.Record> = []
-        for row in answer.rows {
-            let vals: Vec<sql.Val> = []
-            for cell in row {
-                vals.push(match cell {
-                    Cell { n: .Some(n), .. } => sql.Val.Int(n)
-                    Cell { s: .Some(t), .. } => sql.Val.Text(t.clone())
-                    _ => sql.Val.Null
-                })
-            }
-            items.push(sql.Record { vals: move vals })
-        }
-        .Rows { rows: sql.Rows { columns: answer.columns.clone(), items: move items } }
+        let results = carry_out([Statement { text: s.clone(), values: cells(params)? }])?
+        batch_out(kind, results[0])
     }
 
-    // `psql` changes the tables, and each query over HTTP is its own transaction.
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        let queries: Vec<Statement> = []
+        for op in ops { queries.push(Statement { text: op.sql.clone(), values: cells(op.params)? }) }
+        let results = carry_out(move queries)?
+        let out: Vec<sql.BatchOut> = []
+        for i in 0..ops.len() { out.push(batch_out(ops[i].kind, results[i])) }
+        out
+    }
+
+    // `psql` changes the tables, and each batch over HTTP is its own transaction.
     fn exec_script(s: str) fails { sql.Error } { fail sql.Error.Usage }
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Usage }
     fn commit(tx_id: u64) fails { sql.Error } { fail sql.Error.Usage }

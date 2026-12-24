@@ -18,6 +18,9 @@ fn App.path(app: App) -> str {
     }
 }
 
+/// Where the open screen is, as an address.
+fn App.address(app: App) -> str { if app.route is .Edit(place) { "/edit/${place.key()}" } else { app.path() } }
+
 fn App.heading(app: App) -> (str, str) {
     if app.route is .Edit(_) { return ("file-pen", "Edit Invoice") }
     for (path, picture, name) in PLACES {
@@ -139,6 +142,8 @@ fn App.dialog_view(app: App) -> str {
             let from: str = if place.storage is .Server { "your account" } else { "this browser" }
             app.modal("trash", "Delete Invoice", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "The invoice is removed from $from for good. You will not be able to recover it.")}${id_field(place)}", app.actions("danger", "Delete", true))
         }
+        .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
+        .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that aren't saved.", "", app.actions("danger", "Leave", true))
         .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
     }
 }

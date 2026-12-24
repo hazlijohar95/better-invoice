@@ -4,6 +4,7 @@ const NOW_DAY: str = "2026-12-24"
 
 fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.Malformed } {
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0002_pictures.sql")?)?
 }
 
 fn form_value(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
@@ -27,8 +28,9 @@ layer GoogleSays: Google {
 
 fn signed_in(syncs: bool, sub: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let user = sign_in(Profile { sub: sub.clone(), email: "$sub@example.com", name: "Ada", email_verified: true })?
-    set_syncs(user.id, syncs)?
-    "Cookie: $SESSION_COOKIE=${start_session(user.id)?}\r\n"
+    let token = start_session(user.id)?
+    let _ = set_syncs(Caller.new(token), syncs)?
+    "Cookie: $SESSION_COOKIE=$token\r\n"
 }
 
 fn valid_invoice() -> invoice.Invoice {
@@ -45,6 +47,18 @@ fn body_text(r: http.Response) -> str {
     }
 }
 
+fn record_in(r: http.Response) -> invoice.Record fails { std.json.Bad } { std.json.decode<invoice.Record>(body_text(r))? }
+
+fn edit(inv: invoice.Invoice, from: Option<str>, revision: str) -> str {
+    std.json.encode(invoice.Edited { invoice_fields: inv.clone(), from: from.clone(), revision: revision.clone() })
+}
+
+fn numbered(serial: str) -> invoice.Invoice {
+    let inv = valid_invoice()
+    inv.invoice_details.serial_number = serial.clone()
+    inv
+}
+
 fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
 
 test "an invoice is added, listed, read, edited, marked paid and deleted" {
@@ -52,28 +66,28 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
         migrate()?
         let who = signed_in(true, "ada")?
         let inv = valid_invoice()
-        inv.company_details.logo = .Some("data:image/png;base64,iVBORw0KGgo=")
+        inv.company_details.logo = .Some(picture(100))
         let made = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: inv.clone() }))
         assert made.status == 201
-        let id = std.json.decode<invoice.Made>(body_text(made))?.id
+        let id = record_in(made)?.id
 
         let list = std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", who)))?
         assert list.len() == 1
         assert list[0].invoice_fields.company_details.logo.is_none()
         assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.invoice_fields == inv
 
-        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#).status == 204
+        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#).status == 200
         let again = http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#)
         assert again.status == 400
         assert body_text(again).contains("Try updating")
         inv.client_details.name = "Grace"
-        assert http.call(.Put, "/api/invoices/$id", who, std.json.encode(inv)).status == 204
+        assert http.call(.Put, "/api/invoices/$id", who, edit(inv, .None, "r2")).status == 200
         // Editing keeps the status and the day it was paid.
         let after = std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?
         assert after.status is .Success
         assert after.paid_at.is_some()
         assert after.invoice_fields.client_details.name == "Grace"
-        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"pending"}"#).status == 204
+        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"pending"}"#).status == 200
         assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.paid_at.is_none()
 
         assert http.call(.Delete, "/api/invoices/$id", who).status == 204
@@ -86,9 +100,9 @@ test "one person can't see or change another's invoices" {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
-        let id = std.json.decode<invoice.Made>(body_text(http.call(.Post, "/api/invoices", ada, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() }))))?.id
+        let id = record_in(http.call(.Post, "/api/invoices", ada, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })))?.id
         assert http.call(.Get, "/api/invoices/$id", eve).status == 404
-        assert http.call(.Put, "/api/invoices/$id", eve, std.json.encode(valid_invoice())).status == 404
+        assert http.call(.Put, "/api/invoices/$id", eve, edit(valid_invoice(), .None, "r2")).status == 404
         assert http.call(.Put, "/api/invoices/$id/status", eve, r#"{"status":"error"}"#).status == 404
         assert http.call(.Delete, "/api/invoices/$id", eve).status == 404
         assert body_text(http.call(.Get, "/api/invoices", eve)) == "[]"
@@ -177,5 +191,111 @@ test "a sign-in link can only return to this site" {
     assert local_path("/invoices?x=1") == "/invoices?x=1"
     for bad in ["", "https://evil.example", "//evil.example", "/\\evil.example", "/a b", "/a\r\nX: y"] {
         assert local_path(bad) == "/dashboard"
+    }
+}
+
+test "sending an invoice again replaces the first try instead of adding another" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let new = invoice.NewInvoice { id: "a-1", revision: "r1", invoice_fields: numbered("0001"), created_at: .Some(5) }
+        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(new)))?.created_at == 5
+        new.invoice_fields.client_details.name = "Grace"
+        let again = http.call(.Post, "/api/invoices", who, std.json.encode(new))
+        assert again.status == 201
+        let stored = record_in(again)?
+        assert stored.id == "a-1" && stored.revision == "r1" && stored.invoice_fields.client_details.name == "Grace"
+        assert sql"SELECT count(*) FROM invoices".scalar<i64>()? == 1
+
+        // Someone else's id, or one that was edited since, isn't replaced.
+        assert http.call(.Post, "/api/invoices", signed_in(true, "eve")?, std.json.encode(new)).status == 409
+        assert http.call(.Put, "/api/invoices/a-1", who, edit(new.invoice_fields, .Some("r1"), "r2")).status == 200
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(new)).status == 409
+    }
+}
+
+test "an edit made from an older copy is refused, unless it's told to replace" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let _ = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r1", invoice_fields: valid_invoice() }))
+        assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r1"), "r2")).status == 200
+        // The same edit again: its answer was lost.
+        assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r1"), "r2")).status == 200
+        let old = http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r1"), "r3"))
+        assert old.status == 409 && body_text(old).contains("\"code\":\"changed\"")
+        assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .None, "r3")).status == 200
+    }
+}
+
+test "a number is used once, but invoices that already shared one keep it" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for id in ["1", "2"] {
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: id.clone(), invoice_fields: numbered("000$id") })).status == 201
+        }
+        let taken = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: numbered("0001") }))
+        assert taken.status == 409 && body_text(taken).contains("already have an invoice numbered")
+        assert http.call(.Put, "/api/invoices/2", who, edit(numbered("0001"), .None, "r")).status == 409
+        assert http.call(.Post, "/api/invoices", signed_in(true, "eve")?, std.json.encode(invoice.NewInvoice { invoice_fields: numbered("0001") })).status == 201
+
+        let _ = sql"UPDATE invoices SET repeated = 1, number = (SELECT number FROM invoices WHERE id = '1') WHERE id = '2'".exec()?
+        assert http.call(.Put, "/api/invoices/2", who, edit(numbered("0001"), .None, "r")).status == 200
+        assert http.call(.Put, "/api/invoices/2", who, edit(numbered("0003"), .None, "r")).status == 200
+        assert http.call(.Put, "/api/invoices/2", who, edit(numbered("0001"), .None, "r")).status == 409
+    }
+}
+
+test "pictures are stored once, checked, and go with the last invoice that shows them" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for id in ["1", "2"] {
+            let inv = numbered(id)
+            inv.company_details.logo = .Some(picture(100))
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: id.clone(), invoice_fields: inv })).status == 201
+        }
+        assert sql"SELECT count(*) FROM pictures".scalar<i64>()? == 1
+        assert !sql"SELECT document FROM invoices WHERE id = '1'".scalar<str>()?.contains("data:image")
+        assert http.call(.Put, "/api/invoices/1", who, edit(numbered("1"), .None, "r")).status == 200
+        assert record_in(http.call(.Get, "/api/invoices/1", who))?.invoice_fields.company_details.logo.is_none()
+        assert record_in(http.call(.Get, "/api/invoices/2", who))?.invoice_fields.company_details.logo == .Some(picture(100))
+        assert http.call(.Delete, "/api/invoices/2", who).status == 204
+        assert sql"SELECT count(*) FROM pictures".scalar<i64>()? == 0
+
+        let fake = numbered("3")
+        fake.company_details.logo = .Some("data:image/png;base64,PHN2Zz48L3N2Zz4=")
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: fake.clone() })).status == 422
+        fake.company_details.logo = .Some(picture(400_001))
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: fake })).status == 413
+    }
+}
+
+test "an invoice that can't be read is listed as missing, not left out" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for id in ["1", "2"] {
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: id.clone(), invoice_fields: numbered(id) })).status == 201
+        }
+        let _ = sql"UPDATE invoices SET document = '{}' WHERE id = '2'".exec()?
+        let list = std.json.decode<Vec<Option<invoice.Record>>>(body_text(http.call(.Get, "/api/invoices", who)))?
+        assert list.len() == 2
+        assert list[0].is_none() != list[1].is_none()
+        assert http.call(.Get, "/api/invoices/2", who).status == 500
+    }
+}
+
+test "an account holds a limited number of invoices" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at) SELECT 'x', id, 'pending', '{}', 1, 1 FROM users".exec()?
+        while sql"SELECT count(*) FROM invoices".scalar<i64>()? < MAX_INVOICES {
+            let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at) SELECT id || ${new_id()?}, user_id, status, document, 1, 1 FROM invoices".exec()?
+        }
+        let full = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() }))
+        assert full.status == 403 && body_text(full).contains("maximum number")
     }
 }

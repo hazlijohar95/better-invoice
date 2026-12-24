@@ -2,7 +2,7 @@
 // writes all the HTML; this file sends it what happened and carries out what it asks for.
 
 import { morphChildren } from "./morph.js"
-import { all, dayOf, put, remove, withDays } from "./store.js"
+import { all, dayOf, lines, put, remove, save, withDays } from "./store.js"
 
 const root = document.getElementById("app")
 const REPLY = 0
@@ -37,13 +37,16 @@ function read(which, size) {
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-function send(name, { key = "", value = "", ok = true } = {}) {
+let unsaved = false
+
+function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   const now = Date.now()
-  const event = encoder.encode(JSON.stringify({ name, key, value, ok, now, today: dayOf(now), id: crypto.randomUUID() }))
+  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, today: dayOf(now), id: crypto.randomUUID() }))
   const size = withBytes([event], (at, length) => wasm.inv_send(app, at, length)) >>> 0
   if (!size) throw new Error(`The app could not read the event ${name}`)
   const reply = JSON.parse(decoder.decode(read(REPLY, size)))
   document.title = reply.title
+  unsaved = reply.unsaved
   const next = document.createElement("template")
   next.innerHTML = reply.html
   morphChildren(root, next.content)
@@ -58,6 +61,8 @@ const timers = new Map()
 
 const commands = {
   "db.all": async ({ key }) => JSON.stringify(await all(key)),
+  "db.invoices": async ({ key }) => lines(await all(key)),
+  "db.save": async ({ key, value }) => JSON.stringify(withDays(await save(key, JSON.parse(value)))),
   "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
   http: request,
@@ -71,6 +76,7 @@ const commands = {
     history.pushState(null, "", key)
     send("go", { key })
   },
+  address: ({ key }) => history.pushState(null, "", key),
   toast: ({ key, value, tag }) => toast(key, value, tag),
   show: (_, pages) => showPages(pages),
   pdf({ key, value }) {
@@ -87,7 +93,7 @@ async function carryOut(command, pages) {
     answer = { ok: true, value: (await commands[command.name](command, pages)) ?? "" }
   } catch (error) {
     console.error(error)
-    answer = { ok: false, value: error instanceof Error ? error.message : String(error) }
+    answer = { ok: false, value: error instanceof Error ? error.message : String(error), code: typeof error.code === "string" ? error.code : "" }
     // Nothing is waiting for the answer, or asking again would fail the same way.
     if (!command.then || command.name === "fonts") return toast("bad", "Something went wrong", answer.value)
   }
@@ -97,7 +103,7 @@ async function carryOut(command, pages) {
 async function checked(response) {
   if (response.ok) return response
   const problem = await response.json().catch(() => null)
-  throw new Error(problem?.message ?? `The server answered ${response.status}.`)
+  throw Object.assign(new Error(problem?.message ?? `The server answered ${response.status}.`), { code: problem?.code })
 }
 
 async function request({ key, value }) {
@@ -110,9 +116,9 @@ async function request({ key, value }) {
     throw new Error("The server could not be reached.")
   })
   const text = await (await checked(response)).text()
-  if (method !== "GET" || !path.startsWith("/api/invoices")) return text
+  if (!text || !path.startsWith("/api/invoices")) return text
   const found = JSON.parse(text)
-  return JSON.stringify(Array.isArray(found) ? found.map(withDays) : withDays(found))
+  return Array.isArray(found) ? lines(found) : JSON.stringify(withDays(found))
 }
 
 async function loadFonts({ key }) {
@@ -208,7 +214,7 @@ document.addEventListener("click", (e) => {
   if (link && link.origin === location.origin && APP_PATH.test(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     document.documentElement.classList.remove("sidebar-open")
-    commands.go({ key: link.pathname })
+    send("visit", { key: link.pathname })
     return
   }
   if (e.target.closest("[data-sidebar]")) {
@@ -352,7 +358,10 @@ root.addEventListener("click", (e) => {
   }
 })
 
-addEventListener("popstate", () => send("go", { key: location.pathname }))
+addEventListener("popstate", () => send("back", { key: location.pathname }))
+addEventListener("beforeunload", (e) => {
+  if (unsaved) e.preventDefault()
+})
 
 send("start", { key: location.pathname })
 if (new URLSearchParams(location.search).get("login") === "failed") {

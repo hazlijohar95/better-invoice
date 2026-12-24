@@ -83,17 +83,43 @@ fn App.filters(app: App) -> str {
     "<div class=\"filters\"><input type=\"search\" placeholder=\"Search number or client\" aria-label=\"Search number or client\" data-input=\"filter\" data-key=\"text\" value=\"${esc(f.text)}\">${picker("filter", "storage", "Storage", storages)}${picker("filter", "status", "Status", statuses)}<span class=\"range\">${picker("filter", "date", "Which date", dates)}<input type=\"date\" aria-label=\"From\" data-input=\"filter\" data-key=\"from\" value=\"${esc(f.from)}\"><span>to</span><input type=\"date\" aria-label=\"To\" data-input=\"filter\" data-key=\"to\" value=\"${esc(f.to)}\"></span>${when(f.active(), button("ghost", "filter", "clear", "${icon("x")}Clear"))}</div>"
 }
 
+/// The rows of page `n`, or of the last page there is.
+fn page_of(rows: Vec<view invoice.Record>, n: u64) -> (u64, u64) {
+    let last = if rows.is_empty() { 0 } else { (rows.len() - 1) / PAGE }
+    let start = std.num.min(n, last) * PAGE
+    (start, std.num.min(start + PAGE, rows.len()))
+}
+
+/// Which rows are shown and the buttons to the others, or nothing when they're all there.
+fn pager(event: str, start: u64, end: u64, total: u64) -> str {
+    if total <= PAGE { return "" }
+    let n = start / PAGE
+    "<nav class=\"pager\" aria-label=\"Pages\"><span>${start + 1}–$end of $total</span>${page_button(event, "Previous", if n > 0 { n - 1 } else { 0 }, n > 0)}${page_button(event, "Next", n + 1, end < total)}</nav>"
+}
+
+fn page_button(event: str, label: str, to: u64, on: bool) -> str {
+    "<button type=\"button\" class=\"button outline xs\" data-on=\"$event\" data-key=\"$to\"${when(!on, " disabled")}>$label</button>"
+}
+
+fn App.unreadable(app: App) -> str {
+    let n = app.local_unreadable + app.server_unreadable
+    if n == 0 { return "" }
+    "${plural(n, "saved invoice", "saved invoices")} can't be read, so ${if n == 1 { "it isn't" } else { "they aren't" }} listed or counted."
+}
+
 fn App.invoices_view(app: App) -> str {
     let out = "<div class=\"page-body\">"
     if app.server_state is .Failed || app.me is .Failed {
         out.push(alert("bad", "Server Fetch Failed!", "We were unable to fetch your invoices from the server. ${button("danger xs", "refresh", "", "Retry")}"))
     }
     if app.local_state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
+    if !app.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.unreadable())) }
     out.push(app.filters())
     out.push("<div class=\"table-wrap\"><table><thead><tr>${app.column("", "Storage")}${app.column("", "Serial No")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("", "Status")}${app.column("date", "Invoice Date")}${app.column("created", "Created At")}${app.column("paid", "Paid At")}${app.column("", "Actions")}</tr></thead><tbody>")
     let rows = app.shown()
-    for r in rows { out.push(row_view(r)) }
-    out.push("</tbody></table></div>")
+    let (start, end) = page_of(rows, app.page)
+    for i in start..end { out.push(row_view(rows[i])) }
+    out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
     if rows.is_empty() {
         if !app.records_settled() {
             out.push(empty("loader-circle", "Loading invoices...", "", ""))
@@ -121,11 +147,13 @@ fn App.import_view(app: App) -> str {
     if rows.is_empty() { return empty("versions", if app.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
     rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
     let out = "<ul class=\"import\">"
-    for r in rows {
+    let (start, end) = page_of(rows, app.import_page)
+    for i in start..end {
+        let r = rows[i]
         let d = r.invoice_fields.invoice_details
         out.push("<li><button type=\"button\" data-on=\"import.pick\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
-    out.push("</ul>")
+    out.push("</ul>${pager("import.page", start, end, rows.len())}")
     out
 }
 

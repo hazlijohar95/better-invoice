@@ -46,6 +46,7 @@ fn App.trouble(app: App) -> str {
     if app.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
     if app.local_state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
     if app.server_state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
+    if !app.unreadable().is_empty() { out.push("${app.unreadable()} ") }
     if !out.is_empty() { out.push("Figures may be incomplete or out of date. Use Refresh to try again.") }
     out
 }

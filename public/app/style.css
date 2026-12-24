@@ -199,6 +199,8 @@ tbody :is(td, th) { padding: 8px 12px; white-space: nowrap; }
 .filters select, .range input { width: auto !important; }
 .range { display: flex; align-items: center; gap: 6px; }
 .range span { color: var(--muted-foreground); }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
+.pager span { margin-right: auto; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 
 /* The invoice editor */
 

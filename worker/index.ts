@@ -2,7 +2,7 @@
 // `api.wasm`, which calls the functions in `host` below. Everything that isn't /api/ is a file in
 // `public/`, served without running this.
 import { env } from "cloudflare:workers";
-import { neon } from "@neondatabase/serverless";
+import { neon, NeonDbError, type FullQueryResults } from "@neondatabase/serverless";
 import api from "./api.wasm";
 
 // JavaScript Promise Integration: wasm calls a function that returns a promise and is parked until
@@ -26,7 +26,7 @@ type Api = {
 type Cell = { n?: number | null; s?: string | null };
 
 type Ask =
-	| { Sql: { text: string; values: Cell[] } }
+	| { Sql: { queries: { text: string; values: Cell[] }[] } }
 	| { Google: { url: string; form: string; token: string } };
 
 /** Room for an invoice with the largest logo and signature the app takes. */
@@ -114,29 +114,34 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 }
 
 async function carryOut(ask: Ask): Promise<object> {
-	return "Sql" in ask ? query(ask.Sql) : askGoogle(ask.Google);
+	return "Sql" in ask ? runQueries(ask.Sql.queries) : askGoogle(ask.Google);
 }
 
 /** Values as Postgres writes them, so a document isn't parsed here only to be written out again. */
 const asText = { getTypeParser: () => (value: string) => value };
 const INTEGERS = [20, 21, 23];
 
-async function query({ text, values }: { text: string; values: Cell[] }): Promise<object> {
+/** Runs the queries as one transaction, in one round trip. */
+async function runQueries(queries: { text: string; values: Cell[] }[]): Promise<object> {
 	const sql = neon(env.DATABASE_URL, { arrayMode: true, fullResults: true });
 	try {
-		const found = await sql.query(text, values.map((v) => v.n ?? v.s ?? null), {
-			types: asText,
-			fetchOptions: { signal: AbortSignal.timeout(WAIT_MS) },
-		});
-		const integer = found.fields.map((field) => INTEGERS.includes(field.dataTypeID));
-		return {
-			changes: found.rowCount,
-			columns: found.fields.map((field) => field.name),
-			rows: found.rows.map((row) => row.map((v, i): Cell => (integer[i] && v !== null ? { n: Number(v) } : { s: v }))),
-		};
+		const found = await sql.transaction(
+			queries.map(({ text, values }) => sql.query(text, values.map((v) => v.n ?? v.s ?? null), { types: asText })),
+			{ fetchOptions: { signal: AbortSignal.timeout(WAIT_MS) } },
+		);
+		return { results: found.map(asResult) };
 	} catch (error) {
-		return { error: String(error) };
+		return { error: String(error), code: (error instanceof NeonDbError && error.code) || "" };
 	}
+}
+
+function asResult({ fields, rows, rowCount }: FullQueryResults<true>): object {
+	const integer = fields.map((field) => INTEGERS.includes(field.dataTypeID));
+	return {
+		changes: rowCount ?? 0,
+		columns: fields.map((field) => field.name),
+		rows: rows.map((row) => row.map((v, i): Cell => (integer[i] && v !== null ? { n: Number(v) } : { s: v }))),
+	};
 }
 
 async function askGoogle({ url, form, token }: { url: string; form: string; token: string }): Promise<object> {

@@ -15,9 +15,38 @@ pub struct Syncs { pub syncs: bool }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct NewInvoice {
+    /// Chosen by the browser, so that sending the same invoice again doesn't add a second one.
+    pub id: str = ""
+    pub revision: str = ""
     pub invoice_fields: Invoice
     pub status: Status = .Pending
+    /// When it was made, for one that was kept in the browser until now.
+    pub created_at: Option<i64> = .None
     pub paid_at: Option<i64> = .None
+}
+
+/// An edit of a saved invoice.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Edited {
+    pub invoice_fields: Invoice
+    /// The revision it was made from, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+    /// The name of this edit. It stays the same when the edit is sent again.
+    pub revision: str = ""
+}
+
+/// The refusal code for an edit made from an older copy.
+pub const CHANGED: str = "changed"
+
+/// Whether a browser may name an invoice or an edit this.
+pub fn is_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_hexdigit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && c != '-' && c != '_' { return false }
+    }
+    true
 }
 
 @derive(Copy, std.Json)

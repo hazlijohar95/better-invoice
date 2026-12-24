@@ -10,6 +10,8 @@ pub struct Event {
     pub value: str = ""
     /// False when the command this answers failed; `value` is then the reason.
     pub ok: bool = true
+    /// What kind of failure it was, for one the app can do something about.
+    pub code: str = ""
     pub now: i64 = 0
     /// `YYYY-MM-DD` where the reader is.
     pub today: str = ""
@@ -20,6 +22,19 @@ pub struct Event {
 /// What a command answered with, or `.None` when it failed or can't be read.
 fn Event.read<T: std.Json>(e: Event) -> Option<T> {
     if e.ok { (try std.json.decode<T>(e.value)).ok() } else { .None }
+}
+
+/// The invoices in a list, which has one on each line, and how many lines couldn't be read. One bad
+/// invoice mustn't hide the others.
+fn Event.read_records(e: Event) -> Option<(Vec<invoice.Record>, u64)> {
+    if !e.ok { return .None }
+    let out: Vec<invoice.Record> = []
+    let unreadable: u64 = 0
+    for line in e.value.split("\n") {
+        if line.is_empty() { continue }
+        if (try std.json.decode<invoice.Record>(line)).ok() is .Some(r) { out.push(r.clone()) } else { unreadable += 1 }
+    }
+    .Some((move out, unreadable))
 }
 
 /// Something for the page to do. The result comes back as an event named `then` with `tag` as key.
@@ -37,6 +52,8 @@ struct Reply {
     html: str
     title: str
     commands: Vec<Command>
+    /// Whether closing the page would lose something.
+    unsaved: bool
     /// The invoice's pages as SVG, when a command needs them.
     pages: Vec<str>
 }
@@ -56,6 +73,7 @@ pub fn send(app: u64, input: [u8]) -> u32 {
         let reply = Reply {
             html: state.view()
             title: state.title()
+            unsaved: state.unsaved()
             commands: std.mem.take(mut state.commands)
             pages: std.mem.take(mut state.pages)
         }
