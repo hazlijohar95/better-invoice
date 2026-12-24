@@ -1,0 +1,156 @@
+/// The settings screen. Each section has its own address. To add one: a case in `Section`, a row in
+/// `SECTIONS` and its view in `App.settings_view`.
+namespace web
+
+@derive(Copy, Eq)
+pub enum Section { General, Details, Images, Data }
+
+/// Each section's address, icon and name, in the order they're listed.
+const SECTIONS: [(Section, str, str, str); 4] = [
+    (.General, "/settings", "settings", "General"),
+    (.Details, "/settings/details", "id-badge", "Default Details"),
+    (.Images, "/settings/images", "image-sparkle", "Images"),
+    (.Data, "/settings/data", "database", "Your Data"),
+]
+
+fn Section.at(path: str) -> Option<Section> {
+    for (section, address, _, _) in SECTIONS {
+        if address == path { return .Some(section) }
+    }
+    .None
+}
+
+fn Section.path(s: Section) -> str {
+    for (section, address, _, _) in SECTIONS {
+        if section == s { return address.clone() }
+    }
+    ""
+}
+
+/// What `theme.js` can show. `system` follows the device.
+const THEMES: [(str, str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")]
+
+fn App.settings_view(app: App, section: Section) -> str {
+    let out = "<div class=\"settings\"><nav aria-label=\"Settings\">"
+    for (each, address, picture, name) in SECTIONS {
+        out.push("<a href=\"$address\"${when(each == section, " aria-current=\"page\"")}>${icon(picture)}$name</a>")
+    }
+    out.push("</nav><div class=\"settings-body\">")
+    out.push(match section {
+        .General => "${group("Appearance", "", app.theme_setting())}${group("Account", "", app.account_settings())}"
+        .Details => app.details_settings()
+        .Images => "${when(app.server_pictures is .Failed, alert("bad", "Error while fetching images!", "The images in your account couldn't be loaded."))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
+        .Data => app.data_settings()
+    })
+    out.push("</div></div>")
+    out
+}
+
+/// Settings that belong together, under one title.
+fn group(title: str, text: str, inner: str) -> str {
+    "<section class=\"group\"><h2>$title</h2>${when(!text.is_empty(), "<p>$text</p>")}$inner</section>"
+}
+
+/// One setting: what it does on the left, and what changes it on the right.
+fn setting(title: str, text: str, control: str) -> str {
+    "<div class=\"setting\"><div><strong>$title</strong><p>$text</p></div>$control</div>"
+}
+
+fn App.theme_setting(app: App) -> str {
+    let choices = ""
+    for (value, name) in THEMES {
+        choices.push("<label><input type=\"radio\" name=\"theme\" data-input=\"theme\" value=\"$value\"${when(value == app.theme, " checked")}>$name</label>")
+    }
+    setting("Theme", "How the app looks in this browser. Your invoices have their own theme.", "<div class=\"choices\" role=\"radiogroup\" aria-label=\"Theme\">$choices</div>")
+}
+
+fn App.account_settings(app: App) -> str {
+    if app.user is .Some(u) {
+        let sync = "<input type=\"checkbox\" class=\"switch-input\" role=\"switch\" aria-label=\"Allow Data Sync\" data-input=\"sync\"${when(u.syncs, " checked")}>"
+        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices and images are saved to your account. When it's off, they stay in this browser.", sync)}"
+    }
+    match app.me {
+        .Waiting => setting("Checking your account...", "", "")
+        .Failed => setting("Your account couldn't be checked", "The server didn't answer.", button("outline", "refresh", "", "Retry"))
+        .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.can_sign_in, button("", "login", "", "Login")))
+    }
+}
+
+fn App.details_settings(app: App) -> str {
+    if app.defaults_state is .Waiting { return empty("loader-circle", "Loading default details...", "", "") }
+    let d = app.defaults
+    "${group("Company Details", "Your sender details, used to pre-fill every new invoice. Stored in this browser.", party_fields(d.company_details, "defaults.", []))}${group("Client Details", "Optional default client, editable on each invoice.", client_fields(d.client_details, "defaults.", []))}${button("", "defaults.save", "", "Save Details")}"
+}
+
+fn App.gallery(app: App, title: str, kind: invoice.ImageKind) -> str {
+    let tiles = ""
+    for p in app.pictures {
+        if p.kind != kind { continue }
+        let key = "${p.storage.name()}/${esc(p.id)}"
+        tiles.push("<figure class=\"tile\"><img src=\"${esc(p.url)}\" alt=\"A saved ${kind.name()}\" loading=\"lazy\"><figcaption>${storage_badge(p.storage)}${icon_button("danger", "picture", key, "trash", "Delete this ${kind.name()}")}</figcaption></figure>")
+    }
+    group(title, "", "${app.add_picture(kind)}<div class=\"tiles\">$tiles</div>")
+}
+
+fn App.data_settings(app: App) -> str {
+    let here = setting("Delete this browser's data", "Removes everything saved here: ${app.holds(.Local)}, and your default details.", button("danger", "erase", "local", "Delete data"))
+    let out = group("In this browser", "", "${app.copy_setting(.Local)}$here")
+    if app.user is .Some(_) {
+        out.push(group("In your account", "", "${app.copy_setting(.Server)}${setting("Delete your account", "Removes your account and everything in it: ${app.holds(.Server)}.", button("danger", "erase", "server", "Delete account"))}"))
+    }
+    out
+}
+
+fn App.copy_setting(app: App, storage: invoice.Storage) -> str {
+    let control = "<button type=\"button\" class=\"button outline\" data-on=\"copy\" data-key=\"${storage.name()}\"${when(app.copying, " disabled")}>${icon(if app.copying { "loader-circle" } else { "file-download" })}Download</button>"
+    setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included.", control)
+}
+
+/// How much is saved in one place, without numbers while they aren't known.
+fn App.holds(app: App, storage: invoice.Storage) -> str {
+    let here = storage is .Local
+    let known = if here { app.local_state is .Ready } else { app.server_state is .Ready && app.server_pictures is .Ready }
+    if !known { return "your invoices and images" }
+    let invoices = if here { app.local.len() + app.local_unreadable } else { app.server.len() + app.server_unreadable }
+    let images: u64 = 0
+    for p in app.pictures { if p.storage == storage { images += 1 } }
+    "${plural(invoices, "invoice", "invoices")} and ${plural(images, "image", "images")}"
+}
+
+/// What has to be typed before everything in one place is deleted.
+const ERASE_WORD: str = "delete"
+
+fn may_erase(typed: str) -> bool { std.text.lower(typed.trim()) == ERASE_WORD }
+
+fn App.erase_dialog(app: App, storage: invoice.Storage, typed: str) -> str {
+    let (title, text): (str, str) = if storage is .Local {
+        ("Delete this browser's data", "This removes everything saved in this browser: ${app.holds(.Local)}, and your default details. ${if app.user is .Some(_) { "What's in your account stays." } else { "There is no other copy." }}")
+    } else {
+        ("Delete your account", "This removes your account and everything in it: ${app.holds(.Server)}. You're logged out everywhere. What's in this browser stays. Backups of the database keep a copy for up to 14 days.")
+    }
+    let field = Input { label: "Type \"$ERASE_WORD\" to confirm", path: "", value: typed.clone(), event: "erase.field" }.view([])
+    app.modal("trash", title, "This action cannot be undone.", "${alert("bad", "Proceed with caution!", text)}$field", app.actions("danger", if storage is .Local { "Delete data" } else { "Delete account" }, may_erase(typed)))
+}
+
+/// Asks for everything in one place to be deleted. The answer is `confirmed`.
+fn App.erase(mut app: App, storage: invoice.Storage) {
+    app.busy = true
+    if storage is .Server {
+        app.http("DELETE /api/me", "", "confirmed", "erase server")
+    } else {
+        app.run(Command { name: "db.clear", then: "confirmed", tag: "erase local" })
+    }
+}
+
+fn App.on_erased(mut app: App, storage: invoice.Storage) {
+    if storage is .Server {
+        app.forget_account()
+        app.good("Account deleted", "You're logged out.")
+        return
+    }
+    app.local = []
+    app.local_unreadable = 0
+    app.pictures.retain({ p => p.storage is .Server })
+    app.defaults = Defaults {}
+    app.good("Data deleted", "Nothing of yours is left in this browser's storage.")
+}

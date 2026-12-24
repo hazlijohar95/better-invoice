@@ -2,7 +2,7 @@
 // writes all the HTML; this file sends it what happened and carries out what it asks for.
 
 import { morphChildren } from "./morph.js"
-import { all, dayOf, lines, put, remove, save, withDays } from "./store.js"
+import { all, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
 
 const root = document.getElementById("app")
 const REPLY = 0
@@ -51,7 +51,6 @@ function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   next.innerHTML = reply.html
   morphChildren(root, next.content)
   for (const d of root.querySelectorAll("dialog[data-modal]:not([open])")) d.showModal()
-  for (const b of root.querySelectorAll("[data-theme-switch]")) b.setAttribute("aria-checked", String(document.documentElement.classList.contains("dark")))
   for (const command of reply.commands) carryOut(command, reply.pages)
 }
 
@@ -65,6 +64,7 @@ const commands = {
   "db.save": async ({ key, value }) => JSON.stringify(withDays(await save(key, JSON.parse(value)))),
   "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
+  "db.clear": clear,
   http: request,
   image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
   fonts: loadFonts,
@@ -75,8 +75,11 @@ const commands = {
   go({ key }) {
     history.pushState(null, "", key)
     send("go", { key })
+    root.querySelector("main").scrollTo(0, 0)
   },
   address: ({ key }) => history.pushState(null, "", key),
+  // From theme.js, which runs before this.
+  theme: ({ key }) => setTheme(key),
   toast: ({ key, value, tag }) => toast(key, value, tag),
   show: (_, pages) => showPages(pages),
   pdf({ key, value }) {
@@ -84,6 +87,7 @@ const commands = {
     if (key === "view-pdf") openFile(file)
     else saveFile(file, value)
   },
+  copy: saveCopy,
   png: ({ value }, pages) => savePictures(pages, value),
 }
 
@@ -161,6 +165,22 @@ function openFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 600_000)
 }
 
+/** The server only names the pictures, so each is fetched by itself. */
+async function wholeAccount() {
+  const data = JSON.parse(await request({ key: "GET /api/me/data" }))
+  for (const p of data.pictures) p.url = JSON.parse(await request({ key: `GET /api/pictures/${p.id}` })).url
+  for (const i of data.images) i.url = await commands.image({ key: `/api/images/${i.id}` })
+  return data
+}
+
+/** Everything in this browser or in the account, as one JSON file. */
+async function saveCopy({ key }) {
+  const data = key === "server" ? await wholeAccount() : await everything()
+  const now = Date.now()
+  const text = JSON.stringify({ savedAt: new Date(now).toISOString(), ...data }, null, 2)
+  saveFile(new Blob([text], { type: "application/json" }), `invoices-${key === "server" ? "account" : "browser"}-${dayOf(now)}.json`)
+}
+
 /** One PNG for each page, at three times the size of the page on screen. */
 async function savePictures(pages, name) {
   for (const [i, svg] of pages.entries()) {
@@ -206,7 +226,7 @@ function toast(look, title, text) {
 
 // Events
 
-const APP_PATH = /^\/(dashboard|invoices|assets|create\/invoice|edit\/(local|server)\/[^/]+)$/
+const APP_PATH = /^\/(dashboard|invoices|settings(\/[a-z]+)?|create\/invoice|edit\/(local|server)\/[^/]+)$/
 
 document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element)) return
@@ -363,7 +383,7 @@ addEventListener("beforeunload", (e) => {
   if (unsaved) e.preventDefault()
 })
 
-send("start", { key: location.pathname })
+send("start", { key: location.pathname, value: chosenTheme() })
 if (new URLSearchParams(location.search).get("login") === "failed") {
   history.replaceState(null, "", location.pathname)
   toast("bad", "Sign-in failed", "Google didn't confirm who you are. Please try again.")

@@ -319,7 +319,7 @@ test "filters and the empty table" {
 }
 
 test "uploads are checked before they're stored" {
-    let app = started("/assets", false)
+    let app = started("/settings/images", false)
     tell(mut app, "upload", "logo", "data:image/svg+xml;base64,AAAA")
     assert asked(app, "db.put") is .None
     let big = "data:image/png;base64,iVBORw0KGgo"
@@ -330,6 +330,82 @@ test "uploads are checked before they're stored" {
     assert asked(app, "db.put") is .None
     tell(mut app, "upload", "logo", "data:image/png;base64,iVBORw0KGgo=")
     assert asked(app, "db.put") is .Some(_)
+}
+
+test "every settings section has its own address" {
+    for (section, address, _, name) in SECTIONS {
+        let app = started(address, true)
+        assert app.route == Route.Settings(section) && app.address() == address
+        assert app.view().contains("<a href=\"$address\" aria-current=\"page\">") && app.view().contains("$name</a>")
+    }
+    assert started("/settings/nothing", false).route is .Missing
+}
+
+test "the theme shows what the page has, and changes it" {
+    let app = App.new()
+    tell(mut app, "start", "/settings", "system")
+    assert app.view().contains("value=\"system\" checked")
+    tell(mut app, "theme", "", "dark")
+    assert (asked(app, "theme") ?? { return assert false }).key == "dark"
+    assert app.view().contains("value=\"dark\" checked") && !app.view().contains("value=\"system\" checked")
+}
+
+/// The app on its data settings, with one invoice and one image here and one of each in the account.
+fn with_data() -> App {
+    let app = started("/settings/data", true)
+    tell(mut app, "local", "", stored(app, .Local, "x", ""))
+    tell(mut app, "images", "", "[{\"id\":\"p\",\"type\":\"logo\",\"base64\":\"data:\"}]")
+    tell(mut app, "refresh", "", "")
+    tell(mut app, "server", "2", stored(app, .Server, "s", ""))
+    tell(mut app, "images.server", "", "[{\"id\":\"q\",\"kind\":\"logo\"}]")
+    app
+}
+
+test "a browser's data goes only once the word is typed, and the account's stays" {
+    let app = with_data()
+    tell(mut app, "field", "defaults.companyDetails.name", "Mine")
+    tell(mut app, "erase", "local", "")
+    assert app.view().contains("1 invoice and 1 image")
+    tell(mut app, "confirm", "", "")
+    assert app.commands.is_empty()
+    tell(mut app, "erase.field", "", " Delete ")
+    tell(mut app, "confirm", "", "")
+    let clear = asked(app, "db.clear") ?? { return assert false }
+    assert clear.then == "confirmed"
+
+    refuse(mut app, "confirmed", clear.tag, "Disk")
+    assert app.dialog is .Erase(_, _) && app.local.len() == 1
+    tell(mut app, "confirm", "", "")
+    tell(mut app, "confirmed", clear.tag, "")
+    assert app.dialog is .None && app.local.is_empty() && app.defaults.company_details.name.is_empty()
+    assert app.server.len() == 1 && app.user is .Some(_)
+    assert app.pictures.len() == 1 && app.pictures[0].storage is .Server
+}
+
+test "a copy of the data is asked for once at a time, and a failure is told" {
+    let app = with_data()
+    tell(mut app, "copy", "server", "")
+    let copy = asked(app, "copy") ?? { return assert false }
+    assert copy.key == "server" && copy.then == "copied"
+    tell(mut app, "copy", "local", "")
+    assert asked(app, "copy") is .None
+    refuse(mut app, "copied", "", "Down")
+    assert (asked(app, "toast") ?? { return assert false }).tag == "Down"
+    tell(mut app, "copy", "local", "")
+    assert (asked(app, "copy") ?? { return assert false }).key == "local"
+}
+
+test "deleting an account logs out and leaves the browser's data" {
+    let app = with_data()
+    tell(mut app, "erase", "server", "")
+    tell(mut app, "erase.field", "", "delete")
+    tell(mut app, "confirm", "", "")
+    let sent = asked(app, "http") ?? { return assert false }
+    assert sent.key == "DELETE /api/me"
+    tell(mut app, "confirmed", sent.tag, "")
+    assert app.user is .None && app.server.is_empty() && app.local.len() == 1
+    assert app.pictures.len() == 1 && app.pictures[0].storage is .Local
+    assert !app.view().contains("Delete account")
 }
 
 test "fonts are fetched before the first drawing" {

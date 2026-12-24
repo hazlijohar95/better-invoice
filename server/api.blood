@@ -18,6 +18,8 @@ enum Route {
     SignOut
     Me
     SetSyncs
+    DeleteAccount
+    Everything
     Invoices
     AddInvoice
     Invoice
@@ -28,17 +30,20 @@ enum Route {
     AddImage
     Image
     DeleteImage
+    Picture
 }
 
 struct Entry { method: http.Method, path: str, route: Route }
 
-const ROUTES: [Entry; 16] = [
+const ROUTES: [Entry; 19] = [
     Entry { method: .Get, path: "/api/health", route: .Health },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
     Entry { method: .Post, path: "/api/auth/sign-out", route: .SignOut },
     Entry { method: .Get, path: "/api/me", route: .Me },
     Entry { method: .Put, path: "/api/me", route: .SetSyncs },
+    Entry { method: .Delete, path: "/api/me", route: .DeleteAccount },
+    Entry { method: .Get, path: "/api/me/data", route: .Everything },
     Entry { method: .Get, path: "/api/invoices", route: .Invoices },
     Entry { method: .Post, path: "/api/invoices", route: .AddInvoice },
     Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice },
@@ -49,6 +54,7 @@ const ROUTES: [Entry; 16] = [
     Entry { method: .Post, path: "/api/images", route: .AddImage },
     Entry { method: .Get, path: "/api/images/{id}", route: .Image },
     Entry { method: .Delete, path: "/api/images/{id}", route: .DeleteImage },
+    Entry { method: .Get, path: "/api/pictures/{id}", route: .Picture },
 ]
 
 pub layer App(move config: Config): http.App needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -95,7 +101,7 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
         .SignedIn => finish_sign_in(config, req)?
         .SignOut => {
             if cookie(req, SESSION_COOKIE) is .Some(token) { end_session(token)? }
-            http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
+            signed_out(config)
         }
         .Me => {
             let user: Option<User> = match cookie(req, SESSION_COOKIE) {
@@ -103,7 +109,7 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 .None => .None
             }
             let account: Option<invoice.Account> = match user {
-                .Some(u) => .Some(invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 })
+                .Some(u) => .Some(u.account())
                 .None => .None
             }
             json(200, invoice.Me { user: move account, can_sign_in: config.can_sign_in() })
@@ -113,6 +119,15 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             let asked = set_syncs(who, req.json<invoice.Syncs>()?.syncs)?
             need_user(asked.user)?
             http.Response.no_content()
+        }
+        .DeleteAccount => {
+            need_user(delete_account(caller(req)?)?)?
+            signed_out(config)
+        }
+        .Everything => {
+            let asked = everything(caller(req)?)?
+            need_user(asked.user)?
+            json(200, asked.found)
         }
         .Invoices => {
             let asked = list_invoices(caller(req)?)?
@@ -187,12 +202,21 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 .None => refuse(404, "Image not found.")
             }
         }
+        .Picture => {
+            let asked = find_picture(caller(req)?, id)?
+            need_user(asked.user)?
+            if asked.found is .Some(row) { json(200, row) } else { refuse(404, "Image not found.") }
+        }
         .DeleteImage => {
             let asked = delete_image(caller(req)?, id)?
             need_user(asked.user)?
             if asked.found { http.Response.no_content() } else { refuse(404, "Image not found.") }
         }
     }
+}
+
+fn signed_out(config: Config) -> http.Response {
+    http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
 }
 
 /// The invoice as it's now stored.

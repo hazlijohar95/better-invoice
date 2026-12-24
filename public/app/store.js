@@ -48,6 +48,23 @@ export const all = async (store) => {
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
+/** What every store holds, as it's stored, so that invoices the app can't read are there too. */
+export async function everything() {
+  const [invoices, images, defaultDetails] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details"].map(all))
+  return { invoices, images, defaultDetails }
+}
+
+/** Empties every store in one transaction, so that a failure leaves everything as it was. */
+export async function clear() {
+  const db = await open()
+  return new Promise((resolve, reject) => {
+    const change = db.transaction(db.objectStoreNames, "readwrite")
+    for (const name of db.objectStoreNames) change.objectStore(name).clear()
+    change.oncomplete = () => resolve("")
+    change.onabort = () => reject(change.error)
+  })
+}
+
 /**
  * Stores an invoice, unless the one it replaces has been changed since revision `from`. Looking and
  * storing are one transaction, so another tab can't come in between. Without `from` it always does.

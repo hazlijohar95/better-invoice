@@ -299,3 +299,62 @@ test "an account holds a limited number of invoices" {
         assert full.status == 403 && body_text(full).contains("maximum number")
     }
 }
+
+test "deleting an account takes everything in it, and nobody else's" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let phone = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        for who in [ada.clone(), eve.clone()] {
+            let inv = valid_invoice()
+            inv.company_details.logo = .Some(picture(100))
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: inv })).status == 201
+            assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "logo", url: picture(100) })).status == 201
+        }
+        assert http.call(.Delete, "/api/me").status == 401
+        assert http.call(.Delete, "/api/me", "${ada}Origin: https://evil.example\r\n").status == 403
+
+        let gone = http.call(.Delete, "/api/me", ada)
+        assert gone.status == 204 && (gone.header("Set-Cookie") ?? "").contains("Max-Age=0")
+        for who in [ada.clone(), phone.clone()] { assert http.call(.Get, "/api/invoices", who).status == 401 }
+        assert sql"SELECT count(*) FROM users".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM sessions".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM invoices".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM images".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM pictures".scalar<i64>()? == 1
+        assert std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", eve)))?.len() == 1
+    }
+}
+
+test "a copy of an account has everything in it, and nothing of anyone else's" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+        migrate()?
+        assert http.call(.Get, "/api/me/data").status == 401
+        let who = signed_in(true, "ada")?
+        let logo = picture(100)
+        for id in ["1", "2", "3"] {
+            let inv = numbered(id)
+            inv.company_details.logo = .Some(logo.clone())
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: id.clone(), invoice_fields: inv })).status == 201
+        }
+        assert http.call(.Put, "/api/invoices/3/status", who, r#"{"status":"success"}"#).status == 200
+        let _ = sql"UPDATE invoices SET document = '{\"odd\":1}' WHERE id = '3'".exec()?
+        assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "signature", url: picture(120) })).status == 201
+
+        let copy = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", who)))?
+        assert (copy.account.clone() ?? { return assert false }).email == "ada@example.com"
+        assert copy.invoices.len() == 2 && copy.unreadable.len() == 1 && copy.unreadable[0].document.contains("odd")
+        assert copy.unreadable[0].id == "3" && copy.unreadable[0].status == "success" && copy.unreadable[0].paid_at.is_some()
+        assert copy.pictures.len() == 1 && copy.unreadable[0].logo == .Some(copy.pictures[0].id.clone())
+        let shown = "/api/pictures/${copy.pictures[0].id}"
+        assert std.json.decode<Url>(body_text(http.call(.Get, shown, who)))?.url == logo
+        for r in copy.invoices { assert r.invoice_fields.company_details.logo == .Some(copy.pictures[0].id.clone()) }
+        assert copy.images.len() == 1 && http.call(.Get, "/api/images/${copy.images[0].id}", who).status == 200
+
+        let eve = signed_in(true, "eve")?
+        assert http.call(.Get, shown).status == 401 && http.call(.Get, shown, eve).status == 404
+        let other = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", eve)))?
+        assert other.invoices.is_empty() && other.unreadable.is_empty() && other.pictures.is_empty() && other.images.is_empty()
+    }
+}

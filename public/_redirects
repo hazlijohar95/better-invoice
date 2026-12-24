@@ -1,6 +1,8 @@
 /blog /blogs 301
+/assets /settings/images 301
 # The app is one page that reads its address.
 /invoices /dashboard 200
-/assets /dashboard 200
+/settings /dashboard 200
+/settings/* /dashboard 200
 /create/invoice /dashboard 200
 /edit/* /dashboard 200

@@ -23,6 +23,9 @@ pub struct User {
     pub syncs: i64
 }
 
+/// What the browser is told about them.
+fn User.account(u: User) -> invoice.Account { invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 } }
+
 const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000
 
 /// Finds or adds the person a Google account belongs to. Their name and address follow Google's.
@@ -77,7 +80,57 @@ fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { s
     Asked { user: out.opt(user)?, found: out.exec(set)? > 0 }
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
+struct Picture { id: str }
+
+/// Everything an account holds, for its owner to keep. Pictures and images are only named here, and
+/// the browser asks for each: together they can be more than a Worker has memory for.
+@derive(std.Json)
+struct Everything {
+    account: Option<invoice.Account>
+    /// The logo and signature of each are ids in `pictures`, since many invoices show the same ones.
+    invoices: Vec<invoice.Record>
+    /// Invoices whose document can't be read, as they're stored.
+    unreadable: Vec<InvoiceRow>
+    pictures: Vec<Picture>
+    images: Vec<ImageInfo>
+}
+
+fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let rows = b.query_all<InvoiceRow>(sql"SELECT id, status, document, created_at, updated_at, paid_at, revision, logo, signature
+        FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let pictures = b.query_all<Picture>(sql"SELECT hash AS id FROM pictures WHERE user_id = ${who.id()} ORDER BY hash")
+    let images = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<invoice.Record> = []
+    let unreadable: Vec<InvoiceRow> = []
+    for row in out.rows(rows)? {
+        if row.record() is .Some(r) { found.push(r.clone()) } else { unreadable.push(row.clone()) }
+    }
+    let owner = out.opt(user)?
+    let account: Option<invoice.Account> = if owner is .Some(u) { .Some(u.account()) } else { .None }
+    Asked {
+        user: move owner
+        found: Everything { account: move account, invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)? }
+    }
+}
+
+/// Deletes the person and everything they have here, which the tables do by themselves for each row
+/// that belongs to someone. Returns who it was.
+fn delete_account(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    // These go first: a picture can't go while an invoice shows it.
+    let _ = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()}")
+    let _ = b.exec(sql"DELETE FROM users WHERE id = ${who.id()}")
+    let out = b.run()?
+    out.opt(user)?
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
 struct InvoiceRow {
     id: str
     status: str
@@ -290,8 +343,17 @@ fn add_image(who: Caller, kind: str, url: str) -> Asked<Option<str>> needs { sql
     Asked { user: out.opt(user)?, found: if out.exec(added)? > 0 { .Some(id) } else { .None } }
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
 struct Url { url: str }
+
+/// A logo or signature that an invoice shows.
+fn find_picture(who: Caller, hash: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.query_opt<Url>(sql"SELECT url FROM pictures WHERE user_id = ${who.id()} AND hash = $hash")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
 
 fn find_image(who: Caller, id: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()

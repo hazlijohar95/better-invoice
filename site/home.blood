@@ -219,5 +219,5 @@ fn push_questions(mut b: http.HtmlBuf) {
 }
 
 fn push_footer(mut b: http.HtmlBuf) {
-    b.raw("<footer class='foot'><div class='row'><div><h2>App</h2><a href='$CREATE'>Create an invoice</a><a href='/invoices'>Invoices</a><a href='/dashboard'>Dashboard</a><a href='/assets'>Logos and signatures</a></div><div><h2>Read</h2><a href='/blogs'>Blog</a><a href='#questions'>Questions</a><a href='#privacy'>Privacy</a></div><div class='name-plate'><p>$MARK<span>Invoice<small>by Better-Accountant</small></span></p></div><p class='credit'>Built on <a target='_blank' rel='noreferrer noopener' href='$GITHUB'>Invoicely</a>, open source under the MIT licence.</p></div></footer>")
+    b.raw("<footer class='foot'><div class='row'><div><h2>App</h2><a href='$CREATE'>Create an invoice</a><a href='/invoices'>Invoices</a><a href='/dashboard'>Dashboard</a><a href='/settings/images'>Logos and signatures</a></div><div><h2>Read</h2><a href='/blogs'>Blog</a><a href='#questions'>Questions</a><a href='#privacy'>Privacy</a></div><div class='name-plate'><p>$MARK<span>Invoice<small>by Better-Accountant</small></span></p></div><p class='credit'>Built on <a target='_blank' rel='noreferrer noopener' href='$GITHUB'>Invoicely</a>, open source under the MIT licence.</p></div></footer>")
 }

@@ -215,7 +215,7 @@ fn missing_page(origin: str) -> http.SafeHtml {
 
 fn sitemap(origin: str, posts: [Post]) -> str {
     let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
-    for path in ["/", "/blogs", "/assets", "/create/invoice", "/invoices"] {
+    for path in ["/", "/blogs", "/create/invoice", "/invoices"] {
         out.push("<url><loc>${origin}$path</loc></url>\n")
     }
     for p in posts { out.push("<url><loc>${origin}/blog/${p.slug}</loc></url>\n") }

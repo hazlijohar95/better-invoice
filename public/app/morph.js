@@ -11,7 +11,7 @@ export function morph(from, to) {
   if (from.hasAttribute("data-keep")) return
   for (const { name } of [...from.attributes]) {
     // The browser opens and folds these itself.
-    if (name === "open" || (name === "aria-checked" && from.hasAttribute("data-theme-switch"))) continue
+    if (name === "open") continue
     if (!to.hasAttribute(name)) from.removeAttribute(name)
   }
   for (const { name, value } of [...to.attributes]) {
@@ -24,7 +24,7 @@ export function morph(from, to) {
 
   const typing = from === document.activeElement
   if (from instanceof HTMLInputElement && from.type !== "file") {
-    if (from.type === "checkbox") from.checked = to.hasAttribute("checked")
+    if (from.type === "checkbox" || from.type === "radio") from.checked = to.hasAttribute("checked")
     else if (!typing && from.value !== to.value) from.value = to.value
   } else if (from instanceof HTMLTextAreaElement) {
     if (!typing && from.value !== to.value) from.value = to.value

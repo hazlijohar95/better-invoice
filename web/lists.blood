@@ -1,4 +1,4 @@
-/// The invoices table, the import list and the assets screen.
+/// The invoices table and the import list.
 namespace web
 
 /// The look and icon of each status, and never the look alone.
@@ -154,26 +154,5 @@ fn App.import_view(app: App) -> str {
         out.push("<li><button type=\"button\" data-on=\"import.pick\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
     out.push("</ul>${pager("import.page", start, end, rows.len())}")
-    out
-}
-
-fn App.assets_view(app: App) -> str {
-    let d = app.defaults
-    let details = if app.defaults_state is .Waiting {
-        "<p>Loading default details...</p>"
-    } else {
-        "<p>Save your company and client details once to pre-fill every new invoice. Stored on your device.</p><h3>Company Details</h3><p>Your sender details, used to pre-fill new invoices.</p>${party_fields(d.company_details, "defaults.", [])}<h3>Client Details</h3><p>Optional default client, editable on each invoice.</p>${client_fields(d.client_details, "defaults.", [])}${button("", "defaults.save", "", "Save Details")}"
-    }
-    "<div class=\"page-body assets\">${when(app.server_pictures is .Failed, alert("bad", "Error while fetching assets!", "The images in your account couldn't be loaded."))}${fold("id-badge", "Default Details", details)}${fold("image-sparkle", "Logos", app.gallery(.Logo))}${fold("signature", "Signatures", app.gallery(.Signature))}</div>"
-}
-
-fn App.gallery(app: App, kind: invoice.ImageKind) -> str {
-    let out = "<p>Manage your ${kind.name()}s. New uploads are saved ${if app.syncs() { "to your account" } else { "on this device" }}.</p>${app.add_picture(kind)}<div class=\"tiles\">"
-    for p in app.pictures {
-        if p.kind != kind { continue }
-        let key = "${p.storage.name()}/${esc(p.id)}"
-        out.push("<figure class=\"tile\"><img src=\"${esc(p.url)}\" alt=\"A saved ${kind.name()}\" loading=\"lazy\"><figcaption>${storage_badge(p.storage)}${icon_button("danger", "picture", key, "trash", "Delete this ${kind.name()}")}</figcaption></figure>")
-    }
-    out.push("</div>")
     out
 }

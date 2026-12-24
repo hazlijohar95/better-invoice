@@ -75,6 +75,7 @@ pnpm typecheck
 
 - Images are stored in the database, not in Cloudflare R2, and invoices keep theirs when the image is deleted. Links to images on other sites are refused.
 - Editing an invoice keeps its status and dates.
+- Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.
 - There's no analytics or error tracking, and avatars are initials: nothing about a user goes to a third party except Google at sign-in.
 - Shared links show one fixed picture instead of one made per page.
 - Text in PDFs isn't kerned.

@@ -4,22 +4,29 @@ namespace web
 const PLACES: [(str, str, str); 4] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
-    ("/assets", "folder-feather", "Manage Assets"),
+    ("/settings", "settings", "Settings"),
     ("/create/invoice", "receipt", "Create Invoice"),
 ]
 
+/// The entry in the sidebar that the open screen belongs to.
 fn App.path(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard"
         .Invoices => "/invoices"
-        .Assets => "/assets"
+        .Settings(_) => "/settings"
         .Create => "/create/invoice"
         .Edit(_) | .Missing => ""
     }
 }
 
 /// Where the open screen is, as an address.
-fn App.address(app: App) -> str { if app.route is .Edit(place) { "/edit/${place.key()}" } else { app.path() } }
+fn App.address(app: App) -> str {
+    match app.route {
+        .Edit(place) => "/edit/${place.key()}"
+        .Settings(section) => section.path()
+        _ => app.path()
+    }
+}
 
 fn App.heading(app: App) -> (str, str) {
     if app.route is .Edit(_) { return ("file-pen", "Edit Invoice") }
@@ -39,11 +46,11 @@ fn App.view(app: App) -> str {
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
-        .Assets => app.assets_view()
+        .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
         .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
-    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span><button class=\"switch theme-switch\" type=\"button\" role=\"switch\" data-theme-switch aria-label=\"Dark theme\"><span></span></button></header><main>$main</main></div></div>${app.dialog_view()}"
+    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span></header><main>$main</main></div></div>${app.dialog_view()}"
 }
 
 fn App.sidebar(app: App) -> str {
@@ -54,8 +61,6 @@ fn App.sidebar(app: App) -> str {
     }
     out.push("</nav><div class=\"sidebar-foot\"><a class=\"source\" href=\"https://github.com/legions-developer/invoicely\" target=\"_blank\" rel=\"noreferrer noopener\">${icon("github")}Built on Invoicely</a>")
     if app.user is .Some(u) {
-        let tip: str = "When this is on, new invoices and images are saved to your account. When it's off, they stay in this browser."
-        out.push("<label class=\"sync\" title=\"$tip\"><span>${icon("database")}Allow Data Sync</span><input type=\"checkbox\" class=\"switch-input\" role=\"switch\" data-input=\"sync\"${when(u.syncs, " checked")}></label>")
         let who = "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span><span class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></span>${icon("chevrons-up-down")}"
         out.push(menu("user-menu", "ghost user", who, "Your account", menu_item("sign-out", "", "log-out", "Log out")))
     } else if app.me is .Ready {
@@ -144,13 +149,14 @@ fn App.dialog_view(app: App) -> str {
         }
         .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that aren't saved.", "", app.actions("danger", "Leave", true))
+        .Erase(storage, typed) => app.erase_dialog(storage, typed)
         .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
     }
 }
 
 fn App.move_advice(app: App) -> (str, str) {
     if app.me is .Waiting { return ("Checking your account", "Please wait while we check whether server storage is enabled.") }
-    if app.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync to move this invoice to your account.") }
-    if !app.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in the sidebar to move this invoice to your account.") }
+    if app.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync in Settings to move this invoice to your account.") }
+    if !app.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in Settings to move this invoice to your account.") }
     ("Your local copy stays safe", "The local copy is removed only after the server confirms it has saved your invoice, including its images, status, and payment date.")
 }

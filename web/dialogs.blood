@@ -65,6 +65,17 @@ fn App.on_dialog(mut app: App, e: Event) {
                 app.dialog = .Status(place.clone(), s, "")
             }
         }
+        "copy" => {
+            if app.copying { return }
+            app.copying = true
+            app.run(Command { name: "copy", key: e.key.clone(), then: "copied" })
+        }
+        "copied" => {
+            app.copying = false
+            if !e.ok { app.bad("Could not download your data", e.value) }
+        }
+        "erase" => { app.dialog = .Erase(if e.key == "server" { .Server } else { .Local }, "") }
+        "erase.field" => { if app.dialog is .Erase(storage, _) { app.dialog = .Erase(storage, e.value.clone()) } }
         "confirm" => app.confirm(e)
         "confirmed" => app.on_confirmed(e)
         "transferred" => app.on_transferred(e)
@@ -239,6 +250,10 @@ fn App.confirm(mut app: App, e: Event) {
                 app.run(Command { name: "db.delete", key: IMAGES, value: at.id.clone(), then: "confirmed", tag: "picture" })
             }
         }
+        .Erase(storage, typed) => {
+            let from = storage
+            if may_erase(typed) { app.erase(from) }
+        }
         .Conflict => {
             app.dialog = .None
             let form = std.mem.take(mut app.form) ?? { return }
@@ -258,7 +273,7 @@ fn App.confirm(mut app: App, e: Event) {
 fn App.on_confirmed(mut app: App, e: Event) {
     app.busy = false
     let parts = e.key.splitn(" ", 2)
-    let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", _ => "Failed to delete image" }
+    let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
         // So that trying again starts from what the other tab stored.
@@ -275,6 +290,7 @@ fn App.on_confirmed(mut app: App, e: Event) {
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.show_deleted(place) }
             app.good("Invoice deleted successfully!", "")
         }
+        "erase" => app.on_erased(if parts[1] == "server" { .Server } else { .Local })
         _ => {
             app.good("Image deleted successfully", "")
             app.load_images()

@@ -13,7 +13,7 @@ pub struct Picture {
 pub enum Route {
     Dashboard
     Invoices
-    Assets
+    Settings(Section)
     Create
     Edit(Place)
     Missing
@@ -35,6 +35,8 @@ pub enum Dialog {
     Move(Place)
     Delete(Place)
     DropPicture(Place)
+    /// Deleting everything in one place, and what's typed so far to confirm it.
+    Erase(invoice.Storage, str)
     /// The open invoice was changed somewhere else since it was opened here.
     Conflict
     /// Leaving the open invoice, with changes that aren't saved, for this address.
@@ -83,6 +85,8 @@ pub struct App {
     today: str = ""
     /// A random id that came with the event being handled.
     fresh: str = ""
+    /// One of `THEMES`. The page keeps it, since it's needed before the app has loaded.
+    theme: str = ""
     me: Load = .Waiting
     user: Option<invoice.Account> = .None
     can_sign_in: bool = false
@@ -111,6 +115,8 @@ pub struct App {
     draft: ItemDraft = ItemDraft {}
     /// An open dialog is waiting for its answer.
     busy: bool = false
+    /// A copy of everything in one place is being made.
+    copying: bool = false
 
     months: u64 = 6
     currency: str = ""
@@ -149,9 +155,11 @@ fn route_of(path: str) -> Route {
     match path {
         "/dashboard" => .Dashboard
         "/invoices" => .Invoices
-        "/assets" => .Assets
         "/create/invoice" => .Create
-        _ => if place_of(after(path, "/edit/") ?? "") is .Some(place) { .Edit(place.clone()) } else { .Missing }
+        _ => {
+            if Section.at(path) is .Some(section) { return .Settings(section) }
+            if place_of(after(path, "/edit/") ?? "") is .Some(place) { .Edit(place.clone()) } else { .Missing }
+        }
     }
 }
 
@@ -237,6 +245,17 @@ fn App.load_server_images(mut app: App) {
     if app.user is .Some(_) { app.http("GET /api/images", "", "images.server", "") }
 }
 
+/// Drops everything that came from the account.
+fn App.forget_account(mut app: App) {
+    app.user = .None
+    app.server = []
+    app.server_state = .Waiting
+    app.server_unreadable = 0
+    app.server_asked = false
+    app.server_pictures = .Waiting
+    app.pictures.retain({ p => p.storage is .Local })
+}
+
 fn App.syncs(app: App) -> bool { if app.user is .Some(u) { u.syncs } else { false } }
 
 /// Where something new is saved.
@@ -280,6 +299,7 @@ fn App.handle(mut app: App, e: Event) {
     app.fresh = e.id.clone()
     match e.name {
         "start" => {
+            app.theme = e.value.clone()
             app.http("GET /api/me", "", "me", "")
             app.load_local()
             app.load_images()
@@ -306,6 +326,10 @@ fn App.handle(mut app: App, e: Event) {
             app.load_server()
         }
         "close" => { if !app.busy { app.dialog = .None } }
+        "theme" => {
+            app.theme = e.value.clone()
+            app.run(Command { name: "theme", key: e.value.clone() })
+        }
         "months" => { app.months = if e.value == "12" { 12 } else { 6 } }
         "currency" => { app.currency = e.value.clone() }
         "filter" => app.filter_by(e.key, e.value)
@@ -471,12 +495,7 @@ fn App.on_answer(mut app: App, e: Event) -> bool {
         }
         "signed-out" => {
             if e.ok {
-                app.user = .None
-                app.server = []
-                app.server_state = .Waiting
-                app.server_unreadable = 0
-                app.server_asked = false
-                app.pictures.retain({ p => p.storage is .Local })
+                app.forget_account()
                 app.go("/dashboard")
             } else {
                 app.bad("Could not sign out", e.value)
