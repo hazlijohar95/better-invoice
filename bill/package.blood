@@ -1,0 +1,10 @@
+/// Adds up the sample invoices on the landing pages with the app's own arithmetic, built to wasm.
+/// `public/app/bill.js` is how the pages call it.
+Package {
+    name: "bill"
+    ffi: Ffi { symbols: ["bill_*"] }
+    deps: [
+        Dep { name: "invoice" }
+        Dep { name: "decimal", source: .Blood }
+    ]
+}

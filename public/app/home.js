@@ -1,5 +1,7 @@
 // The landing page. Everything on it can be read without this script.
 
+import { numberIn, openBill } from "/app/bill.js"
+
 document.documentElement.classList.add("js")
 const all = (selector, from = document) => [...from.querySelectorAll(selector)]
 
@@ -23,60 +25,42 @@ const headings = new IntersectionObserver(
 for (const h of all("h2:has(mark)")) headings.observe(h)
 
 // The form in the hero: what's written on the top sheet comes through on the copies, and the total
-// is the visitor's own. Amounts read as they do in the app.
+// is the visitor's own, added up by the app's own code.
 const pad = document.querySelector("[data-pad]")
-const money = new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const small = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ")
-const tens = "- - Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split(" ")
-const hundreds = (n) => [
-  ...(n >= 100 ? [small[Math.floor(n / 100)], "Hundred"] : []),
-  ...(n % 100 >= 20 ? [tens[Math.floor((n % 100) / 10)], ...(n % 10 ? [small[n % 10]] : [])] : n % 100 ? [small[n % 100]] : []),
-]
-const inWords = (amount) => {
-  const [whole, fraction] = amount.toFixed(2).split(".")
-  const out = ["Billion", "Million", "Thousand", ""].flatMap((scale, i) => {
-    const group = Math.floor(Number(whole) / 1000 ** (3 - i)) % 1000
-    return group ? [...hundreds(group), scale] : []
-  })
-  if (!out.length) out.push("Zero")
-  if (fraction !== "00") out.push("Point", ...[...fraction].map((digit) => small[Number(digit)]))
-  out.push(whole === "1" && fraction === "00" ? "Malaysian Ringgit" : "Malaysian Ringgits", "Only")
-  return out.filter(Boolean).join(" ")
-}
 const copy = (name, text) => {
   for (const el of all(`[data-copy="${name}"]`)) el.textContent = text
 }
-const number = (name) => {
-  const field = pad.elements[name]
-  return Math.min(Math.max(field.valueAsNumber || 0, 0), Number(field.max))
-}
-// Half a cent rounds up, though 1.005 is stored as a little less.
-const cents = (x) => Math.round(x * 100 + 1e-6) / 100
-const fill = () => {
-  for (const field of pad.elements) copy(field.name, field.value)
-  let subtotal = 0
-  for (const i of [0, 1, 2]) {
-    const amount = number(`quantity${i}`) * number(`price${i}`)
-    subtotal += amount
-    copy(`amount${i}`, amount || pad.elements[`item${i}`].value ? money.format(cents(amount)) : "")
+const { elements: written } = pad
+const lines = [0, 1, 2].map((i) => [written[`quantity${i}`], written[`price${i}`]])
+const addUp = async () => {
+  let bill
+  try {
+    // The fields are read once the program is here, so the last thing typed is what counts.
+    bill = (await openBill())(lines, written.tax)
+  } catch (error) {
+    console.error(error)
+    // No sum is better than one for other numbers.
+    for (const name of ["amount0", "amount1", "amount2", "subtotal", "added", "total", "words"]) copy(name, "–")
+    return
   }
-  const added = (subtotal * number("tax")) / 100
-  const total = cents(subtotal + added)
-  copy("subtotal", money.format(cents(subtotal)))
-  copy("added", money.format(cents(added)))
-  copy("total", money.format(total))
-  copy("words", inWords(total))
+  bill.amounts.forEach((amount, i) => copy(`amount${i}`, amount !== "0.00" || written[`item${i}`].value ? amount : ""))
+  for (const name of ["subtotal", "added", "total", "words"]) copy(name, bill[name])
+}
+const fill = () => {
+  for (const field of written) copy(field.name, field.value)
+  addUp()
 }
 pad.addEventListener("submit", (e) => e.preventDefault())
 pad.addEventListener("input", fill)
 // Shows the number that was counted when the one typed is out of range.
 pad.addEventListener("change", ({ target }) => {
   if (target.type !== "number" || target.value === "" || target.validity.valid) return
-  target.value = String(number(target.name))
+  target.value = String(numberIn(target))
   fill()
 })
-// A browser may bring back what was typed before a reload.
-fill()
+pad.addEventListener("focusin", () => openBill().catch(() => {}), { once: true })
+// A browser may bring back what was typed before a reload. The sums on the page are for what it says.
+if ([...written].some((field) => field.value !== field.defaultValue)) fill()
 
 // A sheet that's folded away can't be typed on.
 const top = all("[name=copy]")

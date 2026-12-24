@@ -1,6 +1,7 @@
 // The landing page after dark, and the way in and out of it. The page can be read without this
 // script; with it, one body of liquid pours from section to section and does what each one says.
 
+import { openBill } from "/app/bill.js"
 import { openVein } from "/app/liquid.js"
 
 const all = (selector, from = document) => [...from.querySelectorAll(selector)]
@@ -167,16 +168,26 @@ const MOODS = [
 const HOLDS = 5000
 
 let billed = 0
-function drain() {
+/** Adds up the bill, and takes that much out of the client. */
+async function charge() {
   const ward = one("[data-scene=bleed]")
   const { quantity, price, tax } = one("[data-bill]").elements
-  const number = (field) => String(Math.min(Math.max(field.valueAsNumber || 0, 0), Number(field.max)))
-  const said = vein?.bill(number(quantity), number(price), number(tax))
-  if (said) {
-    billed = Number(said[0])
-    one("[data-total]", ward).textContent = said[1]
-    one("[data-words]", ward).textContent = said[2]
+  try {
+    const bill = (await openBill())([[quantity, price]], tax)
+    billed = bill.plain
+    one("[data-total]", ward).textContent = `MYR\u00a0${bill.total}`
+    one("[data-words]", ward).textContent = bill.words
+  } catch (error) {
+    console.error(error)
   }
+  // The page may have been left while the program was on its way.
+  if (here !== "/blood") return
+  drain()
+  if (calm.matches && scene?.name === "bleed") settle()
+}
+
+function drain() {
+  const ward = one("[data-scene=bleed]")
   const left = Math.max(0, 1 - billed / HOLDS)
   const [, mood, words] = MOODS.findLast(([from]) => left >= from)
   one(".client", ward).dataset.mood = mood
@@ -394,7 +405,7 @@ function bind() {
   bound.add(main)
   const bill = one("[data-bill]")
   bill.addEventListener("submit", (e) => e.preventDefault())
-  bill.addEventListener("input", () => { drain(); if (calm.matches && scene?.name === "bleed") settle() })
+  bill.addEventListener("input", charge)
   for (const b of all("[data-type]")) {
     b.addEventListener("click", () => {
       for (const other of all("[data-type]")) other.setAttribute("aria-pressed", String(other === b))
@@ -597,7 +608,7 @@ async function arrive() {
   }
   canvas.classList.remove("over")
   wake()
-  drain()
+  charge()
   busy = false
   look()
   run()

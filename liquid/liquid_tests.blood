@@ -45,8 +45,3 @@ test "only what's above the level is let go" {
     assert drops[0].y > 350.0
     assert std.f32.abs(drops[1].y - 200.0) < 3.0
 }
-
-test "a bill is added up the way the app does it" {
-    assert billed(b"3", b"650", b"8")? == "2106.00\nMYR\u{a0}2,106.00\nTwo Thousand One Hundred Six Malaysian Ringgits Only"
-    assert (billed(b"lots", b"650", b"8") ?? "") == ""
-}

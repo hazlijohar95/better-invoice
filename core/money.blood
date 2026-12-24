@@ -133,8 +133,16 @@ pub fn format_money(code: str, amount: decimal.Decimal) -> str {
 pub fn format_with_code(code: str, amount: decimal.Decimal) -> str {
     let p = parts_of(amount)
     let minus: str = if p.negative { "-" } else { "" }
-    "$minus$code\u{a0}${grouped(p.whole, Style { group: ",", point: "." })}.${p.fraction}"
+    "$minus$code\u{a0}${plain_number(p)}"
 }
+
+/// `1,234.50`: the amount without its currency, for where that's said elsewhere.
+pub fn format_number(amount: decimal.Decimal) -> str {
+    let p = parts_of(amount)
+    "${if p.negative { "-" } else { "" }}${plain_number(p)}"
+}
+
+fn plain_number(p: Parts) -> str { "${grouped(p.whole, Style { group: ",", point: "." })}.${p.fraction}" }
 
 const SMALL: [str; 20] = [
     "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",

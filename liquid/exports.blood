@@ -27,22 +27,3 @@ pub fn step_page(mut drops: [Drop], mut scratch: [f32], will: [f32], boxes: [f32
     if will.len() < WILL_SIZE || scratch.len() < 2 * drops.len() { return }
     let_pass(mut drops, mut scratch, Will.read(will), boxes, steps.to_u64())
 }
-
-/// Bills one line the way the app does. Leaves the total in `out` as plain digits, as money and in
-/// words, a line each, and returns how many bytes that took. 0 means the numbers can't be billed.
-@export("liquid_bill")
-pub fn bill(quantity: [u8], price: [u8], tax: [u8], mut out: [u8]) -> u32 {
-    let text = billed(quantity, price, tax) ?? ""
-    if text.len() > out.len() { return 0 }
-    let bytes = std.bytes.of_str(text)
-    for i in 0..bytes.len() { out[i] = bytes[i] }
-    bytes.len().to_u32()
-}
-
-fn billed(quantity: [u8], price: [u8], tax: [u8]) -> str fails { std.Overflow, std.Malformed } {
-    let inv = invoice.Invoice.starter("2026-01-01")
-    inv.items = [invoice.Item { quantity: decimal.Decimal.parse_bytes(quantity)?, unit_price: decimal.Decimal.parse_bytes(price)? }]
-    inv.invoice_details.billing_details = [invoice.Rate { label: "Tax", value: decimal.Decimal.parse_bytes(tax)? }]
-    let total = inv.total_rounded()?
-    "$total\n${invoice.format_money("MYR", total)}\n${invoice.amount_in_words(total, "MYR")}"
-}

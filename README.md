@@ -49,6 +49,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
 | `migrations` | The Postgres tables |
 | `liquid` | The blood on `/blood`: a particle liquid, built to wasm. `public/app/liquid.js` draws it and `public/app/blood.js` runs the page |
+| `bill` | Adds up the sample invoices on `/` and `/blood` with `core`, built to wasm. `public/app/bill.js` calls it |
 | `web` | The browser app, built to wasm. Holds the state and writes the HTML |
 | `public/app` | The JavaScript a wasm app can't do without: DOM updates, IndexedDB, fetch, files, pointer input |
 | `content/blogs` | Blog posts in Markdown |
