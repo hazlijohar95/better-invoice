@@ -1,52 +1,85 @@
 /// Opening dialogs, what they do, and the answers they wait for.
 namespace web
 
-fn App.on_dialog(mut app: App, e: Event) {
+pub enum Dialog {
+    None
+    Errors
+    Import
+    Login
+    /// Adding or editing the item in `draft`.
+    Item
+    /// Choosing the picture for a field of the invoice.
+    Pick(invoice.ImageKind)
+    /// Drawing a signature; it's then added to the pictures.
+    Draw
+    /// The new status chosen so far, and why it was refused.
+    Status(Place, invoice.Status, str)
+    Move(Place)
+    Delete(Place)
+    DropPicture(Place)
+    /// Deleting everything in one place, and what's typed so far to confirm it.
+    Erase(invoice.Storage, str)
+    /// The open invoice was changed somewhere else since it was opened here.
+    Conflict
+    /// Leaving the open invoice, with changes that aren't saved, for this address.
+    Leave(str)
+}
+
+/// The open dialog, and what's typed in it.
+pub struct Prompt {
+    pub dialog: Dialog = .None
+    pub draft: ItemDraft = ItemDraft {}
+    /// It waits for the answer to what it asked for, and can't be closed.
+    pub busy: bool = false
+    /// Which page of the import list shows.
+    pub page: u64 = 0
+}
+
+fn App.on_prompt(mut app: App, e: Event) {
     match e.name {
-        "login" => { app.dialog = .Login }
-        "errors" => { app.dialog = .Errors }
+        "login" => { app.prompt.dialog = .Login }
+        "errors" => { app.prompt.dialog = .Errors }
         "import" => {
-            app.dialog = .Import
-            app.import_page = 0
+            app.prompt.dialog = .Import
+            app.prompt.page = 0
         }
         "item" => {
-            app.dialog = .Item
-            app.draft = ItemDraft {}
-            if app.form is .Some(form) && (try std.num.parse_u64(e.key)).ok() is .Some(row) && row < form.invoice.items.len() {
-                app.draft = ItemDraft.edit(form.invoice.items[row], row)
+            app.prompt.dialog = .Item
+            app.prompt.draft = ItemDraft {}
+            if app.editor.form is .Some(form) && (try std.num.parse_u64(e.key)).ok() is .Some(row) && row < form.invoice.items.len() {
+                app.prompt.draft = ItemDraft.edit(form.invoice.items[row], row)
             }
         }
         "item.field" => {
             match e.key {
-                "name" => { app.draft.name = e.value.clone() }
-                "description" => { app.draft.description = e.value.clone() }
-                "quantity" => { app.draft.quantity = e.value.clone() }
-                _ => { app.draft.price = e.value.clone() }
+                "name" => { app.prompt.draft.name = e.value.clone() }
+                "description" => { app.prompt.draft.description = e.value.clone() }
+                "quantity" => { app.prompt.draft.quantity = e.value.clone() }
+                _ => { app.prompt.draft.price = e.value.clone() }
             }
         }
         "item.done" => app.finish_item()
-        "pick" => { if invoice.ImageKind.parse(e.key) is .Some(kind) { app.dialog = .Pick(kind) } }
-        "draw" => { app.dialog = .Draw }
+        "pick" => { if invoice.ImageKind.parse(e.key) is .Some(kind) { app.prompt.dialog = .Pick(kind) } }
+        "draw" => { app.prompt.dialog = .Draw }
         "picked" => app.pick(e)
         "import.pick" => app.import(e)
         "imported" => {
             // For a form that's since been left.
-            if !(if app.form is .Some(form) { form.key == e.key } else { false }) { return }
-            app.busy = false
+            if !app.editor.holds(e.key) { return }
+            app.prompt.busy = false
             if e.read<invoice.Record>() is .Some(r) {
-                app.fill(r.invoice_fields.clone())
+                app.fill(r.invoice_fields)
             } else {
                 app.bad("Could not import the invoice", if e.ok { "It could not be read." } else { e.value.clone() })
             }
         }
         "upload" => app.upload(e)
         "uploaded" => {
-            app.busy = false
+            app.prompt.busy = false
             if e.ok {
                 app.good("Image uploaded successfully", "")
-                if app.dialog is .Draw { app.dialog = .None }
-                app.load_images()
-                app.load_server_images()
+                if app.prompt.dialog is .Draw { app.prompt.dialog = .None }
+                app.library.load_pictures(mut app.commands)
             } else {
                 app.bad("Failed to upload image", e.value)
             }
@@ -54,124 +87,100 @@ fn App.on_dialog(mut app: App, e: Event) {
         "status" | "transfer" | "delete" | "picture" => {
             let place = place_of(e.key) ?? { return }
             match e.name {
-                "status" => { if app.find(place) is .Some(r) { app.dialog = .Status(place.clone(), r.status, "") } }
-                "transfer" => { app.dialog = .Move(place.clone()) }
-                "delete" => { app.dialog = .Delete(place.clone()) }
-                _ => { app.dialog = .DropPicture(place.clone()) }
+                "status" => { if app.library.find(place) is .Some(r) { app.prompt.dialog = .Status(place.clone(), r.status, "") } }
+                "transfer" => { app.prompt.dialog = .Move(place.clone()) }
+                "delete" => { app.prompt.dialog = .Delete(place.clone()) }
+                _ => { app.prompt.dialog = .DropPicture(place.clone()) }
             }
         }
         "status.field" => {
-            if app.dialog is .Status(place, _, _) && invoice.Status.parse(e.value) is .Some(s) {
-                app.dialog = .Status(place.clone(), s, "")
+            if app.prompt.dialog is .Status(place, _, _) && invoice.Status.parse(e.value) is .Some(s) {
+                app.prompt.dialog = .Status(place.clone(), s, "")
             }
         }
         "copy" => {
             if app.copying { return }
             app.copying = true
-            app.run(Command { name: "copy", key: e.key.clone(), then: "copied" })
+            app.commands.push(Command { name: "copy", key: e.key.clone(), then: "copied" })
         }
         "copied" => {
             app.copying = false
             if !e.ok { app.bad("Could not download your data", e.value) }
         }
-        "erase" => { app.dialog = .Erase(if e.key == "server" { .Server } else { .Local }, "") }
-        "erase.field" => { if app.dialog is .Erase(storage, _) { app.dialog = .Erase(storage, e.value.clone()) } }
+        "erase" => { app.prompt.dialog = .Erase(if e.key == "server" { .Server } else { .Local }, "") }
+        "erase.field" => { if app.prompt.dialog is .Erase(storage, _) { app.prompt.dialog = .Erase(storage, e.value.clone()) } }
         "confirm" => app.confirm(e)
         "confirmed" => app.on_confirmed(e)
         "transferred" => app.on_transferred(e)
         "cleaned" => {
-            app.busy = false
-            app.dialog = .None
+            app.prompt.busy = false
+            app.prompt.dialog = .None
             if e.ok {
-                app.show_deleted(Place { storage: .Local, id: e.key.clone() })
+                app.library.show_deleted(Place { storage: .Local, id: e.key.clone() }, mut app.commands)
                 app.good("Invoice moved to server", "The invoice is saved to your account and its local copy has been removed.")
             } else {
                 app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. It shows again when you log out, and you can delete it then.")
             }
         }
         "reopen" => {
-            app.dialog = .None
-            app.form = .None
+            app.prompt.dialog = .None
+            app.editor.form = .None
             app.load_local()
-            app.local_state = .Waiting
+            app.library.local.state = .Waiting
             app.open(app.route.clone())
-        }
-        "sync" => {
-            let on = e.value == "on"
-            app.http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on }), "synced", e.value)
-        }
-        "sign-out" => {
-            if app.unsaved() {
-                app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
-                return
-            }
-            app.http("POST /api/auth/sign-out", "", "signed-out", "")
         }
         _ => {}
     }
 }
 
 fn App.finish_item(mut app: App) {
-    let item = app.draft.finish() ?? { return }
-    app.dialog = .None
-    let form = std.mem.take(mut app.form) ?? { return }
-    if app.draft.row is .Some(i) && i < form.invoice.items.len() {
-        form.invoice.items[i] = move item
-    } else {
-        form.invoice.items.push(move item)
-    }
-    form.changed()
-    app.form = .Some(move form)
-    app.draw_soon("0")
+    let item = app.prompt.draft.finish() ?? { return }
+    app.prompt.dialog = .None
+    let row = app.prompt.draft.row
+    app.change_form("0") { form => form.set_item(row, item) }
 }
 
 /// Puts a picture in the invoice as a data URL. One from the server is fetched first.
 fn App.pick(mut app: App, e: Event) {
-    let kind = if app.dialog is .Pick(k) { k } else { return }
+    let kind = if app.prompt.dialog is .Pick(k) { k } else { return }
     if !e.ok {
         app.bad("Could not load the image", e.value)
         return
     }
     let url = e.value.clone()
     if place_of(e.key) is .Some(place) {
-        for p in app.pictures {
-            if p.id == place.id && p.storage == place.storage { url = p.url.clone() }
-        }
-        if place.storage is .Server {
-            app.run(Command { name: "image", key: url, then: "picked" })
+        let i = app.library.pictures.find_index({ p => p.id == place.id && p.storage == place.storage }) ?? { return }
+        if fetch_picture(app.library.pictures[i]) is .Some(ask) {
+            app.commands.push(ask.clone().then("picked", ""))
             return
         }
+        url = app.library.pictures[i].url.clone()
     }
-    app.dialog = .None
-    let form = std.mem.take(mut app.form) ?? { return }
-    form.set("companyDetails.${kind.name()}", url)
-    app.form = .Some(move form)
-    app.draw_soon("0")
+    app.prompt.dialog = .None
+    app.change_form("0") { form => form.set("companyDetails.${kind.name()}", url) }
 }
 
 fn App.import(mut app: App, e: Event) {
     let place = place_of(e.key) ?? { return }
-    if app.busy { return }
-    if place.storage is .Server {
-        app.busy = true
-        app.http("GET /api/invoices/${place.id}", "", "imported", if app.form is .Some(form) { form.key.clone() } else { "" })
-    } else if app.find(place) is .Some(r) {
-        app.fill(r.invoice_fields.clone())
+    if app.prompt.busy { return }
+    if fetch_invoice(place) is .Some(ask) {
+        app.prompt.busy = true
+        app.commands.push(ask.clone().then("imported", if app.editor.form is .Some(form) { form.key.clone() } else { "" }))
+    } else if app.library.find(place) is .Some(r) {
+        let inv = r.invoice_fields.clone()
+        app.fill(inv)
     }
 }
 
 /// Replaces what's in the form. It still saves to wherever the form's own invoice is.
-fn App.fill(mut app: App, move inv: invoice.Invoice) {
-    app.dialog = .None
-    let form = std.mem.take(mut app.form) ?? { return }
-    form.fill(move inv)
-    app.form = .Some(move form)
-    app.draw_soon("0")
+fn App.fill(mut app: App, inv: invoice.Invoice) {
+    app.prompt.dialog = .None
+    app.change_form("0") { form => form.fill(inv) }
 }
 
 fn App.upload(mut app: App, e: Event) {
     let kind = invoice.ImageKind.parse(e.key) ?? { return }
-    if app.busy { return }
+    if app.prompt.busy { return }
     if !e.ok {
         app.bad("Failed to upload image", e.value)
         return
@@ -185,85 +194,55 @@ fn App.upload(mut app: App, e: Event) {
         app.bad("Failed to upload image", "It must be smaller than ${kind.limit() / 1000} KB.")
         return
     }
-    app.busy = true
-    if app.target() is .Server {
-        app.http("POST /api/images", std.json.encode(invoice.NewImage { kind: kind.name(), url: e.value.clone() }), "uploaded", "")
-    } else {
-        app.put(IMAGES, std.json.encode(LocalPicture { id: e.id.clone(), kind: kind.name(), created_at: e.now, base64: e.value.clone() }), "uploaded", "")
-    }
+    app.prompt.busy = true
+    app.commands.push(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
 }
 
 /// The main button of the open dialog.
 fn App.confirm(mut app: App, e: Event) {
-    if app.busy { return }
-    match app.dialog {
+    if app.prompt.busy { return }
+    match app.prompt.dialog {
         .Status(place, status, _) => {
-            let r = (app.find(place) ?? { return }).to_owned()
+            let r = (app.library.find(place) ?? { return }).to_owned()
             let at = place.clone()
             let new = status
             if r.status == new {
-                app.dialog = .Status(move at, new, invoice.SAME_STATUS)
+                app.prompt.dialog = .Status(move at, new, invoice.SAME_STATUS)
                 return
             }
-            app.busy = true
-            if at.storage is .Server {
-                app.http("PUT /api/invoices/${at.id}/status", std.json.encode(invoice.NewStatus { status: new }), "confirmed", "status")
-            } else {
-                let from = r.revision.clone()
-                r.status = new
-                r.paid_at = if new is .Success { .Some(e.now) } else { .None }
-                r.updated_at = e.now
-                r.revision = e.id.clone()
-                app.keep(LocalSave { from: .Some(from), record: move r }, "confirmed", "status")
-            }
+            app.prompt.busy = true
+            app.commands.push(save_status(move r, new, e.now, e.id).then("confirmed", "status"))
         }
         .Move(place) => {
-            let r = (app.find(place) ?? { return }).to_owned()
-            if !app.syncs() { return }
-            app.busy = true
-            // It keeps its id, so that moving it again after a lost answer doesn't add it twice.
-            let new = invoice.NewInvoice {
-                id: r.id.clone()
-                revision: if r.revision.is_empty() { r.id.clone() } else { r.revision.clone() }
-                invoice_fields: r.invoice_fields.clone()
-                status: r.status
-                created_at: .Some(r.created_at)
-                paid_at: r.paid_at
-            }
-            app.http("POST /api/invoices", std.json.encode(new), "transferred", r.id)
+            let r = (app.library.find(place) ?? { return }).to_owned()
+            if !app.library.syncs() { return }
+            app.prompt.busy = true
+            app.commands.push(copy_to_account(r).then("transferred", r.id))
         }
         .Delete(place) => {
-            let at = place.clone()
-            app.busy = true
-            if at.storage is .Server {
-                app.http("DELETE /api/invoices/${at.id}", "", "confirmed", "delete ${at.key()}")
-            } else {
-                app.run(Command { name: "db.delete", key: INVOICES, value: at.id.clone(), then: "confirmed", tag: "delete ${at.key()}" })
-            }
+            let ask = delete_invoice(place).then("confirmed", "delete ${place.key()}")
+            app.prompt.busy = true
+            app.commands.push(move ask)
         }
         .DropPicture(place) => {
-            let at = place.clone()
-            app.busy = true
-            if at.storage is .Server {
-                app.http("DELETE /api/images/${at.id}", "", "confirmed", "picture")
-            } else {
-                app.run(Command { name: "db.delete", key: IMAGES, value: at.id.clone(), then: "confirmed", tag: "picture" })
-            }
+            let ask = delete_picture(place).then("confirmed", "picture")
+            app.prompt.busy = true
+            app.commands.push(move ask)
         }
         .Erase(storage, typed) => {
             let from = storage
             if may_erase(typed) { app.erase(from) }
         }
         .Conflict => {
-            app.dialog = .None
-            let form = std.mem.take(mut app.form) ?? { return }
+            app.prompt.dialog = .None
+            let form = std.mem.take(mut app.editor.form) ?? { return }
             form.from = .None
-            app.form = .Some(move form)
+            app.editor.form = .Some(move form)
             app.save(e)
         }
         .Leave(path) => {
             let to = path.clone()
-            app.dialog = .None
+            app.prompt.dialog = .None
             app.go(to)
         }
         _ => {}
@@ -271,7 +250,7 @@ fn App.confirm(mut app: App, e: Event) {
 }
 
 fn App.on_confirmed(mut app: App, e: Event) {
-    app.busy = false
+    app.prompt.busy = false
     let parts = e.key.splitn(" ", 2)
     let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
@@ -280,21 +259,20 @@ fn App.on_confirmed(mut app: App, e: Event) {
         if e.code == invoice.CHANGED { app.load_local() }
         return
     }
-    app.dialog = .None
+    app.prompt.dialog = .None
     match parts[0] {
         "status" => {
-            if e.read<invoice.Record>() is .Some(r) { app.show_saved(r) }
+            if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }
             app.good("Status updated successfully!", "The status of the invoice has been updated successfully.")
         }
         "delete" => {
-            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.show_deleted(place) }
+            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.library.show_deleted(place, mut app.commands) }
             app.good("Invoice deleted successfully!", "")
         }
         "erase" => app.on_erased(if parts[1] == "server" { .Server } else { .Local })
         _ => {
             app.good("Image deleted successfully", "")
-            app.load_images()
-            app.load_server_images()
+            app.library.load_pictures(mut app.commands)
         }
     }
 }
@@ -302,10 +280,10 @@ fn App.on_confirmed(mut app: App, e: Event) {
 /// The server has the invoice; only now does the copy in this browser go.
 fn App.on_transferred(mut app: App, e: Event) {
     if !e.ok {
-        app.busy = false
+        app.prompt.busy = false
         app.bad("Could not move invoice to server", "${e.value} Your local invoice has been kept.")
         return
     }
-    if e.read<invoice.Record>() is .Some(r) { app.show_saved(r) }
-    app.run(Command { name: "db.delete", key: INVOICES, value: e.key.clone(), then: "cleaned", tag: e.key.clone() })
+    if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }
+    app.commands.push(delete_invoice(Place { storage: .Local, id: e.key.clone() }).then("cleaned", e.key))
 }

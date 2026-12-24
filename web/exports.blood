@@ -104,6 +104,6 @@ pub fn read(app: u64, which: u32, mut out: [u8]) -> u32 {
 pub fn add_font(app: u64, name: [u8], data: [u8]) -> u32 {
     std.hot.with_box_mut<App, u32>(app) { state =>
         let file = std.text.from_utf8_lossy(name)
-        if (try state.fonts.add(file, data.to_vec())).is_ok() { 1 } else { 0 }
+        if (try state.editor.fonts.add(file, data.to_vec())).is_ok() { 1 } else { 0 }
     }
 }

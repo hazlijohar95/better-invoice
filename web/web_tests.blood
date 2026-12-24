@@ -54,12 +54,12 @@ test "a new invoice waits for its data, then carries on the numbering" {
     tell(mut app, "start", "/create/invoice", "")
     tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":false}")
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Mine\"},\"clientDetails\":{\"name\":\"\"},\"updatedAt\":0}]")
-    assert app.form is .None
+    assert app.editor.form is .None
     let old = invoice.Invoice.starter("2026-01-01")
     old.invoice_details.serial_number = "0041"
     let record = invoice.Record { id: "x", storage: .Local, invoice_fields: move old, created_at: 5 }
     tell(mut app, "local", "", std.json.encode(record))
-    let form = app.form.clone() ?? { return assert false }
+    let form = app.editor.form.clone() ?? { return assert false }
     assert form.invoice.invoice_details.serial_number == "0042"
     assert form.invoice.company_details.name == "Mine"
     assert form.invoice.client_details.name == "John Doe"
@@ -73,10 +73,10 @@ test "typing keeps text that isn't a number and reports it" {
     tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "8x")
     assert app.view().contains("value=\"8x\"")
     tell(mut app, "save", "", "")
-    assert app.dialog is .Errors
+    assert app.prompt.dialog is .Errors
     assert asked(app, "db.save") is .None
     tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "8.25")
-    let form = app.form.clone() ?? { return assert false }
+    let form = app.editor.form.clone() ?? { return assert false }
     assert form.issues.is_empty()
     assert form.invoice.invoice_details.billing_details[0].value.to_str() == "8.25"
 }
@@ -84,21 +84,21 @@ test "typing keeps text that isn't a number and reports it" {
 test "items are checked, edited, moved and removed" {
     let app = started("/create/invoice", false)
     add_item(mut app, "", "x", "1")
-    assert app.dialog is .Item
-    assert app.draft.issues.len() == 2
+    assert app.prompt.dialog is .Item
+    assert app.prompt.draft.issues.len() == 2
     tell(mut app, "item.field", "name", "One")
     tell(mut app, "item.field", "quantity", "2")
     tell(mut app, "item.done", "", "")
-    assert app.dialog is .None
+    assert app.prompt.dialog is .None
     add_item(mut app, "Two", "1", "9.99")
     tell(mut app, "move", "1", "0")
     tell(mut app, "move", "0", "7")
     tell(mut app, "item", "0", "")
-    assert app.draft.price == "9.99"
+    assert app.prompt.draft.price == "9.99"
     tell(mut app, "item.field", "price", "10")
     tell(mut app, "item.done", "", "")
     tell(mut app, "remove", "items.1", "")
-    let form = app.form.clone() ?? { return assert false }
+    let form = app.editor.form.clone() ?? { return assert false }
     assert form.invoice.items.len() == 1
     assert form.invoice.items[0].name == "Two"
     assert form.invoice.items[0].unit_price.to_str() == "10"
@@ -116,7 +116,7 @@ test "what people type can't become markup" {
 
 /// The answer to a save: the invoice in `form` as `id`, stored as revision `revision`.
 fn stored(app: App, storage: invoice.Storage, id: str, revision: str) -> str {
-    let inv = if app.form is .Some(form) { form.invoice.clone() } else { invoice.Invoice.starter("2026-12-24") }
+    let inv = if app.editor.form is .Some(form) { form.invoice.clone() } else { invoice.Invoice.starter("2026-12-24") }
     std.json.encode(invoice.Record { id: id.clone(), storage, invoice_fields: move inv, created_at: 9, revision: revision.clone() })
 }
 
@@ -130,24 +130,24 @@ test "a new invoice is saved here, or to the account that syncs" {
     assert asked(here, "db.save") is .None
     tell(mut here, "saved", "new-id", stored(here, .Local, "new-id", "new-id"))
     assert (asked(here, "go") ?? { return assert false }).key == "/edit/local/new-id"
-    assert here.local.len() == 1
+    assert here.library.local.rows.len() == 1
     assert asked(here, "db.invoices") is .None
     tell(mut here, "go", "/edit/local/new-id", "")
-    assert here.form is .Some(_)
+    assert here.editor.form is .Some(_)
 
     let away = started("/create/invoice", true)
     tell(mut away, "save", "", "")
     let first = asked(away, "http") ?? { return assert false }
     assert first.key == "POST /api/invoices"
     refuse(mut away, "saved", "new-id", "Full")
-    let form = away.form.clone() ?? { return assert false }
+    let form = away.editor.form.clone() ?? { return assert false }
     assert !form.saving && form.saved is .None
     tell(mut away, "save", "", "")
     // Trying again names the same invoice and the same save.
     assert (asked(away, "http") ?? { return assert false }).value == first.value
     tell(mut away, "saved", "new-id", stored(away, .Server, "s1", "r1"))
     assert (asked(away, "go") ?? { return assert false }).key == "/edit/server/s1"
-    assert asked(away, "http") is .None && away.server.len() == 1
+    assert asked(away, "http") is .None && away.library.server.rows.len() == 1
     tell(mut away, "go", "/edit/server/s1", "")
     tell(mut away, "save", "", "")
     let edit = asked(away, "http") ?? { return assert false }
@@ -163,10 +163,10 @@ test "the answer to a save never lands on another form" {
     // Leaves it, for a second new invoice. Only its key tells the two apart.
     app.handle(Event { name: "go", key: "/create/invoice", today: "2026-12-24", id: "second" })
     tell(mut app, "saved", "new-id", answer)
-    let form = app.form.clone() ?? { return assert false }
+    let form = app.editor.form.clone() ?? { return assert false }
     assert form.key == "second" && form.saved is .None
     assert asked(app, "go") is .None
-    assert app.server.len() == 1 && app.server[0].id == "a"
+    assert app.library.server.rows.len() == 1 && app.library.server.rows[0].id == "a"
 }
 
 test "what's typed while saving still needs saving" {
@@ -205,7 +205,7 @@ test "an invoice changed somewhere else is replaced only when asked" {
     tell(mut app, "save", "", "")
     app.commands = []
     app.handle(Event { name: "saved", key: "new-id", value: "Changed", ok: false, code: invoice.CHANGED, today: "2026-12-24", id: "n" })
-    assert app.dialog is .Conflict && app.unsaved()
+    assert app.prompt.dialog is .Conflict && app.unsaved()
     tell(mut app, "confirm", "", "")
     assert std.json.decode<invoice.Edited>((asked(app, "http") ?? { return assert false }).value)?.from.is_none()
 }
@@ -228,7 +228,7 @@ test "numbers aren't repeated or guessed" {
     tell(mut down, "defaults", "", "[]")
     tell(mut down, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann\",\"syncs\":true}}")
     refuse(mut down, "server", "1", "Down")
-    let form = down.form.clone() ?? { return assert false }
+    let form = down.editor.form.clone() ?? { return assert false }
     assert form.invoice.invoice_details.serial_number.is_empty()
 }
 
@@ -245,7 +245,7 @@ test "a list that was asked for before logging out is ignored" {
     tell(mut app, "refresh", "", "")
     tell(mut app, "signed-out", "", "")
     tell(mut app, "server", "2", stored(app, .Server, "x", ""))
-    assert app.server.is_empty()
+    assert app.library.server.rows.is_empty()
 }
 
 test "a long table comes in pages" {
@@ -296,7 +296,7 @@ test "moving to the server deletes the local copy only once it's saved" {
     assert (asked(app, "db.delete") ?? { return assert false }).value == "x"
 
     tell(mut app, "cleaned", "x", "")
-    assert app.local.is_empty() && app.server.len() == 1
+    assert app.library.local.rows.is_empty() && app.library.server.rows.len() == 1
 
     let signed_out = with_one(false)
     tell(mut signed_out, "transfer", "local/x", "")
@@ -330,6 +330,13 @@ test "uploads are checked before they're stored" {
     assert asked(app, "db.put") is .None
     tell(mut app, "upload", "logo", "data:image/png;base64,iVBORw0KGgo=")
     assert asked(app, "db.put") is .Some(_)
+}
+
+test "a picture that's gone by the time it's picked changes nothing" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "pick", "logo", "")
+    tell(mut app, "picked", "server/q", "")
+    assert asked(app, "image") is .None && app.prompt.dialog is .Pick(_)
 }
 
 test "every settings section has its own address" {
@@ -374,12 +381,12 @@ test "a browser's data goes only once the word is typed, and the account's stays
     assert clear.then == "confirmed"
 
     refuse(mut app, "confirmed", clear.tag, "Disk")
-    assert app.dialog is .Erase(_, _) && app.local.len() == 1
+    assert app.prompt.dialog is .Erase(_, _) && app.library.local.rows.len() == 1
     tell(mut app, "confirm", "", "")
     tell(mut app, "confirmed", clear.tag, "")
-    assert app.dialog is .None && app.local.is_empty() && app.defaults.company_details.name.is_empty()
-    assert app.server.len() == 1 && app.user is .Some(_)
-    assert app.pictures.len() == 1 && app.pictures[0].storage is .Server
+    assert app.prompt.dialog is .None && app.library.local.rows.is_empty() && app.library.defaults.company_details.name.is_empty()
+    assert app.library.server.rows.len() == 1 && app.library.user is .Some(_)
+    assert app.library.pictures.len() == 1 && app.library.pictures[0].storage is .Server
 }
 
 test "a copy of the data is asked for once at a time, and a failure is told" {
@@ -403,8 +410,8 @@ test "deleting an account logs out and leaves the browser's data" {
     let sent = asked(app, "http") ?? { return assert false }
     assert sent.key == "DELETE /api/me"
     tell(mut app, "confirmed", sent.tag, "")
-    assert app.user is .None && app.server.is_empty() && app.local.len() == 1
-    assert app.pictures.len() == 1 && app.pictures[0].storage is .Local
+    assert app.library.user is .None && app.library.server.rows.is_empty() && app.library.local.rows.len() == 1
+    assert app.library.pictures.len() == 1 && app.library.pictures[0].storage is .Local
     assert !app.view().contains("Delete account")
 }
 
