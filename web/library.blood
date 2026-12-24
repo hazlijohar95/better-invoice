@@ -1,0 +1,233 @@
+/// Everything that's saved, as far as this page knows it: who is logged in, and the invoices,
+/// pictures and default details in this browser and in their account.
+namespace web
+
+/// Something fetched: from this browser or from the server.
+@derive(Copy, Eq)
+pub enum Load { Waiting, Ready, Failed }
+
+fn load_of(ok: bool) -> Load { if ok { .Ready } else { .Failed } }
+
+/// The invoices kept in one place.
+pub struct Shelf {
+    pub rows: Vec<invoice.Record> = []
+    pub state: Load = .Waiting
+    /// Stored invoices that can't be read.
+    pub unreadable: u64 = 0
+}
+
+/// Takes the answer to a request for all of them. One that failed leaves the ones already here.
+fn Shelf.fill(mut shelf: Shelf, e: Event) {
+    shelf.state = load_of(e.ok)
+    let (rows, unreadable) = e.read_records() ?? { return }
+    shelf.rows = move rows
+    shelf.unreadable = unreadable
+}
+
+fn Shelf.put(mut shelf: Shelf, r: invoice.Record) {
+    match shelf.rows.find_index({ x => x.id == r.id }) {
+        .Some(i) => { shelf.rows[i] = r.clone() }
+        .None => shelf.rows.push(r.clone())
+    }
+}
+
+pub struct Picture {
+    pub id: str
+    pub kind: invoice.ImageKind
+    pub storage: invoice.Storage
+    /// What an `<img>` shows: a data URL for one in this browser.
+    pub url: str
+}
+
+/// Saved once, and copied into every new invoice.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Defaults {
+    pub id: str = "default"
+    pub company_details: invoice.Company = invoice.Company { name: "" }
+    pub client_details: invoice.Client = invoice.Client { name: "" }
+    pub updated_at: i64 = 0
+}
+
+pub struct Library {
+    pub me: Load = .Waiting
+    pub user: Option<invoice.Account> = .None
+    pub can_sign_in: bool = false
+
+    pub local: Shelf = Shelf {}
+    pub server: Shelf = Shelf {}
+    /// Which request for the server's list counts. An answer to an earlier one is out of date.
+    pub turn: u64 = 0
+    pub asked: bool = false
+
+    pub pictures: Vec<Picture> = []
+    pub server_pictures: Load = .Waiting
+    pub defaults: Defaults = Defaults {}
+    pub defaults_state: Load = .Waiting
+}
+
+fn Library.syncs(lib: Library) -> bool { if lib.user is .Some(u) { u.syncs } else { false } }
+
+/// Where something new is saved.
+fn Library.target(lib: Library) -> invoice.Storage { if lib.syncs() { .Server } else { .Local } }
+
+fn Library.records(lib: Library) -> Vec<view invoice.Record> { invoice.merge_records(lib.local.rows, lib.server.rows) }
+
+fn Library.find(lib: Library, place: Place) -> Option<view invoice.Record> {
+    let rows: [invoice.Record] = if place.storage is .Local { lib.local.rows } else { lib.server.rows }
+    for r in rows {
+        if r.id == place.id { return .Some(r) }
+    }
+    .None
+}
+
+/// Whether another saved invoice, here or in the account, has the number in `form`.
+fn Library.number_used(lib: Library, form: Form) -> bool {
+    let number = form.invoice.number()
+    let own: str = if form.saved is .Some(place) { place.id.clone() } else { form.key.clone() }
+    for r in lib.records() {
+        if r.id != own && r.invoice_fields.number() == number { return true }
+    }
+    false
+}
+
+/// Whether some of the invoices couldn't be loaded, so the last number used isn't known.
+fn Library.records_missing(lib: Library) -> bool {
+    lib.me is .Failed || lib.local.state is .Failed || (lib.user is .Some(_) && lib.server.state is .Failed)
+}
+
+/// Whether both lists are in, or won't be coming.
+fn Library.records_settled(lib: Library) -> bool {
+    if lib.me is .Waiting || lib.local.state is .Waiting { return false }
+    if lib.user is .Some(_) { !(lib.server.state is .Waiting) } else { true }
+}
+
+fn Library.unreadable(lib: Library) -> str {
+    let n = lib.local.unreadable + lib.server.unreadable
+    if n == 0 { return "" }
+    "${plural(n, "saved invoice", "saved invoices")} can't be read, so ${if n == 1 { "it isn't" } else { "they aren't" }} listed or counted."
+}
+
+/// How much is saved in one place, without numbers while they aren't known.
+fn Library.holds(lib: Library, storage: invoice.Storage) -> str {
+    let here = storage is .Local
+    let known = if here { lib.local.state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready }
+    if !known { return "your invoices and images" }
+    let invoices = if here { lib.local.rows.len() + lib.local.unreadable } else { lib.server.rows.len() + lib.server.unreadable }
+    let images: u64 = 0
+    for p in lib.pictures { if p.storage == storage { images += 1 } }
+    "${plural(invoices, "invoice", "invoices")} and ${plural(images, "image", "images")}"
+}
+
+/// Asks for the account's invoices, when someone is logged in.
+fn Library.load_server(mut lib: Library, mut out: Vec<Command>) {
+    if lib.user is .None { return }
+    lib.turn += 1
+    lib.asked = true
+    out.push(list_invoices(.Server).then("server", "${lib.turn}"))
+}
+
+/// Asks for the pictures in both places.
+fn Library.load_pictures(lib: Library, mut out: Vec<Command>) {
+    out.push(list_pictures(.Local).then("images", ""))
+    if lib.user is .Some(_) { out.push(list_pictures(.Server).then("images.server", "")) }
+}
+
+/// Shows a saved invoice as the store answered it, without loading the whole list again.
+fn Library.show(mut lib: Library, r: invoice.Record, mut out: Vec<Command>) {
+    if r.storage is .Local {
+        lib.local.put(r)
+        return
+    }
+    if lib.user is .None { return }
+    lib.server.put(r)
+    // A list that's still on its way was read before this.
+    if lib.asked { lib.load_server(mut out) }
+}
+
+fn Library.show_deleted(mut lib: Library, place: Place, mut out: Vec<Command>) {
+    let id = place.id.clone()
+    if place.storage is .Local {
+        lib.local.rows.retain({ r => r.id != id })
+        return
+    }
+    lib.server.rows.retain({ r => r.id != id })
+    if lib.asked { lib.load_server(mut out) }
+}
+
+/// Drops everything that came from one place: the browser's data when it's deleted, the account's
+/// when nobody is logged in any more.
+fn Library.forget(mut lib: Library, storage: invoice.Storage) {
+    lib.pictures.retain({ p => p.storage != storage })
+    if storage is .Local {
+        lib.local = Shelf { state: lib.local.state }
+        lib.defaults = Defaults {}
+    } else {
+        lib.user = .None
+        lib.server = Shelf {}
+        lib.asked = false
+        lib.server_pictures = .Waiting
+    }
+}
+
+@derive(std.Json)
+struct ServerPicture { id: str, kind: str }
+
+/// Takes the answers to requests for what's stored. `false` when `e` isn't one.
+fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
+    match e.name {
+        "me" => {
+            let me = e.read<invoice.Me>()
+            lib.me = load_of(me.is_some())
+            lib.user = .None
+            if me is .Some(m) {
+                lib.can_sign_in = m.can_sign_in
+                lib.user = m.user.clone()
+            }
+            lib.load_server(mut out)
+            if lib.user is .Some(_) { out.push(list_pictures(.Server).then("images.server", "")) }
+        }
+        "local" => lib.local.fill(e)
+        "server" => {
+            // Logging out, or a later request, makes an answer worthless.
+            if lib.user is .None || e.key != "${lib.turn}" { return true }
+            lib.asked = false
+            lib.server.fill(e)
+        }
+        "images" => {
+            let rows = e.read<Vec<LocalPicture>>() ?? { return true }
+            lib.pictures.retain({ p => p.storage is .Server })
+            for r in move rows {
+                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
+                    lib.pictures.push(Picture { id: move r.id, kind, storage: .Local, url: move r.base64 })
+                }
+            }
+        }
+        "images.server" => {
+            if lib.user is .None { return true }
+            let rows = e.read<Vec<ServerPicture>>()
+            lib.server_pictures = load_of(rows.is_some())
+            let list = rows ?? { return true }
+            lib.pictures.retain({ p => p.storage is .Local })
+            for r in list {
+                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
+                    lib.pictures.push(Picture { id: r.id.clone(), kind, storage: .Server, url: "/api/images/${r.id}" })
+                }
+            }
+        }
+        "defaults" => {
+            lib.defaults_state = load_of(e.ok)
+            let rows = std.json.decode<Vec<Defaults>>(e.value) ?? { return true }
+            if rows.len() > 0 { lib.defaults = rows[0].clone() }
+        }
+        "synced" => {
+            if !e.ok {
+                out.push(bad("Caution! Error Occured!", e.value))
+            } else if std.mem.take(mut lib.user) is .Some(u) {
+                lib.user = .Some(invoice.Account { syncs: e.key == "on", ..u })
+            }
+        }
+        _ => return false
+    }
+    true
+}

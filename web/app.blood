@@ -1,13 +1,6 @@
-/// The whole state of the app, and what each event does to it.
+/// The whole state of the app, and which part of it each event goes to: `Library` is what's saved,
+/// `Editor` the invoice being written and `Prompt` the open dialog.
 namespace web
-
-pub struct Picture {
-    pub id: str
-    pub kind: invoice.ImageKind
-    pub storage: invoice.Storage
-    /// What an `<img>` shows: a data URL for one in this browser.
-    pub url: str
-}
 
 @derive(Eq)
 pub enum Route {
@@ -18,37 +11,6 @@ pub enum Route {
     Edit(Place)
     Missing
 }
-
-pub enum Dialog {
-    None
-    Errors
-    Import
-    Login
-    /// Adding or editing the item in `draft`.
-    Item
-    /// Choosing the picture for a field of the invoice.
-    Pick(invoice.ImageKind)
-    /// Drawing a signature; it's then added to the pictures.
-    Draw
-    /// The new status chosen so far, and why it was refused.
-    Status(Place, invoice.Status, str)
-    Move(Place)
-    Delete(Place)
-    DropPicture(Place)
-    /// Deleting everything in one place, and what's typed so far to confirm it.
-    Erase(invoice.Storage, str)
-    /// The open invoice was changed somewhere else since it was opened here.
-    Conflict
-    /// Leaving the open invoice, with changes that aren't saved, for this address.
-    Leave(str)
-}
-
-/// Something fetched: from this browser or from the server.
-@derive(Copy, Eq)
-pub enum Load { Waiting, Ready, Failed }
-
-@derive(Copy)
-pub enum View { Form, Preview, Both }
 
 /// The invoices table's filters and order.
 pub struct Filter {
@@ -63,22 +25,8 @@ pub struct Filter {
     pub descending: bool = true
 }
 
-/// Saved once, and copied into every new invoice.
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct Defaults {
-    pub id: str = "default"
-    pub company_details: invoice.Company = invoice.Company { name: "" }
-    pub client_details: invoice.Client = invoice.Client { name: "" }
-    pub updated_at: i64 = 0
-}
-
 /// How many invoices a table or list shows at a time.
 const PAGE: u64 = 50
-
-/// An invoice for this browser to keep. It's refused when the one it replaces isn't `from`.
-@derive(std.Json)
-struct LocalSave { from: Option<str>, record: invoice.Record }
 
 pub struct App {
     route: Route = .Missing
@@ -87,44 +35,19 @@ pub struct App {
     fresh: str = ""
     /// One of `THEMES`. The page keeps it, since it's needed before the app has loaded.
     theme: str = ""
-    me: Load = .Waiting
-    user: Option<invoice.Account> = .None
-    can_sign_in: bool = false
 
-    local: Vec<invoice.Record> = []
-    local_state: Load = .Waiting
-    server: Vec<invoice.Record> = []
-    server_state: Load = .Waiting
-    /// Which request for the server's list counts. An answer to an earlier one is out of date.
-    server_turn: u64 = 0
-    server_asked: bool = false
-    /// Stored invoices that can't be read.
-    local_unreadable: u64 = 0
-    server_unreadable: u64 = 0
-    pictures: Vec<Picture> = []
-    server_pictures: Load = .Waiting
-    defaults: Defaults = Defaults {}
-    defaults_state: Load = .Waiting
-
-    form: Option<Form> = .None
-    /// The invoice in the address couldn't be found or loaded.
-    lost: Option<str> = .None
-    view: View = .Both
-    clipped: bool = false
-    dialog: Dialog = .None
-    draft: ItemDraft = ItemDraft {}
-    /// An open dialog is waiting for its answer.
-    busy: bool = false
-    /// A copy of everything in one place is being made.
-    copying: bool = false
+    library: Library = Library {}
+    editor: Editor = Editor {}
+    prompt: Prompt = Prompt {}
 
     months: u64 = 6
     currency: str = ""
     filter: Filter = Filter {}
     page: u64 = 0
-    import_page: u64 = 0
+    /// A copy of everything in one place is being made.
+    copying: bool = false
 
-    fonts: paper.Library = paper.Library.new()
+    /// What the page is to do after this event, and the invoice's pages when a command needs them.
     commands: Vec<Command> = []
     pages: Vec<str> = []
     file: Vec<u8> = []
@@ -132,24 +55,6 @@ pub struct App {
 }
 
 fn App.new() -> App { App {} }
-
-@derive(std.Json)
-struct ServerPicture { id: str, kind: str }
-
-/// A picture as this browser stores it.
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct LocalPicture {
-    id: str
-    @std.Json(rename: "type")
-    kind: str
-    created_at: i64 = 0
-    base64: str
-}
-
-const INVOICES: str = "inv_invoices"
-const IMAGES: str = "inv_images"
-const DEFAULTS: str = "inv_default_details"
 
 fn route_of(path: str) -> Route {
     match path {
@@ -176,123 +81,21 @@ fn place_of(text: str) -> Option<Place> {
 
 fn Place.key(p: Place) -> str { "${p.storage.name()}/${p.id}" }
 
-fn App.run(mut app: App, command: Command) { app.commands.push(command.clone()) }
+fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
-fn App.http(mut app: App, request: str, body: str, then: str, tag: str) {
-    app.run(Command { name: "http", key: request.clone(), value: body.clone(), then: then.clone(), tag: tag.clone() })
-}
+fn good(title: str, text: str) -> Command { Command { name: "toast", key: "good", value: title.clone(), tag: text.clone() } }
 
-/// Keeps an invoice in this browser. The answer is the invoice as it's now stored.
-fn App.keep(mut app: App, move save: LocalSave, then: str, tag: str) {
-    app.run(Command { name: "db.save", key: INVOICES, value: std.json.encode(save), then: then.clone(), tag: tag.clone() })
-}
+fn bad(title: str, text: str) -> Command { Command { name: "toast", key: "bad", value: title.clone(), tag: text.clone() } }
 
-fn App.put(mut app: App, store: str, record: str, then: str, tag: str) {
-    app.run(Command { name: "db.put", key: store.clone(), value: record.clone(), then: then.clone(), tag: tag.clone() })
-}
+fn App.good(mut app: App, title: str, text: str) { app.commands.push(good(title, text)) }
 
-fn App.go(mut app: App, path: str) { app.run(Command { name: "go", key: path.clone() }) }
+fn App.bad(mut app: App, title: str, text: str) { app.commands.push(bad(title, text)) }
 
-fn App.good(mut app: App, title: str, text: str) {
-    app.run(Command { name: "toast", key: "good", value: title.clone(), tag: text.clone() })
-}
+fn App.load_account(mut app: App) { app.commands.push(http("GET /api/me", "").then("me", "")) }
 
-fn App.bad(mut app: App, title: str, text: str) {
-    app.run(Command { name: "toast", key: "bad", value: title.clone(), tag: text.clone() })
-}
+fn App.load_local(mut app: App) { app.commands.push(list_invoices(.Local).then("local", "")) }
 
-fn App.load_local(mut app: App) { app.run(Command { name: "db.invoices", key: INVOICES, then: "local" }) }
-
-fn App.load_images(mut app: App) { app.run(Command { name: "db.all", key: IMAGES, then: "images" }) }
-
-fn App.load_server(mut app: App) {
-    if app.user is .None { return }
-    app.server_turn += 1
-    app.server_asked = true
-    app.http("GET /api/invoices", "", "server", "${app.server_turn}")
-}
-
-/// Shows a saved invoice as the store answered it, without loading the whole list again.
-fn App.show_saved(mut app: App, r: invoice.Record) {
-    if r.storage is .Local {
-        put_record(mut app.local, r)
-        return
-    }
-    if app.user is .None { return }
-    put_record(mut app.server, r)
-    // A list that's still on its way was read before this.
-    if app.server_asked { app.load_server() }
-}
-
-fn put_record(mut rows: Vec<invoice.Record>, r: invoice.Record) {
-    match rows.find_index({ x => x.id == r.id }) {
-        .Some(i) => { rows[i] = r.clone() }
-        .None => rows.push(r.clone())
-    }
-}
-
-fn App.show_deleted(mut app: App, place: Place) {
-    let id = place.id.clone()
-    if place.storage is .Local {
-        app.local.retain({ r => r.id != id })
-        return
-    }
-    app.server.retain({ r => r.id != id })
-    if app.server_asked { app.load_server() }
-}
-
-fn App.load_server_images(mut app: App) {
-    if app.user is .Some(_) { app.http("GET /api/images", "", "images.server", "") }
-}
-
-/// Drops everything that came from the account.
-fn App.forget_account(mut app: App) {
-    app.user = .None
-    app.server = []
-    app.server_state = .Waiting
-    app.server_unreadable = 0
-    app.server_asked = false
-    app.server_pictures = .Waiting
-    app.pictures.retain({ p => p.storage is .Local })
-}
-
-fn App.syncs(app: App) -> bool { if app.user is .Some(u) { u.syncs } else { false } }
-
-/// Where something new is saved.
-fn App.target(app: App) -> invoice.Storage { if app.syncs() { .Server } else { .Local } }
-
-fn App.records(app: App) -> Vec<view invoice.Record> { invoice.merge_records(app.local, app.server) }
-
-fn App.find(app: App, place: Place) -> Option<view invoice.Record> {
-    let rows: [invoice.Record] = if place.storage is .Local { app.local } else { app.server }
-    for r in rows {
-        if r.id == place.id { return .Some(r) }
-    }
-    .None
-}
-
-/// Whether another saved invoice, here or in the account, has the number in `form`.
-fn App.number_used(app: App, form: Form) -> bool {
-    let number = form.invoice.number()
-    let own: str = if form.saved is .Some(place) { place.id.clone() } else { form.key.clone() }
-    for r in app.records() {
-        if r.id != own && r.invoice_fields.number() == number { return true }
-    }
-    false
-}
-
-fn App.unsaved(app: App) -> bool { if app.form is .Some(form) { form.unsaved() } else { false } }
-
-/// Whether some of the invoices couldn't be loaded, so the last number used isn't known.
-fn App.records_missing(app: App) -> bool {
-    app.me is .Failed || app.local_state is .Failed || (app.user is .Some(_) && app.server_state is .Failed)
-}
-
-/// Whether both lists are in, or won't be coming.
-fn App.records_settled(app: App) -> bool {
-    if app.me is .Waiting || app.local_state is .Waiting { return false }
-    if app.user is .Some(_) { !(app.server_state is .Waiting) } else { true }
-}
+fn App.unsaved(app: App) -> bool { if app.editor.form is .Some(form) { form.unsaved() } else { false } }
 
 fn App.handle(mut app: App, e: Event) {
     app.today = e.today.clone()
@@ -300,35 +103,35 @@ fn App.handle(mut app: App, e: Event) {
     match e.name {
         "start" => {
             app.theme = e.value.clone()
-            app.http("GET /api/me", "", "me", "")
+            app.load_account()
             app.load_local()
-            app.load_images()
-            app.run(Command { name: "db.all", key: DEFAULTS, then: "defaults" })
+            app.commands.push(list_pictures(.Local).then("images", ""))
+            app.commands.push(list_defaults().then("defaults", ""))
             app.open(route_of(e.key))
         }
         "go" => app.open(route_of(e.key))
         // A link was followed.
-        "visit" => { if app.unsaved() { app.dialog = .Leave(e.key.clone()) } else { app.go(e.key) } }
+        "visit" => { if app.unsaved() { app.prompt.dialog = .Leave(e.key.clone()) } else { app.go(e.key) } }
         // The browser went back or forward, and shows the new address already.
         "back" => {
             if app.unsaved() {
-                app.run(Command { name: "address", key: app.address() })
-                app.dialog = .Leave(e.key.clone())
+                app.commands.push(Command { name: "address", key: app.address() })
+                app.prompt.dialog = .Leave(e.key.clone())
             } else {
                 app.open(route_of(e.key))
             }
         }
         "page" => { app.page = std.num.parse_u64(e.key) ?? 0 }
-        "import.page" => { app.import_page = std.num.parse_u64(e.key) ?? 0 }
+        "import.page" => { app.prompt.page = std.num.parse_u64(e.key) ?? 0 }
         "refresh" => {
-            if app.me is .Failed { app.http("GET /api/me", "", "me", "") }
+            if app.library.me is .Failed { app.load_account() }
             app.load_local()
-            app.load_server()
+            app.library.load_server(mut app.commands)
         }
-        "close" => { if !app.busy { app.dialog = .None } }
+        "close" => { if !app.prompt.busy { app.prompt.dialog = .None } }
         "theme" => {
             app.theme = e.value.clone()
-            app.run(Command { name: "theme", key: e.value.clone() })
+            app.commands.push(Command { name: "theme", key: e.value.clone() })
         }
         "months" => { app.months = if e.value == "12" { 12 } else { 6 } }
         "currency" => { app.currency = e.value.clone() }
@@ -342,9 +145,23 @@ fn App.handle(mut app: App, e: Event) {
                 app.filter.descending = true
             }
         }
-        _ => {
-            if !app.on_answer(e) && !app.on_form(e) { app.on_dialog(e) }
+        "sync" => app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: e.value == "on" })).then("synced", e.value))
+        "sign-out" => {
+            if app.unsaved() {
+                app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
+            } else {
+                app.commands.push(http("POST /api/auth/sign-out", "").then("signed-out", ""))
+            }
         }
+        "signed-out" => {
+            if e.ok {
+                app.library.forget(.Server)
+                app.go("/dashboard")
+            } else {
+                app.bad("Could not sign out", e.value)
+            }
+        }
+        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     app.settle()
 }
@@ -363,299 +180,15 @@ fn App.filter_by(mut app: App, key: str, value: str) {
     }
 }
 
+/// Shows the screen at an address, and leaves the one that was open.
 fn App.open(mut app: App, route: Route) {
-    app.dialog = .None
-    app.busy = false
-    app.lost = .None
+    app.prompt.dialog = .None
+    app.prompt.busy = false
+    app.editor.lost = .None
     // Saving a new invoice moves to its own address with the form still open.
-    let keep = if app.form is .Some(form) && form.saved is .Some(at) && route is .Edit(to) { at == to } else { false }
+    let keep = if app.editor.form is .Some(form) && form.saved is .Some(at) && route is .Edit(to) { at == to } else { false }
     app.route = route.clone()
     if keep { return }
-    app.form = .None
-    app.clipped = false
-    if app.route is .Edit(place) && place.storage is .Server {
-        let id = place.id.clone()
-        app.http("GET /api/invoices/$id", "", "opened", id)
-    }
-}
-
-/// Starts the form once everything it's filled from has arrived.
-fn App.settle(mut app: App) {
-    if app.form is .Some(_) || app.lost is .Some(_) { return }
-    if app.route is .Create {
-        if !app.records_settled() || app.defaults_state is .Waiting { return }
-        let inv = invoice.Invoice.starter(app.today)
-        let company = app.defaults.company_details
-        let client = app.defaults.client_details
-        if !company.name.is_empty() {
-            inv.company_details = invoice.Company { name: company.name.clone(), address: company.address.clone(), metadata: company.metadata.clone() }
-        }
-        if !client.name.is_empty() { inv.client_details = client.clone() }
-        let numbered = inv.numbered_after(app.records())
-        if app.records_missing() {
-            numbered.invoice_details.serial_number = ""
-            app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
-        }
-        app.edit(move numbered, .None, "")
-    }
-    let here: Option<Place> = if app.route is .Edit(place) && place.storage is .Local { .Some(place.clone()) } else { .None }
-    if here is .Some(place) && !(app.local_state is .Waiting) {
-        if app.find(place) is .Some(r) {
-            let inv = r.invoice_fields.clone()
-            let revision = r.revision.clone()
-            app.edit(move inv, here, revision)
-        } else {
-            app.lost = .Some("Invoice not found! Please try again later.")
-        }
-    }
-}
-
-fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str) {
-    app.form = .Some(Form.open(move inv, saved, revision, app.fresh))
-    app.draw_soon("0")
-}
-
-fn App.draw_soon(mut app: App, delay: str) {
-    app.run(Command { name: "later", key: "preview", value: delay.clone() })
-}
-
-fn load_of(ok: bool) -> Load { if ok { .Ready } else { .Failed } }
-
-/// Answers to commands about stored data.
-fn App.on_answer(mut app: App, e: Event) -> bool {
-    match e.name {
-        "me" => {
-            let me = e.read<invoice.Me>()
-            app.me = load_of(me.is_some())
-            app.user = .None
-            if me is .Some(m) {
-                app.can_sign_in = m.can_sign_in
-                app.user = m.user.clone()
-            }
-            app.load_server()
-            app.load_server_images()
-        }
-        "local" => {
-            app.local_state = load_of(e.ok)
-            let (rows, unreadable) = e.read_records() ?? { return true }
-            app.local = move rows
-            app.local_unreadable = unreadable
-        }
-        "server" => {
-            // Logging out, or a later request, makes an answer worthless.
-            if app.user is .None || e.key != "${app.server_turn}" { return true }
-            app.server_asked = false
-            app.server_state = load_of(e.ok)
-            let (rows, unreadable) = e.read_records() ?? { return true }
-            app.server = move rows
-            app.server_unreadable = unreadable
-        }
-        "images" => {
-            let rows = e.read<Vec<LocalPicture>>() ?? { return true }
-            app.pictures.retain({ p => p.storage is .Server })
-            for r in move rows {
-                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
-                    app.pictures.push(Picture { id: move r.id, kind, storage: .Local, url: move r.base64 })
-                }
-            }
-        }
-        "images.server" => {
-            if app.user is .None { return true }
-            let rows = e.read<Vec<ServerPicture>>()
-            app.server_pictures = load_of(rows.is_some())
-            let list = rows ?? { return true }
-            app.pictures.retain({ p => p.storage is .Local })
-            for r in list {
-                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
-                    app.pictures.push(Picture { id: r.id.clone(), kind, storage: .Server, url: "/api/images/${r.id}" })
-                }
-            }
-        }
-        "defaults" => {
-            app.defaults_state = load_of(e.ok)
-            let rows = std.json.decode<Vec<Defaults>>(e.value) ?? { return true }
-            if rows.len() > 0 { app.defaults = rows[0].clone() }
-        }
-        "opened" => {
-            // The answer to an address the reader has since left.
-            let here = if app.route is .Edit(p) { p.storage is .Server && p.id == e.key } else { false }
-            if !here || app.form is .Some(_) { return true }
-            if e.read<invoice.Record>() is .Some(r) {
-                app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision)
-            } else {
-                app.lost = .Some(if e.ok { "This invoice could not be read." } else { e.value.clone() })
-            }
-        }
-        "synced" => {
-            if e.ok {
-                if std.mem.take(mut app.user) is .Some(u) { app.user = .Some(invoice.Account { syncs: e.key == "on", ..u }) }
-            } else {
-                app.bad("Caution! Error Occured!", e.value)
-            }
-        }
-        "signed-out" => {
-            if e.ok {
-                app.forget_account()
-                app.go("/dashboard")
-            } else {
-                app.bad("Could not sign out", e.value)
-            }
-        }
-        "saved" => app.on_saved(e)
-        "defaults.saved" => {
-            if e.ok { app.good("Default details saved", "These details will pre-fill your new invoices.") } else { app.bad("Caution! Error Occured!", e.value) }
-        }
-        _ => return false
-    }
-    true
-}
-
-/// The answer to a save. The form it came from may be closed by now, or another one may be open.
-fn App.on_saved(mut app: App, e: Event) {
-    let stored = e.read<invoice.Record>()
-    if stored is .Some(r) { app.show_saved(r) }
-    let was_new = false
-    let mine = if app.form is .Some(form) { form.key == e.key } else { false }
-    if mine {
-        let form = std.mem.take(mut app.form) ?? { return }
-        form.saving = false
-        if stored is .Some(r) {
-            was_new = form.saved is .None
-            form.saved = .Some(Place { storage: r.storage, id: r.id.clone() })
-            form.from = .Some(r.revision.clone())
-            form.revision = app.fresh.clone()
-            form.kept = form.sent
-        }
-        app.form = .Some(move form)
-    }
-    let .Some(r) = stored else {
-        if mine && e.code == invoice.CHANGED {
-            app.dialog = .Conflict
-            app.load_local()
-        } else {
-            app.bad("Failed to save invoice", if e.ok { "The answer could not be read. Try again." } else { e.value.clone() })
-        }
-        return
-    }
-    if !mine {
-        app.good("Invoice saved successfully", r.invoice_fields.number())
-    } else if was_new {
-        app.good("Invoice saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
-        app.go("/edit/${Place { storage: r.storage, id: r.id.clone() }.key()}")
-    } else {
-        app.good("Invoice edited successfully", "Your changes are saved.")
-    }
-}
-
-/// Saves the open invoice where it already is, or as a new one.
-fn App.save(mut app: App, e: Event) {
-    let form = std.mem.take(mut app.form) ?? { return }
-    if !form.saving && app.store(form, e) {
-        form.saving = true
-        form.sent = form.edits
-    }
-    app.form = .Some(move form)
-}
-
-/// Sends the invoice to be stored. `false` when it can't be.
-fn App.store(mut app: App, form: Form, e: Event) -> bool {
-    if !form.issues.is_empty() {
-        app.dialog = .Errors
-        return false
-    }
-    let old: Option<invoice.Record> = if form.saved is .Some(place) && app.find(place) is .Some(r) { .Some(r.to_owned()) } else { .None }
-    // Invoices that already share a number may keep it.
-    let renumbered = if old is .Some(r) { r.invoice_fields.number() != form.invoice.number() } else { form.saved is .None }
-    if renumbered && app.number_used(form) {
-        app.bad("Failed to save invoice", "You already have an invoice numbered ${form.invoice.number()}. Change the serial number.")
-        return false
-    }
-    if form.saved is .Some(place) {
-        if place.storage is .Server {
-            let edit = invoice.Edited { invoice_fields: form.invoice.clone(), from: form.from.clone(), revision: form.revision.clone() }
-            app.http("PUT /api/invoices/${place.id}", std.json.encode(edit), "saved", form.key)
-            return true
-        }
-        let r = old ?? {
-            app.bad("Failed to save invoice", "It's no longer in this browser.")
-            return false
-        }
-        r.invoice_fields = form.invoice.clone()
-        r.updated_at = e.now
-        r.revision = form.revision.clone()
-        app.keep(LocalSave { from: form.from.clone(), record: move r }, "saved", form.key)
-    } else if app.target() is .Server {
-        let new = invoice.NewInvoice { id: form.key.clone(), revision: form.revision.clone(), invoice_fields: form.invoice.clone() }
-        app.http("POST /api/invoices", std.json.encode(new), "saved", form.key)
-    } else {
-        let r = invoice.Record { id: form.key.clone(), storage: .Local, invoice_fields: form.invoice.clone(), created_at: e.now, updated_at: e.now, revision: form.revision.clone() }
-        app.keep(LocalSave { from: .None, record: move r }, "saved", form.key)
-    }
-    true
-}
-
-/// Typing and buttons on the invoice form and the default details.
-fn App.on_form(mut app: App, e: Event) -> bool {
-    if after(e.key, "defaults.") is .Some(path) {
-        match e.name {
-            "field" => set_party(mut app.defaults.company_details, mut app.defaults.client_details, path, e.value)
-            "add" => add_party_row(mut app.defaults.company_details, mut app.defaults.client_details, path)
-            "remove" => remove_party_row(mut app.defaults.company_details, mut app.defaults.client_details, path)
-            _ => return false
-        }
-        return true
-    }
-    match e.name {
-        "view" => { app.view = match e.value { "form" => .Form, "preview" => .Preview, _ => .Both } }
-        "field" | "add" | "remove" | "move" => {
-            let form = std.mem.take(mut app.form) ?? { return true }
-            match e.name {
-                "field" => form.set(e.key, e.value)
-                "add" => form.add_row(e.key)
-                "remove" => form.remove_row(e.key)
-                _ => form.move_item(std.num.parse_u64(e.key) ?? 0, std.num.parse_u64(e.value) ?? 0)
-            }
-            app.form = .Some(move form)
-            app.draw_soon("300")
-        }
-        "preview" => app.draw(e.name)
-        "view-pdf" | "download-pdf" | "download-png" => {
-            app.draw(e.name)
-            let changed = if app.form is .Some(form) { form.issues.is_empty() && (form.saved is .None || form.unsaved()) } else { false }
-            if e.name != "view-pdf" && changed && e.key != "again" { app.save(e) }
-        }
-        "save" => app.save(e)
-        "defaults.save" => {
-            app.defaults.updated_at = e.now
-            app.put(DEFAULTS, std.json.encode(app.defaults), "defaults.saved", "")
-        }
-        _ => return false
-    }
-    true
-}
-
-/// Draws the invoice for the preview or a file. Fonts it lacks are fetched first, and the same
-/// event then comes back with the key `again`.
-fn App.draw(mut app: App, what: str) {
-    let .Some(form) = app.form else { return }
-    if !form.issues.is_empty() {
-        if what != "preview" { app.dialog = .Errors }
-        return
-    }
-    let doc = paper.render(form.invoice, mut app.fonts)
-    if !app.fonts.wanted.is_empty() {
-        app.run(Command { name: "fonts", key: std.text.join(app.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
-        return
-    }
-    app.clipped = doc.clipped
-    match what {
-        "view-pdf" | "download-pdf" => {
-            app.file = doc.pdf(app.fonts)
-            app.run(Command { name: "pdf", key: what.clone(), value: form.invoice.file_name("pdf") })
-        }
-        _ => {
-            for i in 0..doc.pages.len() { app.pages.push(doc.svg(i, app.fonts, "p$i-")) }
-            app.run(Command { name: if what == "preview" { "show" } else { "png" }, value: form.invoice.file_name("png") })
-        }
-    }
+    app.editor.close()
+    if route is .Edit(place) && fetch_invoice(place) is .Some(ask) { app.commands.push(ask.clone().then("opened", place.id)) }
 }

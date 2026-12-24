@@ -60,11 +60,11 @@ fn App.sidebar(app: App) -> str {
         out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name</a>")
     }
     out.push("</nav><div class=\"sidebar-foot\"><a class=\"source\" href=\"https://github.com/legions-developer/invoicely\" target=\"_blank\" rel=\"noreferrer noopener\">${icon("github")}Built on Invoicely</a>")
-    if app.user is .Some(u) {
+    if app.library.user is .Some(u) {
         let who = "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span><span class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></span>${icon("chevrons-up-down")}"
         out.push(menu("user-menu", "ghost user", who, "Your account", menu_item("sign-out", "", "log-out", "Log out")))
-    } else if app.me is .Ready {
-        if app.can_sign_in {
+    } else if app.library.me is .Ready {
+        if app.library.can_sign_in {
             out.push("<div class=\"login-card\"><strong>Login</strong><p>Login to your account to save your data and access your data anywhere</p>${button("", "login", "", "Login")}</div>")
         } else {
             out.push("<p class=\"note\">Your invoices are kept in this browser.</p>")
@@ -88,14 +88,14 @@ fn initials(name: str, email: str) -> str {
 }
 
 fn App.modal(app: App, picture: str, title: str, text: str, body: str, foot: str) -> str {
-    let close = when(!app.busy, icon_button("ghost", "close", "", "x", "Close"))
-    "<dialog class=\"modal\" data-modal aria-labelledby=\"modal-title\"><form data-submit=\"${if app.dialog is .Item { "item.done" } else { "confirm" }}\"><header>${icon(picture)}<div><h2 id=\"modal-title\">$title</h2><p>$text</p></div>$close</header><div class=\"modal-body\">$body</div>${when(!foot.is_empty(), "<footer>$foot</footer>")}</form></dialog>"
+    let close = when(!app.prompt.busy, icon_button("ghost", "close", "", "x", "Close"))
+    "<dialog class=\"modal\" data-modal aria-labelledby=\"modal-title\"><form data-submit=\"${if app.prompt.dialog is .Item { "item.done" } else { "confirm" }}\"><header>${icon(picture)}<div><h2 id=\"modal-title\">$title</h2><p>$text</p></div>$close</header><div class=\"modal-body\">$body</div>${when(!foot.is_empty(), "<footer>$foot</footer>")}</form></dialog>"
 }
 
 /// The buttons under a dialog that does something.
 fn App.actions(app: App, look: str, label: str, allowed: bool) -> str {
-    let off = when(app.busy || !allowed, " disabled")
-    "<button type=\"button\" class=\"button outline\" data-on=\"close\"${when(app.busy, " disabled")}>Cancel</button><button type=\"submit\" class=\"button $look\"$off>${when(app.busy, icon("loader-circle"))}$label</button>"
+    let off = when(app.prompt.busy || !allowed, " disabled")
+    "<button type=\"button\" class=\"button outline\" data-on=\"close\"${when(app.prompt.busy, " disabled")}>Cancel</button><button type=\"submit\" class=\"button $look\"$off>${when(app.prompt.busy, icon("loader-circle"))}$label</button>"
 }
 
 fn id_field(place: Place) -> str {
@@ -103,12 +103,12 @@ fn id_field(place: Place) -> str {
 }
 
 fn App.dialog_view(app: App) -> str {
-    match app.dialog {
+    match app.prompt.dialog {
         .None => ""
         .Login => app.modal("fingerprint", "Welcome back!", "Login with your google account to continue", "<a class=\"google\" href=\"/api/auth/google?back=/dashboard\"><img class=\"when-light\" src=\"/social/google-login-btn-light.svg\" alt=\"Continue with Google\"><img class=\"when-dark\" src=\"/social/google-login-btn-dark.svg\" alt=\"Continue with Google\"></a>", "")
         .Errors => {
             let body = "<ul class=\"issues\">"
-            if app.form is .Some(form) {
+            if app.editor.form is .Some(form) {
                 for i in form.issues { body.push("<li><p>${esc(i.message)}</p><code>${esc(i.path.replace(".", "/"))}</code></li>") }
             }
             body.push("</ul>")
@@ -116,7 +116,7 @@ fn App.dialog_view(app: App) -> str {
         }
         .Import => app.modal("inbox-arrow-down", "Import Invoice", "Click on an invoice to import the data", app.import_view(), "")
         .Item => {
-            let d = app.draft
+            let d = app.prompt.draft
             let editing = d.row is .Some(_)
             let body = Input { label: "Item Name", path: "name", value: d.name.clone(), placeholder: "Item Name", event: "item.field" }.view([])
             body.push(below(issue_at(d.issues, "item.name"), ""))
@@ -131,7 +131,7 @@ fn App.dialog_view(app: App) -> str {
             app.modal(if editing { "box" } else { "box-plus" }, if editing { "Edit Item" } else { "Add Item" }, if editing { "Change this item" } else { "Add an item to the invoice" }, body, app.actions("", if editing { "Save Item" } else { "Add Item" }, true))
         }
         .Pick(kind) => app.modal("image-sparkle", "Select ${kind.name()}", "Select an image from your assets", app.pick_view(kind), "")
-        .Draw => app.modal("signature", "Draw your signature", "Sign in the box below", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.busy, " disabled")}>Save Signature</button>")
+        .Draw => app.modal("signature", "Draw your signature", "Sign in the box below", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.prompt.busy, " disabled")}>Save Signature</button>")
         .Status(place, status, refused) => {
             let body = id_field(place)
             let options = ""
@@ -141,7 +141,7 @@ fn App.dialog_view(app: App) -> str {
         }
         .Move(place) => {
             let (title, text) = app.move_advice()
-            app.modal("database", "Move to server", "Save this invoice to your account and remove it from this browser.", "${alert("", title, text)}${id_field(place)}", app.actions("", "Move to server", app.syncs()))
+            app.modal("database", "Move to server", "Save this invoice to your account and remove it from this browser.", "${alert("", title, text)}${id_field(place)}", app.actions("", "Move to server", app.library.syncs()))
         }
         .Delete(place) => {
             let from: str = if place.storage is .Server { "your account" } else { "this browser" }
@@ -155,8 +155,8 @@ fn App.dialog_view(app: App) -> str {
 }
 
 fn App.move_advice(app: App) -> (str, str) {
-    if app.me is .Waiting { return ("Checking your account", "Please wait while we check whether server storage is enabled.") }
-    if app.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync in Settings to move this invoice to your account.") }
-    if !app.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in Settings to move this invoice to your account.") }
+    if app.library.me is .Waiting { return ("Checking your account", "Please wait while we check whether server storage is enabled.") }
+    if app.library.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync in Settings to move this invoice to your account.") }
+    if !app.library.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in Settings to move this invoice to your account.") }
     ("Your local copy stays safe", "The local copy is removed only after the server confirms it has saved your invoice, including its images, status, and payment date.")
 }

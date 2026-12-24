@@ -1,0 +1,145 @@
+/// Asking for things to be fetched, saved and deleted. This is the only file that knows how each of
+/// the two places is reached: the browser's own database by `store.js`, the account by the API. The
+/// answer to either is the same, and comes back as the event that `Command.then` names.
+namespace web
+
+const INVOICES: str = "inv_invoices"
+const IMAGES: str = "inv_images"
+const DEFAULTS: str = "inv_default_details"
+
+/// An invoice for this browser to keep. It's refused when the one it replaces isn't `from`.
+@derive(std.Json)
+struct LocalSave { from: Option<str>, record: invoice.Record }
+
+/// A picture as this browser stores it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct LocalPicture {
+    id: str
+    @std.Json(rename: "type")
+    kind: str
+    created_at: i64 = 0
+    base64: str
+}
+
+/// The command, with the event its answer comes back as, and what that event's key will be.
+fn Command.then(move c: Command, event: str, tag: str) -> Command { Command { then: event.clone(), tag: tag.clone(), ..c } }
+
+fn http(request: str, body: str) -> Command { Command { name: "http", key: request.clone(), value: body.clone() } }
+
+fn keep(move save: LocalSave) -> Command { Command { name: "db.save", key: INVOICES, value: std.json.encode(save) } }
+
+fn drop_from(store: str, id: str) -> Command { Command { name: "db.delete", key: store.clone(), value: id.clone() } }
+
+fn list_invoices(storage: invoice.Storage) -> Command {
+    match storage {
+        .Local => Command { name: "db.invoices", key: INVOICES }
+        .Server => http("GET /api/invoices", "")
+    }
+}
+
+fn list_pictures(storage: invoice.Storage) -> Command {
+    match storage {
+        .Local => Command { name: "db.all", key: IMAGES }
+        .Server => http("GET /api/images", "")
+    }
+}
+
+/// An invoice with its pictures. There's nothing to fetch for one in this browser: `Library` holds
+/// those whole, while the account's list leaves the pictures out.
+fn fetch_invoice(place: Place) -> Option<Command> {
+    if place.storage is .Server { .Some(http("GET /api/invoices/${place.id}", "")) } else { .None }
+}
+
+/// The picture as a data URL, unless that's what `url` already is.
+fn fetch_picture(p: Picture) -> Option<Command> {
+    if p.storage is .Server { .Some(Command { name: "image", key: p.url.clone() }) } else { .None }
+}
+
+/// Stores the invoice in `form` as a new one.
+fn save_new(storage: invoice.Storage, form: Form, now: i64) -> Command {
+    let (id, revision, fields) = (form.key.clone(), form.revision.clone(), form.invoice.clone())
+    match storage {
+        .Local => keep(LocalSave { from: .None, record: invoice.Record { id: move id, storage: .Local, invoice_fields: move fields, created_at: now, updated_at: now, revision: move revision } })
+        .Server => http("POST /api/invoices", std.json.encode(invoice.NewInvoice { id: move id, revision: move revision, invoice_fields: move fields }))
+    }
+}
+
+/// Stores the invoice in `form` over the one at `place`, which is `old` as far as it's known. None
+/// when it's no longer there.
+fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i64) -> Option<Command> {
+    let (from, revision, fields) = (form.from.clone(), form.revision.clone(), form.invoice.clone())
+    match place.storage {
+        .Local => {
+            let r = old ?? { return .None }
+            r.invoice_fields = move fields
+            r.updated_at = now
+            r.revision = move revision
+            .Some(keep(LocalSave { from: move from, record: move r }))
+        }
+        .Server => .Some(http("PUT /api/invoices/${place.id}", std.json.encode(invoice.Edited { invoice_fields: move fields, from: move from, revision: move revision })))
+    }
+}
+
+/// `revision` is a fresh id that names this change.
+fn save_status(move r: invoice.Record, status: invoice.Status, now: i64, revision: str) -> Command {
+    match r.storage {
+        .Local => {
+            let from = r.revision.clone()
+            r.status = status
+            r.paid_at = if status is .Success { .Some(now) } else { .None }
+            r.updated_at = now
+            r.revision = revision.clone()
+            keep(LocalSave { from: .Some(from), record: move r })
+        }
+        .Server => http("PUT /api/invoices/${r.id}/status", std.json.encode(invoice.NewStatus { status }))
+    }
+}
+
+/// Adds one of this browser's invoices to the account. It keeps its id, so that trying again after a
+/// lost answer doesn't add it twice.
+fn copy_to_account(r: invoice.Record) -> Command {
+    http("POST /api/invoices", std.json.encode(invoice.NewInvoice {
+        id: r.id.clone()
+        revision: if r.revision.is_empty() { r.id.clone() } else { r.revision.clone() }
+        invoice_fields: r.invoice_fields.clone()
+        status: r.status
+        created_at: .Some(r.created_at)
+        paid_at: r.paid_at
+    }))
+}
+
+fn delete_invoice(place: Place) -> Command {
+    match place.storage {
+        .Local => drop_from(INVOICES, place.id)
+        .Server => http("DELETE /api/invoices/${place.id}", "")
+    }
+}
+
+/// `id` is a fresh one, for a picture kept in this browser. The server chooses its own.
+fn save_picture(storage: invoice.Storage, kind: invoice.ImageKind, url: str, id: str, now: i64) -> Command {
+    match storage {
+        .Local => Command { name: "db.put", key: IMAGES, value: std.json.encode(LocalPicture { id: id.clone(), kind: kind.name(), created_at: now, base64: url.clone() }) }
+        .Server => http("POST /api/images", std.json.encode(invoice.NewImage { kind: kind.name(), url: url.clone() }))
+    }
+}
+
+fn delete_picture(place: Place) -> Command {
+    match place.storage {
+        .Local => drop_from(IMAGES, place.id)
+        .Server => http("DELETE /api/images/${place.id}", "")
+    }
+}
+
+/// Default details are only ever kept in this browser.
+fn list_defaults() -> Command { Command { name: "db.all", key: DEFAULTS } }
+
+fn save_defaults(d: Defaults) -> Command { Command { name: "db.put", key: DEFAULTS, value: std.json.encode(d) } }
+
+/// Deletes everything in one place. For the account that's the account itself.
+fn erase(storage: invoice.Storage) -> Command {
+    match storage {
+        .Local => Command { name: "db.clear" }
+        .Server => http("DELETE /api/me", "")
+    }
+}

@@ -5,11 +5,11 @@ fn App.dashboard_view(app: App) -> str {
     let out = "<div class=\"page-body dashboard\"><header class=\"dash-head\"><div><h1>Dashboard</h1><p>Collections, outstanding invoices, and client activity.</p></div>${button("outline", "refresh", "", "${icon("file-refresh")}Refresh")}<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a></header>"
     let trouble = app.trouble()
     if !trouble.is_empty() { out.push(alert("warn", "Some invoice data is unavailable", trouble)) }
-    if !app.records_settled() {
+    if !app.library.records_settled() {
         out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
         return out
     }
-    let sets = invoice.dashboard(app.records(), app.today, app.months, 5)
+    let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
             empty("dashboard", "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
@@ -37,16 +37,16 @@ fn App.dashboard_view(app: App) -> str {
     }
     out.push("</section>")
     out.push(clients_view(f))
-    out.push("<footer class=\"dash-foot\"><p>${if app.user is .Some(_) { "Includes invoices on this device and in your account." } else { "Showing invoices on this device. Sign in to include your saved invoices." }} Amounts are reported separately for each currency.</p><a href=\"/invoices\">View invoices${icon("arrow-up-right")}</a></footer></div>")
+    out.push("<footer class=\"dash-foot\"><p>${if app.library.user is .Some(_) { "Includes invoices on this device and in your account." } else { "Showing invoices on this device. Sign in to include your saved invoices." }} Amounts are reported separately for each currency.</p><a href=\"/invoices\">View invoices${icon("arrow-up-right")}</a></footer></div>")
     out
 }
 
 fn App.trouble(app: App) -> str {
     let out = ""
-    if app.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
-    if app.local_state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
-    if app.server_state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
-    if !app.unreadable().is_empty() { out.push("${app.unreadable()} ") }
+    if app.library.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
+    if app.library.local.state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
+    if app.library.server.state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
+    if !app.library.unreadable().is_empty() { out.push("${app.library.unreadable()} ") }
     if !out.is_empty() { out.push("Figures may be incomplete or out of date. Use Refresh to try again.") }
     out
 }

@@ -45,7 +45,8 @@ pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>, revision: str,
 pub fn Form.unsaved(form: Form) -> bool { form.saving || form.edits != form.kept }
 
 /// Takes over another invoice, but not its number: each number is used once.
-pub fn Form.fill(mut form: Form, move inv: invoice.Invoice) {
+pub fn Form.fill(mut form: Form, from: invoice.Invoice) {
+    let inv = from.clone()
     inv.invoice_details.prefix = form.invoice.invoice_details.prefix.clone()
     inv.invoice_details.serial_number = form.invoice.invoice_details.serial_number.clone()
     form.rates = rates_of(inv)
@@ -198,6 +199,12 @@ pub fn Form.remove_row(mut form: Form, path: str) {
     } else {
         remove_party_row(mut form.invoice.company_details, mut form.invoice.client_details, path)
     }
+    form.changed()
+}
+
+/// Replaces the item at `row`, or adds one when there's no such row.
+pub fn Form.set_item(mut form: Form, row: Option<u64>, item: invoice.Item) {
+    if row is .Some(i) && i < form.invoice.items.len() { form.invoice.items[i] = item.clone() } else { form.invoice.items.push(item.clone()) }
     form.changed()
 }
 

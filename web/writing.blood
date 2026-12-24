@@ -1,0 +1,198 @@
+/// Writing an invoice: opening it, typing, saving and drawing it. `editor.blood` is how it looks.
+namespace web
+
+@derive(Copy)
+pub enum View { Form, Preview, Both }
+
+pub struct Editor {
+    pub form: Option<Form> = .None
+    /// The invoice in the address couldn't be found or loaded.
+    pub lost: Option<str> = .None
+    pub view: View = .Both
+    /// Some of the invoice doesn't fit on its page.
+    pub clipped: bool = false
+    pub fonts: paper.Library = paper.Library.new()
+}
+
+/// Closes the invoice. How it was looked at, and the fonts, stay for the next one.
+fn Editor.close(mut ed: Editor) {
+    ed.form = .None
+    ed.lost = .None
+    ed.clipped = false
+}
+
+/// Whether `key` names the open form, for an answer to something a form asked for.
+fn Editor.holds(ed: Editor, key: str) -> bool { if ed.form is .Some(form) { form.key == key } else { false } }
+
+/// Has the page ask for a new drawing after `delay` milliseconds.
+fn redraw(delay: str) -> Command { Command { name: "later", key: "preview", value: delay.clone() } }
+
+/// Changes the open form, if there is one, and has it drawn again.
+fn App.change_form(mut app: App, delay: str, act: |mut Form| -> ()) {
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    act(mut form)
+    app.editor.form = .Some(move form)
+    app.commands.push(redraw(delay))
+}
+
+/// The invoice's own events. `false` when `e` isn't one.
+fn App.on_editor(mut app: App, e: Event) -> bool {
+    match e.name {
+        "opened" => {
+            // The answer to an address the reader has since left.
+            let here = if app.route is .Edit(p) { p.storage is .Server && p.id == e.key } else { false }
+            if !here || app.editor.form is .Some(_) { return true }
+            if e.read<invoice.Record>() is .Some(r) {
+                app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision)
+            } else {
+                app.editor.lost = .Some(if e.ok { "This invoice could not be read." } else { e.value.clone() })
+            }
+        }
+        "view" => { app.editor.view = match e.value { "form" => .Form, "preview" => .Preview, _ => .Both } }
+        "field" => app.change_form("300") { form => form.set(e.key, e.value) }
+        "add" => app.change_form("300") { form => form.add_row(e.key) }
+        "remove" => app.change_form("300") { form => form.remove_row(e.key) }
+        "move" => app.change_form("300") { form => form.move_item(std.num.parse_u64(e.key) ?? 0, std.num.parse_u64(e.value) ?? 0) }
+        "preview" => app.draw(e.name)
+        "view-pdf" | "download-pdf" | "download-png" => {
+            app.draw(e.name)
+            let changed = if app.editor.form is .Some(form) { form.issues.is_empty() && (form.saved is .None || form.unsaved()) } else { false }
+            if e.name != "view-pdf" && changed && e.key != "again" { app.save(e) }
+        }
+        "save" => app.save(e)
+        "saved" => app.on_saved(e)
+        _ => return false
+    }
+    true
+}
+
+/// Starts the form once everything it's filled from has arrived.
+fn App.settle(mut app: App) {
+    if app.editor.form is .Some(_) || app.editor.lost is .Some(_) { return }
+    if app.route is .Create {
+        if !app.library.records_settled() || app.library.defaults_state is .Waiting { return }
+        let inv = invoice.Invoice.starter(app.today)
+        let company = app.library.defaults.company_details
+        let client = app.library.defaults.client_details
+        if !company.name.is_empty() {
+            inv.company_details = invoice.Company { name: company.name.clone(), address: company.address.clone(), metadata: company.metadata.clone() }
+        }
+        if !client.name.is_empty() { inv.client_details = client.clone() }
+        let numbered = inv.numbered_after(app.library.records())
+        if app.library.records_missing() {
+            numbered.invoice_details.serial_number = ""
+            app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
+        }
+        app.edit(move numbered, .None, "")
+    }
+    let here: Option<Place> = if app.route is .Edit(place) && place.storage is .Local { .Some(place.clone()) } else { .None }
+    if here is .Some(place) && !(app.library.local.state is .Waiting) {
+        if app.library.find(place) is .Some(r) {
+            let inv = r.invoice_fields.clone()
+            let revision = r.revision.clone()
+            app.edit(move inv, here, revision)
+        } else {
+            app.editor.lost = .Some("Invoice not found! Please try again later.")
+        }
+    }
+}
+
+fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str) {
+    app.editor.form = .Some(Form.open(move inv, saved, revision, app.fresh))
+    app.commands.push(redraw("0"))
+}
+
+/// The answer to a save. The form it came from may be closed by now, or another one may be open.
+fn App.on_saved(mut app: App, e: Event) {
+    let stored = e.read<invoice.Record>()
+    if stored is .Some(r) { app.library.show(r, mut app.commands) }
+    let was_new = false
+    let mine = app.editor.holds(e.key)
+    if mine {
+        let form = std.mem.take(mut app.editor.form) ?? { return }
+        form.saving = false
+        if stored is .Some(r) {
+            was_new = form.saved is .None
+            form.saved = .Some(Place { storage: r.storage, id: r.id.clone() })
+            form.from = .Some(r.revision.clone())
+            form.revision = app.fresh.clone()
+            form.kept = form.sent
+        }
+        app.editor.form = .Some(move form)
+    }
+    let .Some(r) = stored else {
+        if mine && e.code == invoice.CHANGED {
+            app.prompt.dialog = .Conflict
+            app.load_local()
+        } else {
+            app.bad("Failed to save invoice", if e.ok { "The answer could not be read. Try again." } else { e.value.clone() })
+        }
+        return
+    }
+    if !mine {
+        app.good("Invoice saved successfully", r.invoice_fields.number())
+    } else if was_new {
+        app.good("Invoice saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
+        app.go("/edit/${Place { storage: r.storage, id: r.id.clone() }.key()}")
+    } else {
+        app.good("Invoice edited successfully", "Your changes are saved.")
+    }
+}
+
+/// Saves the open invoice where it already is, or as a new one.
+fn App.save(mut app: App, e: Event) {
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    if !form.saving && app.store(form, e) {
+        form.saving = true
+        form.sent = form.edits
+    }
+    app.editor.form = .Some(move form)
+}
+
+/// Sends the invoice to be stored. `false` when it can't be.
+fn App.store(mut app: App, form: Form, e: Event) -> bool {
+    if !form.issues.is_empty() {
+        app.prompt.dialog = .Errors
+        return false
+    }
+    let old: Option<invoice.Record> = if form.saved is .Some(place) && app.library.find(place) is .Some(r) { .Some(r.to_owned()) } else { .None }
+    // Invoices that already share a number may keep it.
+    let renumbered = if old is .Some(r) { r.invoice_fields.number() != form.invoice.number() } else { form.saved is .None }
+    if renumbered && app.library.number_used(form) {
+        app.bad("Failed to save invoice", "You already have an invoice numbered ${form.invoice.number()}. Change the serial number.")
+        return false
+    }
+    let ask: Option<Command> = if form.saved is .Some(place) { save_edit(place, move old, form, e.now) } else { .Some(save_new(app.library.target(), form, e.now)) }
+    let command = ask ?? {
+        app.bad("Failed to save invoice", "It's no longer in this browser.")
+        return false
+    }
+    app.commands.push(command.then("saved", form.key))
+    true
+}
+
+/// Draws the invoice for the preview or a file. Fonts it lacks are fetched first, and the same
+/// event then comes back with the key `again`.
+fn App.draw(mut app: App, what: str) {
+    let .Some(form) = app.editor.form else { return }
+    if !form.issues.is_empty() {
+        if what != "preview" { app.prompt.dialog = .Errors }
+        return
+    }
+    let doc = paper.render(form.invoice, mut app.editor.fonts)
+    if !app.editor.fonts.wanted.is_empty() {
+        app.commands.push(Command { name: "fonts", key: std.text.join(app.editor.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
+        return
+    }
+    app.editor.clipped = doc.clipped
+    match what {
+        "view-pdf" | "download-pdf" => {
+            app.file = doc.pdf(app.editor.fonts)
+            app.commands.push(Command { name: "pdf", key: what.clone(), value: form.invoice.file_name("pdf") })
+        }
+        _ => {
+            for i in 0..doc.pages.len() { app.pages.push(doc.svg(i, app.editor.fonts, "p$i-")) }
+            app.commands.push(Command { name: if what == "preview" { "show" } else { "png" }, value: form.invoice.file_name("png") })
+        }
+    }
+}

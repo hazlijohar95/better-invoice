@@ -2,25 +2,25 @@
 namespace web
 
 fn App.editor_view(app: App) -> str {
-    if app.lost is .Some(why) {
+    if app.editor.lost is .Some(why) {
         return empty("file-alert", "Error Occured!", why, "<a class=\"button\" href=\"/invoices\">View invoices</a>")
     }
-    let .Some(form) = app.form else {
+    let .Some(form) = app.editor.form else {
         return if app.route is .Create {
             empty("loader-circle", "Preparing invoice...", "Please wait while we set up your next invoice number.", "")
         } else {
             empty("loader-circle", "Fetching invoice...", "Please wait while we fetch the invoice.", "")
         }
     }
-    let view: str = match app.view { .Form => "form", .Preview => "preview", .Both => "both" }
-    "<div class=\"editor\" data-view=\"$view\"><div class=\"toolbar\">${app.toolbar(form)}</div><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}</div><div class=\"paper-side\">${when(app.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
+    let view: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
+    "<div class=\"editor\" data-view=\"$view\"><div class=\"toolbar\">${app.toolbar(form)}</div><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
 }
 
 fn App.toolbar(app: App, form: Form) -> str {
     let n = form.issues.len()
     let out = "<button type=\"button\" class=\"button ${if n > 0 { "danger shake" } else { "secondary" }}\" data-on=\"errors\"${when(n == 0, " disabled")}>${icon("file-alert")}<span>Errors${when(n > 0, " ($n)")}</span></button>"
     out.push(button("outline", "import", "", "${icon("inbox-arrow-down")}<span>Import</span>"))
-    let chosen: str = match app.view { .Form => "form", .Preview => "preview", .Both => "both" }
+    let chosen: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
     out.push(picker("view", "", "What to show", "${option("form", "Form", chosen)}${option("preview", "Preview", chosen)}${option("both", "Both", chosen)}"))
     let items = "${menu_item("save", "", "inbox-arrow-down", "Save Invoice")}${menu_item("view-pdf", "", "eye-scanner", "View PDF")}${menu_item("download-pdf", "", "file-download", "Download PDF")}${menu_item("download-png", "", "image-sparkle", "Download PNG")}"
     out.push(menu("download-menu", "", "${icon(if form.saving { "loader-circle" } else { "inbox-arrow-down" })}<span>${if form.saving { "Saving" } else { "Download" }}</span>", "Save or download", items))
@@ -136,7 +136,7 @@ fn App.pick_view(app: App, kind: invoice.ImageKind) -> str {
     let out = app.add_picture(kind)
     for storage in [invoice.Storage.Server, invoice.Storage.Local] {
         let tiles = ""
-        for p in app.pictures {
+        for p in app.library.pictures {
             if p.kind == kind && p.storage == storage {
                 tiles.push("<button type=\"button\" class=\"tile\" data-on=\"picked\" data-key=\"${storage.name()}/${esc(p.id)}\"><img src=\"${esc(p.url)}\" alt=\"A saved ${kind.name()}\" loading=\"lazy\"></button>")
             }
@@ -148,7 +148,7 @@ fn App.pick_view(app: App, kind: invoice.ImageKind) -> str {
 }
 
 fn App.add_picture(app: App, kind: invoice.ImageKind) -> str {
-    let where: str = if app.syncs() { "your account" } else { "this browser" }
+    let where: str = if app.library.syncs() { "your account" } else { "this browser" }
     let out = "<div class=\"add-picture\"><label class=\"button outline\">${icon("upload")}Upload ${kind.name()}<input type=\"file\" accept=\"image/png,image/jpeg\" data-file=\"upload\" data-key=\"${kind.name()}\"></label>"
     if kind is .Signature { out.push(button("outline", "draw", "", "${icon("pen-line")}Draw signature")) }
     out.push("<small>PNG or JPG, up to ${kind.limit() / 1000} KB. Saved in $where.</small></div>")

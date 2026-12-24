@@ -59,7 +59,7 @@ fn compare(a: invoice.Record, b: invoice.Record, by: str) -> Ordering {
 }
 
 fn App.shown(app: App) -> Vec<view invoice.Record> {
-    let rows = app.records()
+    let rows = app.library.records()
     rows.retain({ r => app.filter.keeps(r) })
     rows.sort_by { a, b => if app.filter.descending { compare(b, a, app.filter.sort) } else { compare(a, b, app.filter.sort) } }
     rows
@@ -101,19 +101,13 @@ fn page_button(event: str, label: str, to: u64, on: bool) -> str {
     "<button type=\"button\" class=\"button outline xs\" data-on=\"$event\" data-key=\"$to\"${when(!on, " disabled")}>$label</button>"
 }
 
-fn App.unreadable(app: App) -> str {
-    let n = app.local_unreadable + app.server_unreadable
-    if n == 0 { return "" }
-    "${plural(n, "saved invoice", "saved invoices")} can't be read, so ${if n == 1 { "it isn't" } else { "they aren't" }} listed or counted."
-}
-
 fn App.invoices_view(app: App) -> str {
     let out = "<div class=\"page-body\">"
-    if app.server_state is .Failed || app.me is .Failed {
+    if app.library.server.state is .Failed || app.library.me is .Failed {
         out.push(alert("bad", "Server Fetch Failed!", "We were unable to fetch your invoices from the server. ${button("danger xs", "refresh", "", "Retry")}"))
     }
-    if app.local_state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
-    if !app.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.unreadable())) }
+    if app.library.local.state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
+    if !app.library.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.library.unreadable())) }
     out.push(app.filters())
     out.push("<div class=\"table-wrap\"><table><thead><tr>${app.column("", "Storage")}${app.column("", "Serial No")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("", "Status")}${app.column("date", "Invoice Date")}${app.column("created", "Created At")}${app.column("paid", "Paid At")}${app.column("", "Actions")}</tr></thead><tbody>")
     let rows = app.shown()
@@ -121,7 +115,7 @@ fn App.invoices_view(app: App) -> str {
     for i in start..end { out.push(row_view(rows[i])) }
     out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
     if rows.is_empty() {
-        if !app.records_settled() {
+        if !app.library.records_settled() {
             out.push(empty("loader-circle", "Loading invoices...", "", ""))
         } else if app.filter.active() {
             out.push(empty("search", "No invoices match", "Change or clear the filters to see more.", ""))
@@ -143,15 +137,15 @@ fn row_view(r: invoice.Record) -> str {
 }
 
 fn App.import_view(app: App) -> str {
-    let rows = app.records()
-    if rows.is_empty() { return empty("versions", if app.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
+    let rows = app.library.records()
+    if rows.is_empty() { return empty("versions", if app.library.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
     rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
     let out = "<ul class=\"import\">"
-    let (start, end) = page_of(rows, app.import_page)
+    let (start, end) = page_of(rows, app.prompt.page)
     for i in start..end {
         let r = rows[i]
         let d = r.invoice_fields.invoice_details
-        out.push("<li><button type=\"button\" data-on=\"import.pick\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
+        out.push("<li><button type=\"button\" data-on=\"import.pick\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
     out.push("</ul>${pager("import.page", start, end, rows.len())}")
     out
