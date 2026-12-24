@@ -13,7 +13,7 @@ fn App.editor_view(app: App) -> str {
         }
     }
     let view: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
-    "<div class=\"editor\" data-view=\"$view\"><div class=\"toolbar\">${app.toolbar(form)}</div><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
+    "<div class=\"editor\" data-view=\"$view\"><div class=\"toolbar\">${app.toolbar(form)}</div><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}${app.papers_fold(form)}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
 }
 
 fn App.toolbar(app: App, form: Form) -> str {

@@ -6,6 +6,7 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0002_pictures.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0004_documents.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0005_document_details.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY)")?
 }
 
@@ -387,6 +388,12 @@ fn put_file(who: str, id: str, name: str, size: i64) -> http.Response needs { ht
 
 fn document_in(r: http.Response) -> invoice.Document fails { std.json.Bad } { std.json.decode<invoice.Document>(body_text(r))? }
 
+/// Changes documents, given as JSON strings with commas between, and gives the first as it is now.
+fn change(who: str, ids: str, edit: str) -> invoice.Document needs { http.App } fails { std.json.Bad } {
+    let all = std.json.decode<Vec<invoice.Document>>(body_text(http.call(.Put, "/api/documents", who, "{\"ids\":[$ids],\"edit\":$edit}")))?
+    all[0].clone()
+}
+
 fn kept() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM kept".scalar<i64>()? }
 
 fn header_of(r: http.Response, name: str) -> str {
@@ -409,9 +416,9 @@ test "a document is kept, listed, described, sent back and deleted" {
         assert put_file(who, "pdf1", "other.pdf", 44_940).status == 200
         assert std.json.decode<Vec<invoice.Document>>(body_text(http.call(.Get, "/api/documents", who)))?.len() == 1
 
-        let edited = document_in(http.call(.Put, "/api/documents/pdf1", who, r#"{"title":" March \n bill ","category":"bill"}"#))?
+        let edited = change(who, r#""pdf1""#, r#"{"title":" March \n bill ","category":"bill"}"#)?
         assert edited.title == "March   bill" && edited.category == "bill" && edited.summary == ""
-        let again = document_in(http.call(.Put, "/api/documents/pdf1", who, r#"{"summary":"Paid","category":"nonsense"}"#))?
+        let again = change(who, r#""pdf1""#, r#"{"summary":"Paid","category":"nonsense"}"#)?
         assert again.title == "March   bill" && again.summary == "Paid" && again.category == ""
 
         let file = http.call(.Get, "/api/documents/pdf1/file", who)
@@ -436,7 +443,9 @@ test "one person can't reach another's documents, even under the same id" {
         assert put_file(ada, "pdf1", "ada.pdf", 10).status == 201
         assert http.call(.Get, "/api/documents/pdf1/file", eve).status == 404
         assert http.call(.Get, "/api/documents/pdf1/thumb", eve).status == 404
-        assert http.call(.Put, "/api/documents/pdf1", eve, r#"{"title":"mine"}"#).status == 404
+        assert http.call(.Put, "/api/documents", eve, r#"{"ids":["pdf1"],"edit":{"title":"mine"}}"#).status == 404
+        assert http.call(.Get, "/api/documents/pdf1/text", eve).status == 404
+        assert http.call(.Put, "/api/documents/pdf1/text", eve, r#"{"text":"mine"}"#).status == 404
         assert http.call(.Put, "/api/documents/pdf1/thumb", "${eve}$SIZE_HEADER: 10\r\n").status == 404
         assert http.call(.Post, "/api/documents/delete", eve, r#"{"ids":["pdf1"]}"#).status == 204
         assert body_text(http.call(.Get, "/api/documents", eve)) == "[]"
@@ -517,5 +526,45 @@ test "a document's picture has to be a small picture" {
         assert kept()? == 3
         assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["pdf1","odd"]}"#).status == 204
         assert kept()? == 0
+    }
+}
+
+test "several documents are changed together, and only in what's given" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for id in ["a", "b"] { assert put_file(who, id, "$id.csv", 10).status == 201 }
+        let d = change(who, r#""a""#, r#"{"day":"2026-03-12","party":"Acme","amount":"1,250.50","currency":"MYR","invoice":"inv-1"}"#)?
+        assert d.day == "2026-03-12" && d.party == "Acme" && d.amount == "1250.50" && d.currency == "MYR" && d.invoice == "inv-1"
+        let both = std.json.decode<Vec<invoice.Document>>(body_text(http.call(.Put, "/api/documents", who, r#"{"ids":["a","b","gone"],"edit":{"category":"bill"}}"#)))?
+        assert both.len() == 2 && both[0].category == "bill" && both[1].category == "bill"
+        let after = change(who, r#""a""#, r#"{"amount":"lots","invoice":""}"#)?
+        assert after.amount == "1250.50" && after.party == "Acme" && after.invoice.is_empty()
+        assert http.call(.Put, "/api/documents", who, r#"{"ids":[],"edit":{}}"#).status == 422
+    }
+}
+
+fn find(who: str, q: str) -> str needs { http.App } { body_text(http.call(.Get, "/api/documents/search?q=$q", who)) }
+
+test "documents are found by their words, wherever those are" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for id in ["a", "b"] { assert put_file(who, id, "$id.csv", 10).status == 201 }
+        assert http.call(.Get, "/api/documents/a/text", who).status == 404
+        assert document_in(http.call(.Put, "/api/documents/a/text", who, r#"{"text":"ACME\u0000 Sdn Bhd\n100% paid_up"}"#))?.read
+        assert body_text(http.call(.Get, "/api/documents/a/text", who)) == r#"{"text":"ACME  Sdn Bhd\n100% paid_up"}"#
+        let _ = change(who, r#""a""#, r#"{"title":"March"}"#)?
+        assert find(who, "bhd%20march") == r#"{"ids":["a"]}"# && find(who, "csv") == r#"{"ids":["a","b"]}"#
+        assert find(who, "acme%20april") == r#"{"ids":[]}"#
+        // These mean themselves.
+        assert find(who, "100%25") == r#"{"ids":["a"]}"# && find(who, "d_u") == r#"{"ids":["a"]}"# && find(who, "p_i") == r#"{"ids":[]}"# && find(who, "%25csv") == r#"{"ids":[]}"#
+        assert http.call(.Get, "/api/documents/search?q=%20", who).status == 422
+        assert body_text(http.call(.Get, "/api/documents/search?q=csv", signed_in(true, "eve")?)) == r#"{"ids":[]}"#
+        // Text that's read again takes the place of the first.
+        assert http.call(.Put, "/api/documents/a/text", who, r#"{"text":"other"}"#).status == 200
+        assert find(who, "acme") == r#"{"ids":[]}"#
+        assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["a"]}"#).status == 204
+        assert sql"SELECT count(*) FROM document_texts".scalar<i64>()? == 0
     }
 }

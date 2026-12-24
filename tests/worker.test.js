@@ -180,3 +180,20 @@ test("nothing is swept up when most files seem to have no document", async () =>
   await sweep(2)
   assert.deepEqual(await stored(), ["documents/ada/one"])
 })
+
+test("documents are changed together and found by their text in Postgres", async () => {
+  for (const id of ["one", "two"]) assert.equal((await add("ada", id, id)).status, 201)
+  const put = (who, path, value) => call(who, "PUT", path, { type: "application/json", body: JSON.stringify(value) })
+  const changed = await (await put("ada", "", { ids: ["one", "two"], edit: { party: "Kedai Ñandú", amount: "12.50" } })).json()
+  assert.deepEqual(changed.map((d) => [d.party, d.amount, d.read]), Array(2).fill(["Kedai Ñandú", "12.50", false]))
+  assert.equal((await (await put("ada", "/one/text", { text: "Paid 100% to a_b\\c" })).json()).read, true)
+
+  const find = async (who, q) => (await (await call(who, "GET", `/search?${new URLSearchParams({ q })}`)).json()).ids
+  assert.deepEqual(await find("ada", "ñandú 12.5"), ["one", "two"])
+  for (const q of ["100%", "a_b", "b\\c", "PAID kedai"]) assert.deepEqual(await find("ada", q), ["one"], q)
+  for (const q of ["a%c", "aab"]) assert.deepEqual(await find("ada", q), [], q)
+  assert.deepEqual(await find("eve", "paid"), [])
+
+  assert.equal((await remove("ada", "one")).status, 204)
+  assert.equal((await db.query("SELECT * FROM document_texts")).rows.length, 0)
+})

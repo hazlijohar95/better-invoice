@@ -136,16 +136,26 @@ fn row_view(r: invoice.Record) -> str {
     "<tr data-id=\"$key\"><td>${storage_badge(r.storage)}</td><td>$number</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</td><td>${badge("gray", "${icon("box")}${r.invoice_fields.items.len()}")}</td><td>${status_badge(r.status)}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td class=\"row-actions\"><a class=\"button secondary xs\" href=\"/edit/$key\">View</a>${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
 }
 
-fn App.import_view(app: App) -> str {
+/// The search field above a list in a dialog.
+fn App.find_field(app: App, hint: str) -> str {
+    "<input type=\"search\" data-input=\"find\" value=\"${esc(app.prompt.find)}\" placeholder=\"$hint\" aria-label=\"$hint\">"
+}
+
+/// Every saved invoice, to choose one from. A click on it is `event`.
+fn App.choose_invoice(app: App, event: str) -> str {
     let rows = app.library.records()
     if rows.is_empty() { return empty("versions", if app.library.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
+    let filter = Filter { text: app.prompt.find.clone() }
+    rows.retain({ r => filter.keeps(r) })
     rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
-    let out = "<ul class=\"import\">"
+    let out = app.find_field("Search number or client")
+    if rows.is_empty() { out.push(empty("search", "No invoices match", "", "")) }
+    out.push("<ul class=\"import\">")
     let (start, end) = page_of(rows, app.prompt.page)
     for i in start..end {
         let r = rows[i]
         let d = r.invoice_fields.invoice_details
-        out.push("<li><button type=\"button\" data-on=\"import.pick\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
+        out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
     out.push("</ul>${pager("import.page", start, end, rows.len())}")
     out

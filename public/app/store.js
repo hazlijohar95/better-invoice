@@ -5,7 +5,7 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 3)
+    const request = indexedDB.open("invoicelygg", 4)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
@@ -13,8 +13,8 @@ function open() {
         const store = db.createObjectStore(name, { keyPath: "id" })
         if (name !== "inv_default_details") store.createIndex("id", "id", { unique: true })
       }
-      // What's written about a document, and apart from it the file, so that listing stays quick.
-      for (const name of ["inv_documents", "inv_files"]) {
+      // What's written about a document, and apart from it the file and its text, so that listing stays quick.
+      for (const name of ["inv_documents", "inv_files", "inv_texts"]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
     }
@@ -58,45 +58,73 @@ export async function everything() {
   return { invoices, images, defaultDetails, documents }
 }
 
-/** Does `work` on the documents and their files, all of it or none. */
+/** Does `work` on the documents, their files and their texts, all of it or none. */
 async function onDocuments(work) {
   const db = await open()
   return new Promise((resolve, reject) => {
-    const change = db.transaction(["inv_documents", "inv_files"], "readwrite")
-    const done = work(change.objectStore("inv_documents"), change.objectStore("inv_files"))
-    change.oncomplete = () => resolve(done?.result)
+    const change = db.transaction(["inv_documents", "inv_files", "inv_texts"], "readwrite")
+    work(change.objectStore("inv_documents"), change.objectStore("inv_files"), change.objectStore("inv_texts"))
+    change.oncomplete = () => resolve()
     change.onabort = () => reject(change.error)
   })
 }
 
 export const documentFile = (id) => run("inv_files", "readonly", (s) => s.get(id))
 
-export const putDocument = (document, file) =>
-  onDocuments((documents, files) => {
-    documents.put(document)
+/** What was read in a document, or nothing when it hasn't been. */
+export const documentText = async (id) => (await run("inv_texts", "readonly", (s) => s.get(id)))?.text
+
+/** `text` is null when it couldn't be read. */
+export const putDocument = (document, file, text) =>
+  onDocuments((documents, files, texts) => {
+    documents.put({ ...document, read: text !== null })
     files.put(file)
+    if (text !== null) texts.put({ id: document.id, text })
   })
 
 export const dropDocuments = (ids) =>
-  onDocuments((documents, files) => {
-    for (const id of ids) {
-      documents.delete(id)
-      files.delete(id)
-    }
+  onDocuments((documents, files, texts) => {
+    for (const id of ids) for (const store of [documents, files, texts]) store.delete(id)
   })
 
-/** Changes some fields of a document, and leaves those that are null. */
-export async function changeDocument(id, change) {
-  let changed
-  await onDocuments((documents) => {
-    documents.get(id).onsuccess = (e) => {
-      if (!e.target.result) return
-      changed = { ...e.target.result, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v != null)) }
-      documents.put(changed)
+/** Changes some fields of each document, and leaves those that are null. `text` is stored with them, if it's given. */
+export async function changeDocuments(ids, change, text) {
+  const given = Object.fromEntries(Object.entries(change).filter(([, v]) => v != null))
+  const changed = []
+  await onDocuments((documents, _, texts) => {
+    for (const id of ids) {
+      documents.get(id).onsuccess = (e) => {
+        if (!e.target.result) return
+        const now = { ...e.target.result, ...given }
+        documents.put(now)
+        if (text !== undefined) texts.put({ id, text })
+        changed.push(now)
+      }
     }
   })
-  if (!changed) throw new Error("This document is no longer in this browser.")
+  if (!changed.length) throw new Error("This document is no longer in this browser.")
   return changed
+}
+
+/** The ids of the documents that have all of the words in one of `searches`, as `invoice.search_words` gives them. */
+export async function findDocuments(searches) {
+  const db = await open()
+  return new Promise((resolve, reject) => {
+    const look = db.transaction(["inv_documents", "inv_texts"], "readonly")
+    const found = []
+    // One at a time, since all the texts together may be large.
+    look.objectStore("inv_documents").openCursor().onsuccess = ({ target: { result: at } }) => {
+      if (!at) return
+      const d = at.value
+      look.objectStore("inv_texts").get(d.id).onsuccess = ({ target: { result } }) => {
+        const all = [d.title, d.fileName, d.summary, d.party, d.amount, result?.text].join(" ").toLowerCase()
+        if (searches.some((words) => words.every((word) => all.includes(word)))) found.push(d.id)
+      }
+      at.continue()
+    }
+    look.oncomplete = () => resolve(found)
+    look.onabort = () => reject(look.error)
+  })
 }
 
 /** Empties every store in one transaction, so that a failure leaves everything as it was. */

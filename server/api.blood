@@ -33,16 +33,19 @@ enum Route {
     Picture
     Documents
     AddDocument
-    EditDocument
+    EditDocuments
     DeleteDocuments
     DocumentFile
     DocumentThumb
     SetThumb
+    DocumentText
+    SetText
+    FindDocuments
 }
 
 struct Entry { method: http.Method, path: str, route: Route }
 
-const ROUTES: [Entry; 26] = [
+const ROUTES: [Entry; 29] = [
     Entry { method: .Get, path: "/api/health", route: .Health },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -65,10 +68,13 @@ const ROUTES: [Entry; 26] = [
     Entry { method: .Get, path: "/api/documents", route: .Documents },
     Entry { method: .Post, path: "/api/documents", route: .AddDocument },
     Entry { method: .Post, path: "/api/documents/delete", route: .DeleteDocuments },
-    Entry { method: .Put, path: "/api/documents/{id}", route: .EditDocument },
+    Entry { method: .Put, path: "/api/documents", route: .EditDocuments },
+    Entry { method: .Get, path: "/api/documents/search", route: .FindDocuments },
     Entry { method: .Get, path: "/api/documents/{id}/file", route: .DocumentFile },
     Entry { method: .Get, path: "/api/documents/{id}/thumb", route: .DocumentThumb },
     Entry { method: .Put, path: "/api/documents/{id}/thumb", route: .SetThumb },
+    Entry { method: .Get, path: "/api/documents/{id}/text", route: .DocumentText },
+    Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText },
 ]
 
 pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -223,11 +229,14 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             json(200, found)
         }
         .AddDocument => take_document(req)?
-        .EditDocument => change_document(req, id)?
+        .EditDocuments => change_documents(req)?
         .DeleteDocuments => remove_documents(req)?
         .DocumentFile => give_document(req, id)?
         .DocumentThumb => give_thumb(req, id)?
         .SetThumb => take_thumb(req, id)?
+        .DocumentText => give_text(req, id)?
+        .SetText => take_text(req, id)?
+        .FindDocuments => give_found(req)?
     }
 }
 

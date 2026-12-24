@@ -1,0 +1,66 @@
+namespace invoice
+
+fn reading(text: str) -> Reading { Reading.of(text, "Cahaya Studio", ["Lim Trading", "Bob"]) }
+
+test "a bill says what it is, when, from whom and how much" {
+    let r = reading("TENAGA MAJU SDN BHD (123456-X)\nLot 5, Jalan Ampang\nTAX INVOICE\nBill To: Cahaya Studio Sdn Bhd\nInvoice Date: 03/04/2026\nDue Date: 30/04/2026\nSubtotal RM 1,200.00\nSST 6% 72.00\nTotal (RM) 1,272.00\n")
+    assert r == Reading { category: "invoice", day: "2026-04-03", party: "TENAGA MAJU SDN BHD", amount: "1272.00", currency: "MYR" }
+    // A client that's known by name comes before any other company.
+    assert reading("From: Acme Ltd\nTo: LIM TRADING\n").party == "Lim Trading"
+    assert reading("Dear customer,\nour liability is limited to nothing") == Reading {}
+}
+
+test "the total is the one that's called so" {
+    assert reading("Total 100.00\nGrand Total: €1.234,56\nTotal items 3.00").amount == "1234.56"
+    assert reading("Total 100.00\nGrand Total: €1.234,56").currency == "EUR"
+    assert reading("Amount Due\nUSD 45.10").amount == "45.10"
+    assert reading("TOTAL 100.00 6.00 106.00").amount == "106.00"
+    // A count, a sum before tax, a number that's cut in two, and nothing at all.
+    for text in ["Total 12", "Subtotal 12.00", "Total excl. tax 12.00", "Total 1 234,56", "Total 0.00", "Total 1,23,456.00", ""] { assert reading(text).amount.is_empty() }
+    // Two currencies and a dollar that may be anyone's.
+    assert reading("Total 12.00\nPaid in USD or EUR").currency.is_empty() && reading("Total $$12.00").currency.is_empty()
+}
+
+test "a date is only read when it can mean one day" {
+    assert reading("Date: 2026-03-12").day == "2026-03-12"
+    assert reading("Issued 7th March 2026").day == "2026-03-07"
+    assert reading("Sept 7, 2026").day == "2026-09-07"
+    assert reading("12-Ogos-2026").day == "2026-08-12"
+    assert reading("Date 03/04/2026").day.is_empty()
+    assert reading("Date 03/04/2026\nTotal USD 9.00").day.is_empty()
+    assert reading("Date 03/04/2026\nPaid 03/25/2026").day == "2026-03-04"
+    assert reading("Date 03/04/26\nPaid 25/03/26").day == "2026-04-03"
+    assert reading("Date 04/04/2026").day == "2026-04-04"
+    assert reading("Due 12/12/2026").day.is_empty() && reading("31/02/2026").day.is_empty()
+    // Labels in a row above, and a date that's likelier than the first.
+    assert reading("Printed 1 May 2026\nInvoice Date  Due Date\n2 May 2026  1 June 2026").day == "2026-05-02"
+    assert reading("Version 1.2.26, room 10-11-12").day.is_empty()
+}
+
+test "a text names an invoice by its number or its total" {
+    let inv = Invoice.starter("2026-12-24")
+    inv.invoice_details.serial_number = "0041"
+    inv.items = [Item { name: "a", unit_price: decimal.Decimal.parse("1250.5") ?? decimal.Decimal.ZERO }]
+    assert inv.mark() == "inv-0041"
+    let m = Mentions.of("Payment for inv-0041.\nRM1,250.50 received")
+    assert m.number(inv) && m.total(inv)
+    let other = Mentions.of("INV-00415 and 1,250.05")
+    assert !other.number(inv) && !other.total(inv)
+    inv.invoice_details.serial_number = "7"
+    inv.invoice_details.prefix = ""
+    assert inv.mark().is_empty() && !Mentions.of("7").number(inv)
+    inv.items = []
+    assert !Mentions.of("0.00").total(inv)
+}
+
+test "what's written about a document is stored one way" {
+    assert clean_amount(" 1,234.50 ") == .Some("1234.50") && clean_amount("") == .Some("") && clean_amount("RM5") is .None
+    let d = Document { id: "x", file_name: "a", amount: "5", currency: "MYR" }
+    d.apply(DocumentEdit { amount: .Some("lots"), currency: .Some("ZZZ"), day: .Some("2026-02-30"), party: .Some(" A\nB "), invoice: .Some("a/b") }.clean())
+    assert d.amount == "5" && d.currency.is_empty() && d.day.is_empty() && d.party == "A B" && d.invoice.is_empty()
+    assert search_words("  Acme  MARCH acme\n2026") == ["acme", "march", "2026"]
+    assert clean_text("a\u{0}b\n\tc ") == "a b\n c"
+    let long: str = ""
+    for _ in 0..40_000 { long.push("名") }
+    assert clean_text(long).len() >= MAX_TEXT && clean_text(long).len() < MAX_TEXT + 4
+}

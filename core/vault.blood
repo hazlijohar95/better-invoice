@@ -58,6 +58,9 @@ pub fn extension(name: str) -> str {
     std.text.lower(name[dot + 1..])
 }
 
+/// Whether its words can be read in the browser, to find it by.
+pub fn Format.readable(f: Format) -> bool { f is .Pdf | .Csv | .Text }
+
 fn has_at(head: [u8], at: u64, mark: [u8]) -> bool { head.len() >= at + mark.len() && std.slice.eq(head[at..at + mark.len()], mark) }
 
 fn holds(head: [u8], mark: [u8]) -> bool {
@@ -259,6 +262,38 @@ pub fn clean_summary(summary: str) -> str {
     out.trim()
 }
 
+/// An amount as it's stored: `1234.5` for `1,234.50`. "" for nothing, and none for what isn't a number.
+pub fn clean_amount(text: str) -> Option<str> {
+    let plain = text.trim().replace(",", "").replace(" ", "")
+    if plain.is_empty() { return .Some("") }
+    if plain.len() > 24 { return .None }
+    .Some(((try decimal.Decimal.parse(plain)).ok()?).to_str())
+}
+
+/// The most of a document's text that's kept, in bytes.
+pub const MAX_TEXT: u64 = 50_000
+
+/// A document's text as it's stored: its lines, without what can't be seen.
+pub fn clean_text(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if out.len() >= MAX_TEXT { break }
+        if c == '\n' || c >= 32 && c != 127 { std.text.push_scalar(mut out, c) } else { out.push(" ") }
+    }
+    out.trim()
+}
+
+/// The words of a search, all of which a document must have. It has them when they're anywhere in
+/// what's written about it or in its text.
+pub fn search_words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in std.text.lower(query).replace("\n", " ").replace("\t", " ").split(" ") {
+        if out.len() == 8 { break }
+        if !word.is_empty() && !out.contains(word) { out.push(word.clone()) }
+    }
+    out
+}
+
 /// A document in the vault. The file itself is kept apart.
 @derive(Eq, std.Json)
 @std.Json(rename_all: "camelCase")
@@ -274,6 +309,17 @@ pub struct Document {
     /// One of `CATEGORIES`, or "".
     pub category: str = ""
     pub size: i64 = 0
+    /// The date on it, as `YYYY-MM-DD`, or "".
+    pub day: str = ""
+    /// Who it's from or for, besides its owner.
+    pub party: str = ""
+    /// Its total, as `clean_amount` writes one, and the code of its currency. Either may be "".
+    pub amount: str = ""
+    pub currency: str = ""
+    /// The id of the invoice it goes with, or "". An invoice keeps its id when it moves to the account.
+    pub invoice: str = ""
+    /// Whether its text has been read and stored. There may have been none.
+    pub read: bool = false
     /// The file's SHA-256 in hex, by which the same file is known under any name. "" when the browser
     /// couldn't read it.
     pub hash: str = ""
@@ -305,6 +351,11 @@ pub struct DocumentEdit {
     pub title: Option<str> = .None
     pub summary: Option<str> = .None
     pub category: Option<str> = .None
+    pub day: Option<str> = .None
+    pub party: Option<str> = .None
+    pub amount: Option<str> = .None
+    pub currency: Option<str> = .None
+    pub invoice: Option<str> = .None
 }
 
 /// The same edit, as it may be stored.
@@ -313,6 +364,12 @@ pub fn DocumentEdit.clean(e: DocumentEdit) -> DocumentEdit {
     if e.title is .Some(t) { out.title = .Some(clean_title(t)) }
     if e.summary is .Some(s) { out.summary = .Some(clean_summary(s)) }
     if e.category is .Some(c) { out.category = .Some(if category_name(c).is_empty() { "" } else { c.clone() }) }
+    if e.day is .Some(d) { out.day = .Some(if is_day(d) { d.clone() } else { "" }) }
+    if e.party is .Some(p) { out.party = .Some(one_line(p, 200)) }
+    // What isn't a number changes nothing.
+    if e.amount is .Some(a) { out.amount = clean_amount(a) }
+    if e.currency is .Some(c) { out.currency = .Some(if Currency.find(c) is .Some(_) { c.clone() } else { "" }) }
+    if e.invoice is .Some(i) { out.invoice = .Some(if is_id(i) { i.clone() } else { "" }) }
     out
 }
 
@@ -320,7 +377,19 @@ pub fn Document.apply(mut d: Document, edit: DocumentEdit) {
     if edit.title is .Some(t) { d.title = t.clone() }
     if edit.summary is .Some(s) { d.summary = s.clone() }
     if edit.category is .Some(c) { d.category = c.clone() }
+    if edit.day is .Some(x) { d.day = x.clone() }
+    if edit.party is .Some(p) { d.party = p.clone() }
+    if edit.amount is .Some(a) { d.amount = a.clone() }
+    if edit.currency is .Some(c) { d.currency = c.clone() }
+    if edit.invoice is .Some(i) { d.invoice = i.clone() }
 }
 
 @derive(std.Json)
 pub struct DocumentIds { pub ids: Vec<str> }
+
+/// The same change to several documents.
+@derive(std.Json)
+pub struct DocumentsEdit { pub ids: Vec<str>, pub edit: DocumentEdit }
+
+@derive(std.Json)
+pub struct DocumentText { pub text: str }

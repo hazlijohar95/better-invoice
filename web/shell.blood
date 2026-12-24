@@ -58,7 +58,7 @@ fn App.view(app: App) -> str {
         .Create | .Edit(_) => app.editor_view()
         .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
-    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span></header><main>$main</main></div></div>${app.dialog_view()}"
+    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span></header><main data-drop>$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
 }
 
 fn App.sidebar(app: App) -> str {
@@ -133,7 +133,9 @@ fn App.dialog_view(app: App) -> str {
             body.push("</ul>")
             app.modal("file-alert", "Your Invoice has errors", "Please fix the errors to continue to view the invoice", body, button("outline", "close", "", "Close"))
         }
-        .Import => app.modal("inbox-arrow-down", "Import Invoice", "Click on an invoice to import the data", app.import_view(), "")
+        .Import => app.modal("inbox-arrow-down", "Import Invoice", "Click on an invoice to import the data", app.choose_invoice("import.pick"), "")
+        .Attach(place) => app.modal("vault", "Attach documents", "Click on each document that goes with this invoice", app.attach_view(place), "")
+        .Link => app.modal("versions", "Attach to an invoice", "Click on the invoice this document goes with", app.choose_invoice("vault.link"), "")
         .Item => {
             let d = app.prompt.draft
             let editing = d.row is .Some(_)

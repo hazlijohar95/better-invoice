@@ -27,8 +27,22 @@ export async function openPdf(file) {
     return { pdf: await task.promise, close: () => task.destroy() }
   } catch (error) {
     task.destroy()
-    throw new Error(error?.name === "PasswordException" ? "This PDF is protected with a password. Download it to open it." : "This PDF can't be shown. It may be damaged.")
+    const reason = error?.name === "PasswordException" ? "This PDF is protected with a password. Download it to open it." : "This PDF can't be shown. It may be damaged."
+    // It will be the same next time, unlike a failure to fetch the library.
+    throw Object.assign(new Error(reason), { unreadable: true })
   }
+}
+
+/** A PDF's words, line by line, until there are `most` characters. A scan has none. */
+export async function pdfText(pdf, most) {
+  let text = ""
+  for (let n = 1; n <= pdf.numPages && text.length < most; n++) {
+    const page = await pdf.getPage(n)
+    const { items } = await page.getTextContent()
+    text += `${items.map((item) => (item.str ?? "") + (item.hasEOL ? "\n" : "")).join("")}\n`
+    page.cleanup()
+  }
+  return text.trim().slice(0, most)
 }
 
 /** Lays a page's own words over its drawing, unseen, so that they can be selected and copied. */

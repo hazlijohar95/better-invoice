@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -54,7 +54,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `bill` | Adds up the sample invoices on `/` and `/blood` with `core`, built to wasm. `public/app/bill.js` calls it |
 | `web` | The browser app, built to wasm. Holds the state and writes the HTML |
 | `public/app` | The JavaScript a wasm app can't do without: DOM updates, IndexedDB, fetch, files, pointer input |
-| `tests` | Tests of the Worker, with a real Postgres |
+| `tests` | Tests of the Worker, with a real Postgres, and of `documents.js` |
 | `content/blogs` | Blog posts in Markdown |
 
 The browser and the server run the same validation and totals from `core`. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
@@ -81,6 +81,12 @@ The same file is kept once per account, whatever it's called. The browser compar
 
 `viewer.js` shows a document: PDFs with [pdf.js](https://mozilla.github.io/pdf.js/), and Word, Excel and PowerPoint files with [Extend's viewers](https://www.extend.ai/ui). Both are fetched only when such a file is opened, from this site. No file is sent to anyone else.
 
+A document is found by the words inside it. `documents.js` reads PDFs, CSV files and text files as they're added, in the browser, and stores up to 50 KB of each one's text apart from the list. The account's texts are searched by the API and this browser's by `store.js`. Scans, pictures and Office files are only found by what's written about them. Documents from before this are read when someone asks for it, by a button in the vault.
+
+`core/reading.blood` works out from that text what kind of document it is, its date, its total and who it's from. The app only suggests these; nothing is written down until someone takes it. Where a date or a total can be read in two ways there's no suggestion.
+
+A document can go with one invoice. It holds the invoice's id, which stays the same when the invoice moves to the account, so deleting an invoice leaves its documents in the vault.
+
 The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if they outnumber the files that do have a document, since that means something is wrong with the database; the Worker's log then says so.
 
 Documents kept in the browser are only as safe as the browser's storage. The app asks it not to clear them when it's short of room, and the browser may refuse.
@@ -92,7 +98,7 @@ blood check
 blood lint
 blood test core      # or bill, liquid, paper, server, site, web
 pnpm typecheck
-pnpm test            # after a build: the Worker on Cloudflare's runtime
+pnpm test            # after a build: the Worker on Cloudflare's runtime, and the vault's files in the browser
 ```
 
 ## Different from the original
