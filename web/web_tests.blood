@@ -191,11 +191,13 @@ test "uploads are checked before they're stored" {
     let app = started("/assets", false)
     tell(mut app, "upload", "logo", "data:image/svg+xml;base64,AAAA")
     assert asked(app, "db.put") is .None
-    let big = "data:image/png;base64,"
+    let big = "data:image/png;base64,iVBORw0KGgo"
     for _ in 0..60000 { big.push("AAAAAAAAAA") }
     tell(mut app, "upload", "logo", big)
     assert asked(app, "db.put") is .None
-    tell(mut app, "upload", "logo", "data:image/png;base64,AAAA")
+    tell(mut app, "upload", "logo", "data:image/png;base64,UklGRgAAAABXRUJQ")
+    assert asked(app, "db.put") is .None
+    tell(mut app, "upload", "logo", "data:image/png;base64,iVBORw0KGgo=")
     assert asked(app, "db.put") is .Some(_)
 }
 

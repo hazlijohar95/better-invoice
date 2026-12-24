@@ -39,7 +39,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 
 | Folder | What's in it |
 | --- | --- |
-| `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures |
+| `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures. Also what the browser and the API send each other |
 | `paper` | Lays an invoice out on pages, and writes them as SVG or PDF. Reads and subsets the fonts |
 | `server` | The JSON API: accounts, Google sign-in, invoices, images |
 | `edge` | Builds `server` to wasm, with Postgres, fetch, the clock and randomness supplied by the Worker |

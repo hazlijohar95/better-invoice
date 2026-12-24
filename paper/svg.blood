@@ -79,19 +79,20 @@ fn attr(mut out: str, name: str, value: f64) {
 }
 
 fn fill(mut out: str, color: u32) {
-    out.push(" fill=\"${hex_color(color)}\"")
+    out.push(" fill=\"#")
+    push_hex(mut out, color, 6)
+    out.push("\"")
 }
 
-fn hex_color(color: u32) -> str {
-    let out: str = "#"
-    for i in 0..6u32 {
-        let digit = ((color >> (20 - i * 4)) & 15).to_u8()
-        let c: u8 = if digit < 10 { '0' + digit } else { 'a' + (digit - 10) }
-        std.text.push_byte(mut out, c)
+/// Text as it goes in markup, in one pass: an image's address can be half a megabyte.
+pub fn push_escaped(mut out: str, text: str) {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        let safe: str = match bytes[i] { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => continue }
+        out.push(text[from..i])
+        out.push(safe)
+        from = i + 1
     }
-    out
-}
-
-fn push_escaped(mut out: str, text: str) {
-    out.push(text.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;"))
+    out.push(text[from..])
 }

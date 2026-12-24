@@ -58,11 +58,9 @@ fn compare(a: invoice.Record, b: invoice.Record, by: str) -> Ordering {
     }
 }
 
-fn App.shown(app: App) -> Vec<invoice.Record> {
-    let rows: Vec<invoice.Record> = []
-    for r in app.records() {
-        if app.filter.keeps(r) { rows.push(r.clone()) }
-    }
+fn App.shown(app: App) -> Vec<view invoice.Record> {
+    let rows = app.records()
+    rows.retain({ r => app.filter.keeps(r) })
     rows.sort_by { a, b => if app.filter.descending { compare(b, a, app.filter.sort) } else { compare(a, b, app.filter.sort) } }
     rows
 }
@@ -141,7 +139,7 @@ fn App.assets_view(app: App) -> str {
     "<div class=\"page-body assets\">${when(app.server_pictures is .Failed, alert("bad", "Error while fetching assets!", "The images in your account couldn't be loaded."))}${fold("id-badge", "Default Details", details)}${fold("image-sparkle", "Logos", app.gallery(.Logo))}${fold("signature", "Signatures", app.gallery(.Signature))}</div>"
 }
 
-fn App.gallery(app: App, kind: Kind) -> str {
+fn App.gallery(app: App, kind: invoice.ImageKind) -> str {
     let out = "<p>Manage your ${kind.name()}s. New uploads are saved ${if app.syncs() { "to your account" } else { "on this device" }}.</p>${app.add_picture(kind)}<div class=\"tiles\">"
     for p in app.pictures {
         if p.kind != kind { continue }

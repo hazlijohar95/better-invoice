@@ -22,14 +22,14 @@ fn App.on_dialog(mut app: App, e: Event) {
             }
         }
         "item.done" => app.finish_item()
-        "pick" => { if kind_of(e.key) is .Some(kind) { app.dialog = .Pick(kind) } }
+        "pick" => { if invoice.ImageKind.parse(e.key) is .Some(kind) { app.dialog = .Pick(kind) } }
         "draw" => { app.dialog = .Draw }
         "picked" => app.pick(e)
         "import.pick" => app.import(e)
         "imported" => {
             app.busy = false
-            if e.ok && (try std.json.decode<invoice.Record>(e.value)).ok() is .Some(r) {
-                app.fill(r.invoice_fields)
+            if e.read<invoice.Record>() is .Some(r) {
+                app.fill(r.invoice_fields.clone())
             } else {
                 app.bad("Could not import the invoice", if e.ok { "It could not be read." } else { e.value.clone() })
             }
@@ -76,7 +76,7 @@ fn App.on_dialog(mut app: App, e: Event) {
         }
         "sync" => {
             let on = e.value == "on"
-            app.http("PUT /api/me", std.json.encode(Syncs { syncs: on }), "synced", e.value)
+            app.http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on }), "synced", e.value)
         }
         "sign-out" => app.http("POST /api/auth/sign-out", "", "signed-out", "")
         _ => {}
@@ -85,17 +85,15 @@ fn App.on_dialog(mut app: App, e: Event) {
 
 fn App.finish_item(mut app: App) {
     let item = app.draft.finish() ?? { return }
-    if std.mem.take(mut app.form) is .Some(open) {
-        let form = open
-        if app.draft.row is .Some(i) && i < form.invoice.items.len() {
-            form.invoice.items[i] = move item
-        } else {
-            form.invoice.items.push(move item)
-        }
-        form.check()
-        app.form = .Some(move form)
-    }
     app.dialog = .None
+    let form = std.mem.take(mut app.form) ?? { return }
+    if app.draft.row is .Some(i) && i < form.invoice.items.len() {
+        form.invoice.items[i] = move item
+    } else {
+        form.invoice.items.push(move item)
+    }
+    form.check()
+    app.form = .Some(move form)
     app.draw_soon("0")
 }
 
@@ -116,12 +114,10 @@ fn App.pick(mut app: App, e: Event) {
             return
         }
     }
-    if std.mem.take(mut app.form) is .Some(open) {
-        let form = open
-        form.set("companyDetails.${kind.name()}", url)
-        app.form = .Some(move form)
-    }
     app.dialog = .None
+    let form = std.mem.take(mut app.form) ?? { return }
+    form.set("companyDetails.${kind.name()}", url)
+    app.form = .Some(move form)
     app.draw_soon("0")
 }
 
@@ -132,25 +128,25 @@ fn App.import(mut app: App, e: Event) {
         app.busy = true
         app.http("GET /api/invoices/${place.id}", "", "imported", "")
     } else if app.find(place) is .Some(r) {
-        app.fill(r.invoice_fields)
+        app.fill(r.invoice_fields.clone())
     }
 }
 
 /// Replaces what's in the form. It still saves to wherever the form's own invoice is.
-fn App.fill(mut app: App, inv: invoice.Invoice) {
+fn App.fill(mut app: App, move inv: invoice.Invoice) {
     let saved: Option<Place> = if app.form is .Some(form) { form.saved.clone() } else { .None }
     app.dialog = .None
-    app.edit(inv.clone(), saved)
+    app.edit(move inv, saved)
 }
 
 fn App.upload(mut app: App, e: Event) {
-    let kind = kind_of(e.key) ?? { return }
+    let kind = invoice.ImageKind.parse(e.key) ?? { return }
     if app.busy { return }
     if !e.ok {
         app.bad("Failed to upload image", e.value)
         return
     }
-    if !invoice.is_image_url(e.value) {
+    if !invoice.holds_image(e.value) {
         app.bad("Failed to upload image", "Only PNG and JPG images can be used.")
         return
     }
@@ -161,7 +157,7 @@ fn App.upload(mut app: App, e: Event) {
     }
     app.busy = true
     if app.target() is .Server {
-        app.http("POST /api/images", std.json.encode(NewPicture { kind: kind.name(), url: e.value.clone() }), "uploaded", "")
+        app.http("POST /api/images", std.json.encode(invoice.NewImage { kind: kind.name(), url: e.value.clone() }), "uploaded", "")
     } else {
         app.put(IMAGES, std.json.encode(LocalPicture { id: e.id.clone(), kind: kind.name(), created_at: e.now, base64: e.value.clone() }), "uploaded", "")
     }
@@ -172,16 +168,16 @@ fn App.confirm(mut app: App, e: Event) {
     if app.busy { return }
     match app.dialog {
         .Status(place, status, _) => {
-            let r = app.find(place) ?? { return }
+            let r = (app.find(place) ?? { return }).to_owned()
             let at = place.clone()
             let new = status
             if r.status == new {
-                app.dialog = .Status(move at, new, "Try updating to a different status. Current status is same as the new status.")
+                app.dialog = .Status(move at, new, invoice.SAME_STATUS)
                 return
             }
             app.busy = true
             if at.storage is .Server {
-                app.http("PUT /api/invoices/${at.id}/status", std.json.encode(NewStatus { status: new }), "confirmed", "status")
+                app.http("PUT /api/invoices/${at.id}/status", std.json.encode(invoice.NewStatus { status: new }), "confirmed", "status")
             } else {
                 r.status = new
                 r.paid_at = if new is .Success { .Some(e.now) } else { .None }
@@ -190,10 +186,10 @@ fn App.confirm(mut app: App, e: Event) {
             }
         }
         .Move(place) => {
-            let r = app.find(place) ?? { return }
+            let r = (app.find(place) ?? { return }).to_owned()
             if !app.syncs() { return }
             app.busy = true
-            let made = NewInvoice { invoice_fields: r.invoice_fields.clone(), status: r.status, paid_at: r.paid_at }
+            let made = invoice.NewInvoice { invoice_fields: move r.invoice_fields, status: r.status, paid_at: r.paid_at }
             app.http("POST /api/invoices", std.json.encode(made), "transferred", r.id)
         }
         .Delete(place) => {

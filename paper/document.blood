@@ -42,48 +42,46 @@ pub fn render(inv: invoice.Invoice, mut lib: Library) -> Document {
     let marks = sheet.blank()
     let y = sheet.pad
     let clipped = false
-    let draw_table_head = true
 
     for b in sheet.head {
-        let w = inner - b.margin.across()
-        let h = b.height(w, mut lib)
-        b.draw(sheet.pad + b.margin.left, y + b.margin.top, w, h, mut lib, mut marks)
-        y += h + b.margin.down()
+        let fit = b.fit(inner - b.margin.across(), mut lib)
+        b.draw(fit, sheet.pad + b.margin.left, y + b.margin.top, fit.height, lib, mut marks)
+        y += fit.height + b.margin.down()
     }
-    let head_h = sheet.table_head.height(inner, mut lib)
-    for i in 0..sheet.rows.len() + 1 {
-        // With no rows the header still shows, as an empty table.
-        let h = if i < sheet.rows.len() { sheet.rows[i].height(inner, mut lib) } else { 0.0 }
-        if i == sheet.rows.len() && i > 0 { break }
-        let need = h + if draw_table_head { sheet.table_head.margin.top + head_h + sheet.table_gap } else { 0.0 }
+
+    let heading = sheet.table_head.fit(inner, mut lib)
+    let heading_room = sheet.table_head.margin.top + heading.height + sheet.table_gap
+    let headed = false
+    // With no rows the heading still shows, as an empty table.
+    if sheet.rows.is_empty() { sheet.rows.push(column([], 0.0)) }
+    for r in sheet.rows {
+        let fit = r.fit(inner, mut lib)
+        let need = fit.height + if headed { 0.0 } else { heading_room }
         if y + need > bottom + 0.01 && y > sheet.pad {
             pages.push(Page { marks: move marks })
             marks = sheet.blank()
             y = sheet.pad
-            draw_table_head = true
+            headed = false
         }
-        if draw_table_head {
-            if !pages.is_empty() && y == sheet.pad { y -= sheet.table_head.margin.top }
-            y += sheet.table_head.margin.top
-            sheet.table_head.draw(sheet.pad, y, inner, head_h, mut lib, mut marks)
-            y += head_h + sheet.table_gap
-            draw_table_head = false
+        if !headed {
+            if pages.is_empty() || y > sheet.pad { y += sheet.table_head.margin.top }
+            sheet.table_head.draw(heading, sheet.pad, y, heading.height, lib, mut marks)
+            y += heading.height + sheet.table_gap
+            headed = true
         }
-        if i < sheet.rows.len() {
-            sheet.rows[i].draw(sheet.pad, y, inner, h, mut lib, mut marks)
-            y += h
-            if y > bottom + 0.01 { clipped = true }
-        }
+        r.draw(fit, sheet.pad, y, fit.height, lib, mut marks)
+        y += fit.height
+        if y > bottom + 0.01 { clipped = true }
     }
-    let tail_h = sheet.tail.height(inner, mut lib)
-    if y + tail_h > bottom + 0.01 {
+
+    let tail = sheet.tail.fit(inner, mut lib)
+    if y + tail.height > bottom + 0.01 {
         pages.push(Page { marks: move marks })
         marks = sheet.blank()
         y = sheet.pad
-        if y + tail_h > bottom + 0.01 { clipped = true }
+        if y + tail.height > bottom + 0.01 { clipped = true }
     }
-    let top = std.num.max(y, bottom - tail_h)
-    sheet.tail.draw(sheet.pad, top, inner, tail_h, mut lib, mut marks)
+    sheet.tail.draw(tail, sheet.pad, std.num.max(y, bottom - tail.height), tail.height, lib, mut marks)
     pages.push(Page { marks: move marks })
     Document {
         pages: move pages

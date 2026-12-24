@@ -5,41 +5,9 @@ const SESSION_COOKIE: str = "invoicely_session"
 const TRIP_COOKIE: str = "invoicely_sign_in"
 const TRIP_SECONDS: u64 = 600
 
-const LOGO_BYTES: u64 = 400_000
-const SIGNATURE_BYTES: u64 = 150_000
-
 const NOT_ALLOWED: str = "Not allowed to save data. Please allow saving data in your account settings."
 const NO_INVOICE: str = "Invoice not found! Please try again later."
-const SAME_STATUS: str = "Try updating to a different status. Current status is same as the new status."
 const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
-
-/// What the browser is told about the person using it.
-@derive(std.Json)
-struct Account { email: str, name: str, syncs: bool }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct Me { user: Option<Account>, can_sign_in: bool }
-
-@derive(Copy, std.Json)
-struct Syncs { syncs: bool }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct NewInvoice {
-    invoice_fields: invoice.Invoice
-    status: invoice.Status = .Pending
-    paid_at: Option<i64> = .None
-}
-
-@derive(Copy, std.Json)
-struct NewStatus { status: invoice.Status }
-
-@derive(std.Json)
-struct NewImage { kind: str, url: str }
-
-@derive(std.Json)
-struct Made { id: str }
 
 @derive(Copy, Eq)
 enum Route {
@@ -129,25 +97,25 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
         }
         .Me => {
-            let account: Option<Account> = match current_user(req)? {
-                .Some(u) => .Some(Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 })
+            let account: Option<invoice.Account> = match current_user(req)? {
+                .Some(u) => .Some(invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 })
                 .None => .None
             }
-            json(200, Me { user: move account, can_sign_in: config.can_sign_in() })
+            json(200, invoice.Me { user: move account, can_sign_in: config.can_sign_in() })
         }
         .SetSyncs => {
             let user = need_user(req)?
-            set_syncs(user.id, req.json<Syncs>()?.syncs)?
+            set_syncs(user.id, req.json<invoice.Syncs>()?.syncs)?
             http.Response.no_content()
         }
         .Invoices => json(200, list_invoices(need_user(req)?.id)?)
         .AddInvoice => {
             let user = need_syncing_user(req)?
-            let body = req.json<NewInvoice>()?
+            let body = req.json<invoice.NewInvoice>()?
             need_valid(body.invoice_fields)?
             // Only a paid invoice has a date it was paid.
             let paid_at: Option<i64> = if body.status is .Success { .Some(body.paid_at ?? now_ms()) } else { .None }
-            json(201, Made { id: add_invoice(user.id, body.invoice_fields, body.status, paid_at)? })
+            json(201, invoice.Made { id: add_invoice(user.id, body.invoice_fields, body.status, paid_at)? })
         }
         .Invoice => match find_invoice(need_user(req)?.id, id)? {
             .Some(record) => json(200, record)
@@ -161,10 +129,10 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
         }
         .SetStatus => {
             let user = need_user(req)?
-            if set_status(user.id, id, req.json<NewStatus>()?.status)? {
+            if set_status(user.id, id, req.json<invoice.NewStatus>()?.status)? {
                 http.Response.no_content()
             } else if find_invoice(user.id, id)?.is_some() {
-                refuse(400, SAME_STATUS)
+                refuse(400, invoice.SAME_STATUS)
             } else {
                 refuse(404, NO_INVOICE)
             }
@@ -173,15 +141,14 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
         .Images => json(200, list_images(need_user(req)?.id)?)
         .AddImage => {
             let user = need_syncing_user(req)?
-            let body = req.json<NewImage>()?
-            if body.kind != "logo" && body.kind != "signature" { return refuse(422, "An image is a logo or a signature.") }
+            let body = req.json<invoice.NewImage>()?
+            let .Some(kind) = invoice.ImageKind.parse(body.kind) else { return refuse(422, "An image is a logo or a signature.") }
             let .Some((_, bytes)) = image_bytes(body.url) else { return refuse(422, "Only PNG and JPG images can be uploaded.") }
-            let limit = if body.kind == "logo" { LOGO_BYTES } else { SIGNATURE_BYTES }
-            if bytes.len() > limit {
-                return refuse(413, "Image is too large. ${body.kind} can only be below ${limit / 1000} KB")
+            if bytes.len() > kind.limit() {
+                return refuse(413, "Image is too large. ${kind.name()} can only be below ${kind.limit() / 1000} KB")
             }
             match add_image(user.id, body.kind, body.url)? {
-                .Some(made) => json(201, Made { id: made })
+                .Some(made) => json(201, invoice.Made { id: made })
                 .None => refuse(403, TOO_MANY_IMAGES)
             }
         }

@@ -52,29 +52,24 @@ fn Library.index(lib: Library, file: str) -> Option<u64> {
     lib.loaded.find_index({ l => l.file == file })
 }
 
-fn Library.want(mut lib: Library, file: str) {
-    if !lib.wanted.contains(file) { lib.wanted.push(file.clone()) }
+/// A loaded font's index. One that isn't loaded goes on the `wanted` list.
+fn Library.find(mut lib: Library, file: str) -> Option<u64> {
+    let found = lib.index(file)
+    if found.is_none() && !lib.wanted.contains(file) { lib.wanted.push(file.clone()) }
+    found
 }
 
-/// A character's glyph and the font it's from, or `.None` while a font that may have it is still
-/// to be loaded. A character no font has is the chosen font's "missing" box.
 @derive(Copy, Eq, Hash)
 pub struct Glyph { pub font: u64, pub id: u64 }
 
-fn Library.lookup(mut lib: Library, face: Face, c: u32) -> Option<Glyph> {
-    let file = face.file()
-    let .Some(main) = lib.index(file) else {
-        lib.want(file)
-        return .None
-    }
-    let id = lib.loaded[main].font.glyph(c)
+/// The glyph for a character, from the font `main` or else a fallback, or `.None` while a font that
+/// may have it is still to be loaded. A character no font has is the "missing" box of `main`.
+fn Library.glyph(mut lib: Library, main: u64, c: u32) -> Option<Glyph> {
+    let id = lib.font(main).glyph(c)
     if id != 0 { return .Some(Glyph { font: main, id }) }
     for fallback in FALLBACKS {
-        let .Some(i) = lib.index(fallback) else {
-            lib.want(fallback)
-            return .None
-        }
-        let other = lib.loaded[i].font.glyph(c)
+        let .Some(i) = lib.find(fallback) else { return .None }
+        let other = lib.font(i).glyph(c)
         if other != 0 { return .Some(Glyph { font: i, id: other }) }
     }
     .Some(Glyph { font: main, id: 0 })

@@ -102,18 +102,10 @@ fn Pdf.finish(pdf: Pdf, catalog: u64, info: u64) -> Vec<u8> {
 /// A character in UTF-16, as hexadecimal digits.
 fn push_utf16(mut out: str, c: u32) {
     if c > 0xffff {
-        push_hex4(mut out, 0xd800 + ((c - 0x10000) >> 10))
-        push_hex4(mut out, 0xdc00 + ((c - 0x10000) & 0x3ff))
+        push_hex(mut out, 0xd800 + ((c - 0x10000) >> 10), 4)
+        push_hex(mut out, 0xdc00 + ((c - 0x10000) & 0x3ff), 4)
     } else {
-        push_hex4(mut out, c)
-    }
-}
-
-fn push_hex4(mut out: str, n: u32) {
-    for i in 0..4u32 {
-        let digit = ((n >> (12 - i * 4)) & 15).to_u8()
-        let c: u8 = if digit < 10 { '0' + digit } else { 'a' + (digit - 10) }
-        std.text.push_byte(mut out, c)
+        push_hex(mut out, c, 4)
     }
 }
 
@@ -146,7 +138,7 @@ fn page_content(page: Page, images: [UsedImage]) -> str {
                     out.push(" ")
                     push_number(mut out, PAGE_HEIGHT - y)
                     out.push(" Tm<")
-                    push_hex4(mut out, g.id.to_u32())
+                    push_hex(mut out, g.id.to_u32(), 4)
                     out.push(">Tj\n")
                 }
                 out.push("ET\n")
@@ -280,7 +272,7 @@ fn unicode_map(used: UsedFont, glyphs: [u64]) -> str {
         out.push("$n beginbfchar\n")
         for i in at..at + n {
             out.push("<")
-            push_hex4(mut out, glyphs[i].to_u32())
+            push_hex(mut out, glyphs[i].to_u32(), 4)
             out.push("><")
             push_utf16(mut out, used.chars.lookup(glyphs[i]) ?? 0xfffd)
             out.push(">\n")
@@ -295,7 +287,10 @@ fn unicode_map(used: UsedFont, glyphs: [u64]) -> str {
 fn decode_picture(url: str) -> image.Image fails { std.Malformed, NotFound, image.Error } {
     let comma = url.find(",")?
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(url[comma + 1..]), .Standard)?
-    let picture = image.decode(bytes, image.Caps.default())?
+    // The only two kinds the app takes. `image.decode` would bring every other format into the wasm.
+    let caps = image.Caps.default()
+    let png = bytes.len() > 4 && std.slice.eq(bytes[0..4], b"\x89PNG")
+    let picture = if png { image.png_decode(bytes, caps, .Libpng)? } else { image.jpeg_decode_with(bytes, caps, image.JpegOptions {})? }
     let longest = std.num.max(picture.w, picture.h)
     if longest <= MAX_PIXELS { return picture }
     let w = std.num.max(picture.w * MAX_PIXELS / longest, 1)

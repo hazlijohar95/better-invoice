@@ -5,7 +5,7 @@ fn App.editor_view(app: App) -> str {
     if app.lost is .Some(why) {
         return empty("file-alert", "Error Occured!", why, "<a class=\"button\" href=\"/invoices\">View invoices</a>")
     }
-    let form = app.form.clone() ?? {
+    let .Some(form) = app.form else {
         return if app.route is .Create {
             empty("loader-circle", "Preparing invoice...", "Please wait while we set up your next invoice number.", "")
         } else {
@@ -39,7 +39,7 @@ fn Form.theme_bar(form: Form) -> str {
     "<div class=\"theme-bar\"><strong>Invoice Template</strong>${picker("field", "invoiceDetails.theme.font", "Font", fonts)}${picker("field", "invoiceDetails.theme.template", "Template", "${option("default", "Default", template)}${option("vercel", "Minimal", template)}")}</div>"
 }
 
-fn picture_field(title: str, kind: Kind, url: Option<str>) -> str {
+fn picture_field(title: str, kind: invoice.ImageKind, url: Option<str>) -> str {
     let name = kind.name()
     let inner = if url is .Some(u) {
         "<img src=\"${esc(u)}\" alt=\"The chosen $name\">"
@@ -132,7 +132,7 @@ fn Form.extra_fold(form: Form) -> str {
 }
 
 /// The pictures to choose from, with a way to add one.
-fn App.pick_view(app: App, kind: Kind) -> str {
+fn App.pick_view(app: App, kind: invoice.ImageKind) -> str {
     let out = app.add_picture(kind)
     for storage in [invoice.Storage.Server, invoice.Storage.Local] {
         let tiles = ""
@@ -147,7 +147,7 @@ fn App.pick_view(app: App, kind: Kind) -> str {
     out
 }
 
-fn App.add_picture(app: App, kind: Kind) -> str {
+fn App.add_picture(app: App, kind: invoice.ImageKind) -> str {
     let where: str = if app.syncs() { "your account" } else { "this browser" }
     let out = "<div class=\"add-picture\"><label class=\"button outline\">${icon("upload")}Upload ${kind.name()}<input type=\"file\" accept=\"image/png,image/jpeg\" data-file=\"upload\" data-key=\"${kind.name()}\"></label>"
     if kind is .Signature { out.push(button("outline", "draw", "", "${icon("pen-line")}Draw signature")) }

@@ -5,7 +5,9 @@
 namespace web
 
 fn esc(text: str) -> str {
-    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    let out = ""
+    paper.push_escaped(mut out, text)
+    out
 }
 
 fn icon(name: str) -> str { "<svg class=\"icon\" aria-hidden=\"true\"><use href=\"/app/icons.svg#$name\"/></svg>" }

@@ -40,13 +40,17 @@ pub struct CurrencyFigures {
     pub clients: Vec<ClientFigures> = []
 }
 
-/// Both lists as one. An invoice in both is the server's.
-pub fn merge_records(local: [Record], server: [Record]) -> Vec<Record> {
-    let out: Vec<Record> = []
+/// Both lists as one, without copying the invoices. An invoice in both is the server's.
+pub fn merge_records(local: [Record], server: [Record]) -> Vec<view Record> {
+    let out: Vec<view Record> = []
     for r in local {
-        if !std.slice.any(server, { s => s.id == r.id }) { out.push(r.clone()) }
+        let one: view Record = r
+        if !std.slice.any(server, { s => s.id == r.id }) { out.push(one) }
     }
-    for r in server { out.push(r.clone()) }
+    for r in server {
+        let one: view Record = r
+        out.push(one)
+    }
     out
 }
 
@@ -74,7 +78,7 @@ fn sum(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating
 
 /// Refunded invoices are counted but add to no amount. The totals and the clients cover all time;
 /// only `monthly` is limited to `months`.
-pub fn dashboard(records: [Record], today: str, months: u64, client_limit: u64) -> Vec<CurrencyFigures> {
+pub fn dashboard(records: [view Record], today: str, months: u64, client_limit: u64) -> Vec<CurrencyFigures> {
     let out: Vec<CurrencyFigures> = []
     let window = months_ending(today, months)
     for r in records {

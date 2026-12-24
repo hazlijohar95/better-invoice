@@ -12,6 +12,7 @@ if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null; then
 fi
 
 # The builds share a cache, so they run one after the other.
-blood build web --cdylib --release --target wasm32-unknown-unknown -o public/app/app.wasm
+# Every visitor downloads the first one, so it is built for size.
+blood build web --cdylib --release --opt s --target wasm32-unknown-unknown -o public/app/app.wasm
 blood build edge --cdylib --release --target wasm32-unknown-unknown -o worker/api.wasm
 blood run site.main

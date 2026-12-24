@@ -5,11 +5,11 @@ fn App.dashboard_view(app: App) -> str {
     let out = "<div class=\"page-body dashboard\"><header class=\"dash-head\"><div><h1>Dashboard</h1><p>Collections, outstanding invoices, and client activity.</p></div>${button("outline", "refresh", "", "${icon("file-refresh")}Refresh")}<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a></header>"
     let trouble = app.trouble()
     if !trouble.is_empty() { out.push(alert("warn", "Some invoice data is unavailable", trouble)) }
-    let sets = invoice.dashboard(app.records(), app.today, app.months, 5)
     if !app.records_settled() {
         out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
         return out
     }
+    let sets = invoice.dashboard(app.records(), app.today, app.months, 5)
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
             empty("dashboard", "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
@@ -20,9 +20,9 @@ fn App.dashboard_view(app: App) -> str {
         return out
     }
     let at = sets.find_index({ s => s.currency == app.currency }) ?? 0
-    let f = sets[at].clone()
     let currencies = ""
-    for s in sets { currencies.push(option(s.currency, s.currency, f.currency)) }
+    for s in sets { currencies.push(option(s.currency, s.currency, sets[at].currency)) }
+    let f = sets[at]
     out.push("<div class=\"dash-controls\"><span>${plural(f.invoice_count, "invoice", "invoices")}</span>${picker("currency", "", "Currency", currencies)}</div><dl class=\"cards\">")
     out.push(card("Collected", f.currency, f.collected, f.collected_count, "All time"))
     out.push(card("Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))

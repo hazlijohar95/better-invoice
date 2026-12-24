@@ -1,0 +1,52 @@
+/// What the browser and the server send each other besides invoices, and the rules both hold to.
+namespace invoice
+
+/// What the browser is told about the person using it.
+@derive(std.Json)
+pub struct Account { pub email: str, pub name: str, pub syncs: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Me { pub user: Option<Account> = .None, pub can_sign_in: bool = false }
+
+@derive(Copy, std.Json)
+pub struct Syncs { pub syncs: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct NewInvoice {
+    pub invoice_fields: Invoice
+    pub status: Status = .Pending
+    pub paid_at: Option<i64> = .None
+}
+
+@derive(Copy, std.Json)
+pub struct NewStatus { pub status: Status }
+
+pub const SAME_STATUS: str = "Try updating to a different status. Current status is same as the new status."
+
+@derive(std.Json)
+pub struct NewImage { pub kind: str, pub url: str }
+
+/// The id the server gave to something new.
+@derive(std.Json)
+pub struct Made { pub id: str }
+
+@derive(Copy, Eq)
+pub enum ImageKind { Logo, Signature }
+
+pub fn ImageKind.name(k: ImageKind) -> str { match k { .Logo => "logo", .Signature => "signature" } }
+
+pub fn ImageKind.parse(name: str) -> Option<ImageKind> {
+    match name { "logo" => .Some(.Logo), "signature" => .Some(.Signature), _ => .None }
+}
+
+/// The most an image may weigh, in bytes.
+pub fn ImageKind.limit(k: ImageKind) -> u64 { match k { .Logo => 400_000, .Signature => 150_000 } }
+
+/// Whether a `data:` URL holds a PNG or JPEG, going by its first bytes as well as its label: a
+/// browser labels a file by its name, which may be wrong.
+pub fn holds_image(url: str) -> bool {
+    let data = url.find(",") ?? { return false }
+    is_image_url(url) && (url[data + 1..].starts_with("iVBORw0KGg") || url[data + 1..].starts_with("/9j/"))
+}

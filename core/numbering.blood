@@ -23,7 +23,7 @@ pub fn next_serial(serial: str) -> str {
 }
 
 /// A new invoice that carries on from the one created last, wherever that one is stored.
-pub fn Invoice.numbered_after(move inv: Invoice, records: [Record]) -> Invoice {
+pub fn Invoice.numbered_after(move inv: Invoice, records: [view Record]) -> Invoice {
     let last: Option<u64> = .None
     for i in 0..records.len() {
         let newer = if last is .Some(l) { records[i].created_at > records[l].created_at } else { true }

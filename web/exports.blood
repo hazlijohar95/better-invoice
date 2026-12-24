@@ -17,6 +17,11 @@ pub struct Event {
     pub id: str = ""
 }
 
+/// What a command answered with, or `.None` when it failed or can't be read.
+fn Event.read<T: std.Json>(e: Event) -> Option<T> {
+    if e.ok { (try std.json.decode<T>(e.value)).ok() } else { .None }
+}
+
 /// Something for the page to do. The result comes back as an event named `then` with `tag` as key.
 @derive(std.Json)
 pub struct Command {

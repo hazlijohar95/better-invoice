@@ -334,6 +334,14 @@ pub fn push_number(mut out: str, x: f64) {
     std.text.push_u64(mut out, if rest % 10 == 0 { rest / 10 } else { rest })
 }
 
+/// The last `digits` hexadecimal digits of a number.
+fn push_hex(mut out: str, n: u32, digits: u32) {
+    for i in 0..digits {
+        let digit = ((n >> ((digits - 1 - i) * 4)) & 15).to_u8()
+        std.text.push_byte(mut out, if digit < 10 { '0' + digit } else { 'a' + (digit - 10) })
+    }
+}
+
 /// The font with every outline except those of `used` left out. Glyph numbers stay the same, so
 /// text written for the whole font still draws; the emptied tables compress to almost nothing.
 pub fn Font.subset(f: Font, used: [u64]) -> Vec<u8> {

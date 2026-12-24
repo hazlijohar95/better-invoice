@@ -22,7 +22,7 @@ test "a new invoice follows the newest one" {
     a.invoice_fields.invoice_details.serial_number = "0041"
     a.invoice_fields.invoice_details.prefix = "ACME-"
     let b = record("b", .Pending, 3)
-    let next = Invoice.starter("2026-12-24").numbered_after([move a, move b])
+    let next = Invoice.starter("2026-12-24").numbered_after(merge_records([move a, move b], []))
     assert next.number() == "ACME-0042"
     assert Invoice.starter("2026-12-24").numbered_after([]).number() == "Invoice INV-0001"
 }
@@ -70,7 +70,7 @@ test "the dashboard separates currencies and leaves refunds out of the amounts" 
     let refunded = record("6", .Refunded, 1)
     let euro = record("7", .Pending, 1)
     euro.invoice_fields.invoice_details.currency = " eur"
-    let out = dashboard([move paid, move undated, move late, move today, move expired, move refunded, move euro], "2026-12-24", 6, 5)
+    let out = dashboard(merge_records([move paid, move undated, move late, move today, move expired, move refunded, move euro], []), "2026-12-24", 6, 5)
     assert out.len() == 2 && out[0].currency == "EUR"
     let usd = out[1]
     assert usd.invoice_count == 6

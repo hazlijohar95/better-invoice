@@ -1,17 +1,9 @@
 /// The whole state of the app, and what each event does to it.
 namespace web
 
-@derive(Copy, Eq)
-pub enum Kind { Logo, Signature }
-
-fn Kind.name(k: Kind) -> str { match k { .Logo => "logo", .Signature => "signature" } }
-
-/// The most an uploaded picture may weigh, in bytes. The server has the same limits.
-fn Kind.limit(k: Kind) -> u64 { match k { .Logo => 400000, .Signature => 150000 } }
-
 pub struct Picture {
     pub id: str
-    pub kind: Kind
+    pub kind: invoice.ImageKind
     pub storage: invoice.Storage
     /// What an `<img>` shows: a data URL for one in this browser.
     pub url: str
@@ -35,7 +27,7 @@ pub enum Dialog {
     /// Adding or editing the item in `draft`.
     Item
     /// Choosing the picture for a field of the invoice.
-    Pick(Kind)
+    Pick(invoice.ImageKind)
     /// Drawing a signature; it's then added to the pictures.
     Draw
     /// The new status chosen so far, and why it was refused.
@@ -51,8 +43,6 @@ pub enum Load { Waiting, Ready, Failed }
 
 @derive(Copy)
 pub enum View { Form, Preview, Both }
-
-pub struct User { pub email: str, pub name: str, pub syncs: bool }
 
 /// The invoices table's filters and order.
 pub struct Filter {
@@ -81,7 +71,7 @@ pub struct App {
     route: Route = .Missing
     today: str = ""
     me: Load = .Waiting
-    user: Option<User> = .None
+    user: Option<invoice.Account> = .None
     can_sign_in: bool = false
 
     local: Vec<invoice.Record> = []
@@ -117,34 +107,7 @@ pub struct App {
 fn App.new() -> App { App {} }
 
 @derive(std.Json)
-struct Account { email: str, name: str, syncs: bool }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct Me { user: Option<Account> = .None, can_sign_in: bool = false }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-struct NewInvoice {
-    invoice_fields: invoice.Invoice
-    status: invoice.Status
-    paid_at: Option<i64>
-}
-
-@derive(Copy, std.Json)
-struct NewStatus { status: invoice.Status }
-
-@derive(std.Json)
-struct Made { id: str }
-
-@derive(Copy, std.Json)
-struct Syncs { syncs: bool }
-
-@derive(std.Json)
 struct ServerPicture { id: str, kind: str }
-
-@derive(std.Json)
-struct NewPicture { kind: str, url: str }
 
 /// A picture as this browser stores it.
 @derive(std.Json)
@@ -184,10 +147,6 @@ fn place_of(text: str) -> Option<Place> {
 
 fn Place.key(p: Place) -> str { "${p.storage.name()}/${p.id}" }
 
-fn kind_of(name: str) -> Option<Kind> {
-    match name { "logo" => .Some(.Logo), "signature" => .Some(.Signature), _ => .None }
-}
-
 fn App.run(mut app: App, command: Command) { app.commands.push(command.clone()) }
 
 fn App.http(mut app: App, request: str, body: str, then: str, tag: str) {
@@ -225,11 +184,12 @@ fn App.syncs(app: App) -> bool { if app.user is .Some(u) { u.syncs } else { fals
 /// Where something new is saved.
 fn App.target(app: App) -> invoice.Storage { if app.syncs() { .Server } else { .Local } }
 
-fn App.records(app: App) -> Vec<invoice.Record> { invoice.merge_records(app.local, app.server) }
+fn App.records(app: App) -> Vec<view invoice.Record> { invoice.merge_records(app.local, app.server) }
 
-fn App.find(app: App, place: Place) -> Option<invoice.Record> {
-    for r in if place.storage is .Local { app.local } else { app.server } {
-        if r.id == place.id { return .Some(r.clone()) }
+fn App.find(app: App, place: Place) -> Option<view invoice.Record> {
+    let rows: [invoice.Record] = if place.storage is .Local { app.local } else { app.server }
+    for r in rows {
+        if r.id == place.id { return .Some(r) }
     }
     .None
 }
@@ -321,7 +281,8 @@ fn App.settle(mut app: App) {
     let here: Option<Place> = if app.route is .Edit(place) && place.storage is .Local { .Some(place.clone()) } else { .None }
     if here is .Some(place) && !(app.local_state is .Waiting) {
         if app.find(place) is .Some(r) {
-            app.edit(r.invoice_fields.clone(), .Some(place.clone()))
+            let inv = r.invoice_fields.clone()
+            app.edit(move inv, here)
         } else {
             app.lost = .Some("Invoice not found! Please try again later.")
         }
@@ -343,45 +304,43 @@ fn load_of(ok: bool) -> Load { if ok { .Ready } else { .Failed } }
 fn App.on_answer(mut app: App, e: Event) -> bool {
     match e.name {
         "me" => {
-            let me: Option<Me> = if e.ok { (try std.json.decode<Me>(e.value)).ok() } else { .None }
+            let me = e.read<invoice.Me>()
             app.me = load_of(me.is_some())
             app.user = .None
             if me is .Some(m) {
                 app.can_sign_in = m.can_sign_in
-                if m.user is .Some(u) { app.user = .Some(User { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs }) }
+                app.user = m.user.clone()
             }
             app.load_server()
             app.load_server_images()
         }
         "local" => {
-            let rows: Option<Vec<invoice.Record>> = if e.ok { (try std.json.decode<Vec<invoice.Record>>(e.value)).ok() } else { .None }
+            let rows = e.read<Vec<invoice.Record>>()
             app.local_state = load_of(rows.is_some())
-            if rows is .Some(r) { app.local = r.clone() }
+            app.local = rows ?? { return true }
         }
         "server" => {
-            let rows: Option<Vec<invoice.Record>> = if e.ok { (try std.json.decode<Vec<invoice.Record>>(e.value)).ok() } else { .None }
+            let rows = e.read<Vec<invoice.Record>>()
             app.server_state = load_of(rows.is_some())
-            if rows is .Some(r) { app.server = r.clone() }
+            app.server = rows ?? { return true }
         }
         "images" => {
-            if !e.ok { return true }
-            let rows = std.json.decode<Vec<LocalPicture>>(e.value) ?? { return true }
+            let rows = e.read<Vec<LocalPicture>>() ?? { return true }
             app.pictures.retain({ p => p.storage is .Server })
-            for r in rows {
-                if kind_of(r.kind) is .Some(kind) {
-                    app.pictures.push(Picture { id: r.id.clone(), kind, storage: .Local, url: r.base64.clone() })
+            for r in move rows {
+                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
+                    app.pictures.push(Picture { id: move r.id, kind, storage: .Local, url: move r.base64 })
                 }
             }
         }
         "images.server" => {
-            let rows: Option<Vec<ServerPicture>> = if e.ok { (try std.json.decode<Vec<ServerPicture>>(e.value)).ok() } else { .None }
+            let rows = e.read<Vec<ServerPicture>>()
             app.server_pictures = load_of(rows.is_some())
-            if rows is .Some(list) {
-                app.pictures.retain({ p => p.storage is .Local })
-                for r in list {
-                    if kind_of(r.kind) is .Some(kind) {
-                        app.pictures.push(Picture { id: r.id.clone(), kind, storage: .Server, url: "/api/images/${r.id}" })
-                    }
+            let list = rows ?? { return true }
+            app.pictures.retain({ p => p.storage is .Local })
+            for r in list {
+                if invoice.ImageKind.parse(r.kind) is .Some(kind) {
+                    app.pictures.push(Picture { id: r.id.clone(), kind, storage: .Server, url: "/api/images/${r.id}" })
                 }
             }
         }
@@ -394,7 +353,7 @@ fn App.on_answer(mut app: App, e: Event) -> bool {
             // The answer to an address the reader has since left.
             let here = if app.route is .Edit(p) { p.storage is .Server && p.id == e.key } else { false }
             if !here || app.form is .Some(_) { return true }
-            if e.ok && (try std.json.decode<invoice.Record>(e.value)).ok() is .Some(r) {
+            if e.read<invoice.Record>() is .Some(r) {
                 app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }))
             } else {
                 app.lost = .Some(if e.ok { "This invoice could not be read." } else { e.value.clone() })
@@ -402,7 +361,7 @@ fn App.on_answer(mut app: App, e: Event) -> bool {
         }
         "synced" => {
             if e.ok {
-                if app.user is .Some(u) { app.user = .Some(User { email: u.email.clone(), name: u.name.clone(), syncs: e.key == "on" }) }
+                if std.mem.take(mut app.user) is .Some(u) { app.user = .Some(invoice.Account { syncs: e.key == "on", ..u }) }
             } else {
                 app.bad("Caution! Error Occured!", e.value)
             }
@@ -437,7 +396,7 @@ fn App.on_saved(mut app: App, e: Event) {
             was_new = form.saved is .None
             if was_new {
                 // The server names what it stores; in this browser the name was ours.
-                form.saved = if (try std.json.decode<Made>(e.value)).ok() is .Some(made) && e.key == "server" {
+                form.saved = if e.key == "server" && e.read<invoice.Made>() is .Some(made) {
                     .Some(Place { storage: .Server, id: made.id.clone() })
                 } else {
                     place_of(e.key)
@@ -463,34 +422,37 @@ fn App.on_saved(mut app: App, e: Event) {
 
 /// Saves the open invoice where it already is, or as a new one.
 fn App.save(mut app: App, e: Event) {
-    let target = app.target()
-    let form = app.form.clone() ?? { return }
-    if form.saving { return }
+    let form = std.mem.take(mut app.form) ?? { return }
+    form.saving = form.saving || app.store(form, e)
+    app.form = .Some(move form)
+}
+
+/// Sends the invoice to be stored. `false` when it can't be.
+fn App.store(mut app: App, form: Form, e: Event) -> bool {
     if !form.issues.is_empty() {
         app.dialog = .Errors
-        return
+        return false
     }
     if form.saved is .Some(place) {
         if place.storage is .Server {
             app.http("PUT /api/invoices/${place.id}", std.json.encode(form.invoice), "saved", "server")
-        } else {
-            let r = app.find(place) ?? {
-                app.bad("Failed to save invoice", "It's no longer in this browser.")
-                return
-            }
-            r.invoice_fields = form.invoice.clone()
-            r.updated_at = e.now
-            app.put(INVOICES, std.json.encode(r), "saved", place.key())
+            return true
         }
-    } else if target is .Server {
-        let made = NewInvoice { invoice_fields: form.invoice.clone(), status: .Pending, paid_at: .None }
-        app.http("POST /api/invoices", std.json.encode(made), "saved", "server")
+        let .Some(old) = app.find(place) else {
+            app.bad("Failed to save invoice", "It's no longer in this browser.")
+            return false
+        }
+        let r = old.to_owned()
+        r.invoice_fields = form.invoice.clone()
+        r.updated_at = e.now
+        app.put(INVOICES, std.json.encode(r), "saved", place.key())
+    } else if app.target() is .Server {
+        app.http("POST /api/invoices", std.json.encode(invoice.NewInvoice { invoice_fields: form.invoice.clone() }), "saved", "server")
     } else {
         let r = invoice.Record { id: e.id.clone(), storage: .Local, invoice_fields: form.invoice.clone(), created_at: e.now, updated_at: e.now }
         app.put(INVOICES, std.json.encode(r), "saved", "local/${e.id}")
     }
-    form.saving = true
-    app.form = .Some(move form)
+    true
 }
 
 /// Typing and buttons on the invoice form and the default details.
@@ -517,9 +479,9 @@ fn App.on_form(mut app: App, e: Event) -> bool {
             app.form = .Some(move form)
             app.draw_soon("300")
         }
-        "preview" => app.draw(e.name, e)
+        "preview" => app.draw(e.name)
         "view-pdf" | "download-pdf" | "download-png" => {
-            app.draw(e.name, e)
+            app.draw(e.name)
             if e.name != "view-pdf" && app.form is .Some(form) && form.issues.is_empty() && e.key != "again" { app.save(e) }
         }
         "save" => app.save(e)
@@ -534,8 +496,8 @@ fn App.on_form(mut app: App, e: Event) -> bool {
 
 /// Draws the invoice for the preview or a file. Fonts it lacks are fetched first, and the same
 /// event then comes back with the key `again`.
-fn App.draw(mut app: App, what: str, e: Event) {
-    let form = app.form.clone() ?? { return }
+fn App.draw(mut app: App, what: str) {
+    let .Some(form) = app.form else { return }
     if !form.issues.is_empty() {
         if what != "preview" { app.dialog = .Errors }
         return

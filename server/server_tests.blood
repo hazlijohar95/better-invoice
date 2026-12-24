@@ -53,9 +53,9 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
         let who = signed_in(true, "ada")?
         let inv = valid_invoice()
         inv.company_details.logo = .Some("data:image/png;base64,iVBORw0KGgo=")
-        let made = http.call(.Post, "/api/invoices", who, std.json.encode(NewInvoice { invoice_fields: inv.clone() }))
+        let made = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: inv.clone() }))
         assert made.status == 201
-        let id = std.json.decode<Made>(body_text(made))?.id
+        let id = std.json.decode<invoice.Made>(body_text(made))?.id
 
         let list = std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", who)))?
         assert list.len() == 1
@@ -86,7 +86,7 @@ test "one person can't see or change another's invoices" {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
-        let id = std.json.decode<Made>(body_text(http.call(.Post, "/api/invoices", ada, std.json.encode(NewInvoice { invoice_fields: valid_invoice() }))))?.id
+        let id = std.json.decode<invoice.Made>(body_text(http.call(.Post, "/api/invoices", ada, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() }))))?.id
         assert http.call(.Get, "/api/invoices/$id", eve).status == 404
         assert http.call(.Put, "/api/invoices/$id", eve, std.json.encode(valid_invoice())).status == 404
         assert http.call(.Put, "/api/invoices/$id/status", eve, r#"{"status":"error"}"#).status == 404
@@ -98,7 +98,7 @@ test "one person can't see or change another's invoices" {
 test "saving needs a session, permission to sync, a valid invoice and the same site" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
         migrate()?
-        let body = std.json.encode(NewInvoice { invoice_fields: valid_invoice() })
+        let body = std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })
         assert http.call(.Post, "/api/invoices", "", body).status == 401
         assert http.call(.Post, "/api/invoices", signed_in(false, "ada")?, body).status == 403
         let who = signed_in(true, "ada")?
@@ -106,7 +106,7 @@ test "saving needs a session, permission to sync, a valid invoice and the same s
         assert http.call(.Post, "/api/invoices", "${who}Origin: http://localhost\r\n", body).status == 201
         let bad = valid_invoice()
         bad.client_details.name = ""
-        assert http.call(.Post, "/api/invoices", who, std.json.encode(NewInvoice { invoice_fields: bad })).status == 422
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: bad })).status == 422
         assert http.call(.Post, "/api/invoices", who, "nonsense").status == 422
         assert http.call(.Post, "/api/auth/sign-out", who).status == 204
         assert http.call(.Get, "/api/invoices", who).status == 401
@@ -124,17 +124,17 @@ test "images are checked for their type, size and number" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
-        let ok = std.json.encode(NewImage { kind: "signature", url: picture(100) })
+        let ok = std.json.encode(invoice.NewImage { kind: "signature", url: picture(100) })
         let first = http.call(.Post, "/api/images", who, ok)
         assert first.status == 201
-        let id = std.json.decode<Made>(body_text(first))?.id
+        let id = std.json.decode<invoice.Made>(body_text(first))?.id
         let read = http.call(.Get, "/api/images/$id", who)
         assert read.status == 200
         assert read.content_type == "image/png"
         assert http.call(.Get, "/api/images/$id", signed_in(true, "eve")?).status == 404
-        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "signature", url: picture(150_001) })).status == 413
-        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "logo", url: picture(150_001) })).status == 201
-        assert http.call(.Post, "/api/images", who, std.json.encode(NewImage { kind: "logo", url: "data:image/png;base64,PHN2Zz48L3N2Zz4=" })).status == 422
+        assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "signature", url: picture(150_001) })).status == 413
+        assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "logo", url: picture(150_001) })).status == 201
+        assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "logo", url: "data:image/png;base64,PHN2Zz48L3N2Zz4=" })).status == 422
         for _ in 0..23 { assert http.call(.Post, "/api/images", who, ok).status == 201 }
         let full = http.call(.Post, "/api/images", who, ok)
         assert full.status == 403
