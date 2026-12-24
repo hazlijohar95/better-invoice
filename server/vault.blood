@@ -1,0 +1,270 @@
+/// The vault's documents. Postgres has what's written about them; `Files` keeps the files, which
+/// never pass through here.
+namespace server
+
+pub service Files {
+    /// Keeps the file that came with this request. `.None` when it isn't `size` bytes long or
+    /// couldn't be kept.
+    fn store(name: str, size: i64) -> Option<Stored>
+    /// Deletes files. One that isn't there is no problem.
+    fn drop(names: [str])
+}
+
+/// A kept file: its first `invoice.HEAD` bytes, and the SHA-256 of all of it, in hex.
+pub struct Stored { pub head: Vec<u8>, pub hash: str }
+
+/// On a response, the name of the kept file to send as its body.
+pub const FILE_HEADER: str = "X-File"
+/// On a request, the size of the file that comes with it. Only the Worker sets it.
+pub const SIZE_HEADER: str = "X-File-Size"
+
+fn file_name(user: str, id: str) -> str { "documents/$user/$id" }
+fn thumb_name(user: str, id: str) -> str { "thumbs/$user/$id" }
+
+fn drop_files(user: str, ids: [str]) needs { Files } {
+    if ids.is_empty() { return }
+    let names: Vec<str> = []
+    for id in ids {
+        names.push(file_name(user, id))
+        names.push(thumb_name(user, id))
+    }
+    Files.drop(names)
+}
+
+@derive(sql.Row)
+struct DocumentRow {
+    id: str
+    file_name: str
+    title: str
+    summary: str
+    format: str
+    category: str
+    size: i64
+    hash: str
+    thumb: i64
+    created_at: i64
+}
+
+const DOCUMENT: str = "id, file_name, title, summary, format, category, size, hash, thumb, created_at"
+
+fn DocumentRow.document(r: DocumentRow) -> invoice.Document {
+    invoice.Document {
+        id: r.id.clone()
+        file_name: r.file_name.clone()
+        title: r.title.clone()
+        summary: r.summary.clone()
+        format: invoice.Format.parse(r.format)
+        category: r.category.clone()
+        size: r.size
+        hash: r.hash.clone()
+        thumb: r.thumb != 0
+        created_at: r.created_at
+    }
+}
+
+fn select_document(who: Caller, id: str) -> sql.Query {
+    sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} AND id = $id"
+}
+
+fn list_documents(who: Caller) -> Asked<Vec<invoice.Document>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let rows = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<invoice.Document> = []
+    for row in out.rows(rows)? { found.push(row.document()) }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+fn find_document(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.query_opt<DocumentRow>(select_document(who, id))
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+@derive(sql.Row)
+struct Held { n: i64, size: i64 }
+
+struct Room { existing: Option<DocumentRow>, held: Held }
+
+fn Room.fits(r: Room, size: i64) -> bool { r.held.n < invoice.MAX_DOCUMENTS && r.held.size + size <= invoice.MAX_VAULT }
+
+/// What has to be known before a file is taken in: whether it's here already, and how much is.
+fn room_for(who: Caller, id: str) -> Asked<Room> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let existing = b.query_opt<DocumentRow>(select_document(who, id))
+    // Postgres adds BIGINTs up to a NUMERIC.
+    let held = b.query_one<Held>(sql"SELECT count(*) AS n, CAST(coalesce(sum(size), 0) AS BIGINT) AS size FROM documents WHERE user_id = ${who.id()}")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: Room { existing: out.opt(existing)?, held: out.one(held)? } }
+}
+
+/// Adds a document whose file is stored, unless the same file is there under another id: then it
+/// gives that document. `.None` when the vault filled up meanwhile.
+fn add_document(who: Caller, id: str, name: str, file: Stored, size: i64) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    // Changes nothing, but locks the row until the end, so that uploads at the same time are counted
+    // one after the other and can't pass the limits together.
+    let _ = b.exec(sql"UPDATE users SET syncs = syncs WHERE id = ${who.id()}")
+    let _ = b.exec(sql"INSERT INTO documents(user_id, id, file_name, format, category, size, hash, created_at)
+        SELECT id, $id, $name, ${invoice.Format.of(name, file.head).name()}, ${invoice.guess_category(name)}, $size, ${file.hash}, ${who.now} FROM users
+        WHERE id = ${who.id()} AND syncs = 1
+            AND (SELECT count(*) FROM documents WHERE user_id = ${who.id()}) < ${invoice.MAX_DOCUMENTS}
+            AND (SELECT coalesce(sum(size), 0) FROM documents WHERE user_id = ${who.id()}) <= ${invoice.MAX_VAULT - size}
+        ON CONFLICT DO NOTHING")
+    let row = b.query_opt<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents
+        WHERE user_id = ${who.id()} AND (id = $id OR hash = ${file.hash}) ORDER BY CASE WHEN id = $id THEN 0 ELSE 1 END LIMIT 1")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+/// `edit` must be clean.
+fn edit_document(who: Caller, id: str, edit: invoice.DocumentEdit) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.returning_opt<DocumentRow>(sql"UPDATE documents SET title = coalesce(${edit.title}, title),
+            summary = coalesce(${edit.summary}, summary), category = coalesce(${edit.category}, category)
+        WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+fn set_thumb(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let row = b.returning_opt<DocumentRow>(sql"UPDATE documents SET thumb = 1 WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+@derive(sql.Row)
+struct Id { id: str }
+
+/// Deletes documents, and gives the ids of those that were there.
+fn delete_documents(who: Caller, ids: [str]) -> Asked<Vec<str>> needs { sql.Db } fails { sql.Error } {
+    let list: Vec<sql.Query> = []
+    for id in ids { list.push(sql"$id") }
+    let b = sql.batch()
+    let user = b.query_opt<User>(who.user())
+    let rows = b.returning_all<Id>(sql"DELETE FROM documents WHERE user_id = ${who.id()} AND id IN (${sql.join_queries(list, ", ")}) RETURNING id")
+    let out = b.run()?
+    let gone: Vec<str> = []
+    for row in out.rows(rows)? { gone.push(row.id.clone()) }
+    Asked { user: out.opt(user)?, found: move gone }
+}
+
+const NO_DOCUMENT: str = "This document isn't in your vault any more."
+
+fn document(status: u16, row: DocumentRow) -> http.Response { json(status, row.document()) }
+
+fn file_size(req: http.Request) -> i64 { std.num.parse_i64(req.header(SIZE_HEADER) ?? "") ?? 0 }
+
+/// Takes in the file that came with the request. Its row is added once the file is safe, and the
+/// same id again is the same document, for a browser that missed the first answer. A file that's
+/// there already isn't kept twice: the answer is the document that has it, with its own id.
+fn take_document(req: http.Request) -> http.Response needs { sql.Db, Files, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let who = caller(req)?
+    let id = query_value(req, "id")
+    if !invoice.is_id(id) { return refuse(422, "A document needs an id.") }
+    let size = file_size(req)
+    let asked = room_for(who, id)?
+    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let room = asked.allowed()?
+    if room.existing is .Some(row) { return document(200, row) }
+    if invoice.size_problem(size) is .Some(problem) { return refuse(if size > 0 { 413 } else { 422 }, problem) }
+    if !room.fits(size) { return refuse(403, invoice.VAULT_FULL) }
+
+    let .Some(file) = Files.store(file_name(owner, id), size) else { return refuse(502, "The file didn't arrive whole. Try again.") }
+    let name = invoice.clean_file_name(query_value(req, "name"))
+    let added = try { add_document(who, id, name, file, size)? } catch {
+        e => {
+            drop_files(owner, [id])
+            fail e
+        }
+    }
+    if added.found is .Some(row) {
+        if row.id == id { return document(201, row) }
+        drop_files(owner, [id])
+        return document(200, row)
+    }
+    drop_files(owner, [id])
+    let _ = added.allowed()?
+    refuse(403, invoice.VAULT_FULL)
+}
+
+/// Takes in the picture of a document's first page.
+fn take_thumb(req: http.Request, id: str) -> http.Response needs { sql.Db, Files, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let who = caller(req)?
+    let size = file_size(req)
+    if size <= 0 || size > invoice.MAX_THUMB { return refuse(413, "This picture is too large.") }
+    let asked = find_document(who, id)?
+    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    if asked.known()? is .None { return refuse(404, NO_DOCUMENT) }
+    let name = thumb_name(owner, id)
+    let .Some(file) = Files.store(name, size) else { return refuse(502, "The picture didn't arrive whole.") }
+    if !(invoice.Format.of("", file.head) is .Png | .Jpeg | .Webp) {
+        Files.drop([name])
+        return refuse(422, "A document's picture is a PNG, JPG or WebP.")
+    }
+    if set_thumb(who, id)?.known()? is .Some(row) { return document(200, row) }
+    // It was deleted meanwhile.
+    Files.drop([name])
+    refuse(404, NO_DOCUMENT)
+}
+
+/// Sends a file someone uploaded. It could be a web page made to do harm, so a browser is told to
+/// save it, and to run nothing if it's opened anyway.
+fn send_file(name: str, media_type: str, disposition: str, cache: str) -> http.Response {
+    http.Response.empty(200)
+        .with_content_type(media_type)
+        .with_header(FILE_HEADER, name)
+        .with_header("Content-Disposition", disposition)
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cache-Control", cache)
+}
+
+/// `attachment` with the name, as RFC 8187 writes one that isn't only ASCII.
+fn attachment(name: str) -> str {
+    let encoded: str = ""
+    std.url.encode_component(mut encoded, name)
+    "attachment; filename*=UTF-8''${encoded.replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("*", "%2A")}"
+}
+
+fn give_document(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let asked = find_document(caller(req)?, id)?
+    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let .Some(row) = asked.known()? else { return refuse(404, NO_DOCUMENT) }
+    let d = row.document()
+    // Checked each time, so that nobody finds it in the browser after its owner logs out.
+    send_file(file_name(owner, id), d.format.media_type(), attachment(d.file_name), "private, no-cache")
+}
+
+fn give_thumb(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let asked = find_document(caller(req)?, id)?
+    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let .Some(row) = asked.known()? else { return refuse(404, NO_DOCUMENT) }
+    if row.thumb == 0 { return refuse(404, "This document has no picture.") }
+    send_file(thumb_name(owner, id), "image/webp", "attachment", "private, max-age=86400")
+}
+
+fn change_document(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let who = caller(req)?
+    let edit = req.json<invoice.DocumentEdit>()?.clean()
+    if edit_document(who, id, edit)?.known()? is .Some(row) { document(200, row) } else { refuse(404, NO_DOCUMENT) }
+}
+
+/// The rows go first: a file nobody can reach is better than a document without its file.
+fn remove_documents(req: http.Request) -> http.Response needs { sql.Db, Files, std.sys.Clock } fails { http.Answered, sql.Error } {
+    let who = caller(req)?
+    let ids = req.json<invoice.DocumentIds>()?.ids
+    if ids.is_empty() || ids.len().to_i64() > invoice.MAX_DOCUMENTS { return refuse(422, "Choose which documents to delete.") }
+    let asked = delete_documents(who, ids)?
+    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let gone = asked.known()?
+    drop_files(owner, gone)
+    http.Response.no_content()
+}

@@ -5,6 +5,26 @@ const NOW_DAY: str = "2026-12-24"
 fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.Malformed } {
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0002_pictures.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0004_documents.sql")?)?
+    sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY)")?
+}
+
+/// Files, of which only the names are kept, in the test's own table. What's in one follows from its
+/// name, and one that's called `lost` never arrives whole. The ones called `twin…` are all the same.
+layer Shelf: Files needs { sql.Db } {
+    fn store(name: str, size: i64) -> Option<Stored> {
+        if name.ends_with("lost") { return .None }
+        assert (try sql"INSERT INTO kept(name) VALUES($name) ON CONFLICT(name) DO NOTHING".exec()).is_ok()
+        if name.starts_with("thumbs/") && !name.ends_with("odd") { return .Some(Stored { head: [0xff, 0xd8, 0xff, 0xe0], hash: "" }) }
+        let id = name[(std.text.rfind(name, "/") ?? 0) + 1..]
+        .Some(Stored {
+            head: std.bytes.of_str(if name.contains("pdf") { "%PDF-1.7" } else { "a,b" })
+            hash: if id.starts_with("twin") { "twin" } else { id.clone() }
+        })
+    }
+    fn drop(names: [str]) {
+        for name in names { assert (try sql"DELETE FROM kept WHERE name = $name".exec()).is_ok() }
+    }
 }
 
 fn form_value(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
@@ -62,7 +82,7 @@ fn numbered(serial: str) -> invoice.Invoice {
 fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
 
 test "an invoice is added, listed, read, edited, marked paid and deleted" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let inv = valid_invoice()
@@ -96,7 +116,7 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
 }
 
 test "one person can't see or change another's invoices" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
@@ -110,7 +130,7 @@ test "one person can't see or change another's invoices" {
 }
 
 test "saving needs a session, permission to sync, a valid invoice and the same site" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let body = std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })
         assert http.call(.Post, "/api/invoices", "", body).status == 401
@@ -135,7 +155,7 @@ fn picture(size: u64) -> str {
 }
 
 test "images are checked for their type, size and number" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let ok = std.json.encode(invoice.NewImage { kind: "signature", url: picture(100) })
@@ -159,7 +179,7 @@ test "images are checked for their type, size and number" {
 }
 
 test "signing in with Google starts a session and returns to the page" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(keys()) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(keys()) } {
         migrate()?
         let start = http.call(.Get, "/api/auth/google?back=%2Fcreate%2Finvoice")
         assert start.status == 302
@@ -195,7 +215,7 @@ test "a sign-in link can only return to this site" {
 }
 
 test "sending an invoice again replaces the first try instead of adding another" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let new = invoice.NewInvoice { id: "a-1", revision: "r1", invoice_fields: numbered("0001"), created_at: .Some(5) }
@@ -215,7 +235,7 @@ test "sending an invoice again replaces the first try instead of adding another"
 }
 
 test "an edit made from an older copy is refused, unless it's told to replace" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let _ = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r1", invoice_fields: valid_invoice() }))
@@ -229,7 +249,7 @@ test "an edit made from an older copy is refused, unless it's told to replace" {
 }
 
 test "a number is used once, but invoices that already shared one keep it" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -248,7 +268,7 @@ test "a number is used once, but invoices that already shared one keep it" {
 }
 
 test "pictures are stored once, checked, and go with the last invoice that shows them" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -273,7 +293,7 @@ test "pictures are stored once, checked, and go with the last invoice that shows
 }
 
 test "an invoice that can't be read is listed as missing, not left out" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -288,7 +308,7 @@ test "an invoice that can't be read is listed as missing, not left out" {
 }
 
 test "an account holds a limited number of invoices" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at) SELECT 'x', id, 'pending', '{}', 1, 1 FROM users".exec()?
@@ -301,7 +321,7 @@ test "an account holds a limited number of invoices" {
 }
 
 test "deleting an account takes everything in it, and nobody else's" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let phone = signed_in(true, "ada")?
@@ -328,7 +348,7 @@ test "deleting an account takes everything in it, and nobody else's" {
 }
 
 test "a copy of an account has everything in it, and nothing of anyone else's" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         assert http.call(.Get, "/api/me/data").status == 401
         let who = signed_in(true, "ada")?
@@ -356,5 +376,146 @@ test "a copy of an account has everything in it, and nothing of anyone else's" {
         assert http.call(.Get, shown).status == 401 && http.call(.Get, shown, eve).status == 404
         let other = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", eve)))?
         assert other.invoices.is_empty() && other.unreadable.is_empty() && other.pictures.is_empty() && other.images.is_empty()
+    }
+}
+
+fn put_file(who: str, id: str, name: str, size: i64) -> http.Response needs { http.App } {
+    let query: str = "id=$id&"
+    std.url.push_query(mut query, "name", name)
+    http.call(.Post, "/api/documents?$query", "${who}$SIZE_HEADER: $size\r\n")
+}
+
+fn document_in(r: http.Response) -> invoice.Document fails { std.json.Bad } { std.json.decode<invoice.Document>(body_text(r))? }
+
+fn kept() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM kept".scalar<i64>()? }
+
+fn header_of(r: http.Response, name: str) -> str {
+    for line in r.headers.split("\r\n") {
+        if std.text.lower(line).starts_with("${std.text.lower(name)}: ") { return line[name.len() + 2..].clone() }
+    }
+    ""
+}
+
+test "a document is kept, listed, described, sent back and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let made = put_file(who, "pdf1", "../Invoice 名 (1)'s.pdf", 44_940)
+        assert made.status == 201
+        let d = document_in(made)?
+        assert d.format is .Pdf && d.category == "invoice" && d.size == 44_940 && !d.thumb
+        assert d.file_name == "..-Invoice 名 (1)'s.pdf"
+        // The same upload again, after an answer that got lost.
+        assert put_file(who, "pdf1", "other.pdf", 44_940).status == 200
+        assert std.json.decode<Vec<invoice.Document>>(body_text(http.call(.Get, "/api/documents", who)))?.len() == 1
+
+        let edited = document_in(http.call(.Put, "/api/documents/pdf1", who, r#"{"title":" March \n bill ","category":"bill"}"#))?
+        assert edited.title == "March   bill" && edited.category == "bill" && edited.summary == ""
+        let again = document_in(http.call(.Put, "/api/documents/pdf1", who, r#"{"summary":"Paid","category":"nonsense"}"#))?
+        assert again.title == "March   bill" && again.summary == "Paid" && again.category == ""
+
+        let file = http.call(.Get, "/api/documents/pdf1/file", who)
+        assert file.status == 200
+        assert header_of(file, FILE_HEADER).starts_with("documents/") && header_of(file, FILE_HEADER).ends_with("/pdf1")
+        assert header_of(file, "Content-Disposition") == "attachment; filename*=UTF-8''..-Invoice%20%E5%90%8D%20%281%29%27s.pdf"
+        assert header_of(file, "Content-Security-Policy").contains("sandbox")
+
+        assert kept()? == 1
+        assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["pdf1","never"]}"#).status == 204
+        assert kept()? == 0
+        assert http.call(.Get, "/api/documents/pdf1/file", who).status == 404
+        assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":[]}"#).status == 422
+    }
+}
+
+test "one person can't reach another's documents, even under the same id" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        assert put_file(ada, "pdf1", "ada.pdf", 10).status == 201
+        assert http.call(.Get, "/api/documents/pdf1/file", eve).status == 404
+        assert http.call(.Get, "/api/documents/pdf1/thumb", eve).status == 404
+        assert http.call(.Put, "/api/documents/pdf1", eve, r#"{"title":"mine"}"#).status == 404
+        assert http.call(.Put, "/api/documents/pdf1/thumb", "${eve}$SIZE_HEADER: 10\r\n").status == 404
+        assert http.call(.Post, "/api/documents/delete", eve, r#"{"ids":["pdf1"]}"#).status == 204
+        assert body_text(http.call(.Get, "/api/documents", eve)) == "[]"
+        assert put_file(eve, "pdf1", "eve.pdf", 10).status == 201
+        assert kept()? == 2
+        assert document_in(put_file(ada, "pdf1", "x", 10))?.file_name == "ada.pdf"
+        // An account takes its files with it, and nobody else's.
+        assert http.call(.Delete, "/api/me", eve).status == 204
+        assert kept()? == 1
+    }
+}
+
+test "a file is refused without a session, permission, an id, a fair size or all of its bytes" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        assert put_file("", "a", "a.csv", 10).status == 401
+        assert put_file(signed_in(false, "bob")?, "a", "a.csv", 10).status == 403
+        let who = signed_in(true, "ada")?
+        assert put_file("${who}Origin: https://evil.example\r\n", "a", "a.csv", 10).status == 403
+        assert put_file(who, "", "a.csv", 10).status == 422
+        assert put_file(who, "a%2Fb", "a.csv", 10).status == 422
+        assert put_file(who, "a", "a.csv", 0).status == 422
+        assert put_file(who, "a", "a.csv", -5).status == 422
+        assert put_file(who, "a", "a.csv", invoice.MAX_FILE + 1).status == 413
+        assert put_file(who, "lost", "a.csv", 10).status == 502
+        assert kept()? == 0
+        assert body_text(http.call(.Get, "/api/documents", who)) == "[]"
+        assert put_file(who, "a", "a.csv", invoice.MAX_FILE).status == 201
+    }
+}
+
+test "the same file is kept once, whatever it's called" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert put_file(who, "twin1", "Bill.csv", 10).status == 201
+        let again = put_file(who, "twin2", "Copy.csv", 10)
+        assert again.status == 200
+        let d = document_in(again)?
+        assert d.id == "twin1" && d.file_name == "Bill.csv" && d.hash == "twin"
+        assert kept()? == 1
+        assert http.call(.Get, "/api/documents/twin2/file", who).status == 404
+        // The same name doesn't make it the same file, and nobody learns what others have.
+        assert put_file(who, "a", "Bill.csv", 10).status == 201
+        assert put_file(signed_in(true, "eve")?, "twin3", "Bill.csv", 10).status == 201
+        // Once it's deleted, it can come back.
+        assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["twin1"]}"#).status == 204
+        assert put_file(who, "twin2", "Copy.csv", 10).status == 201
+        assert kept()? == 3
+    }
+}
+
+test "a vault holds only so much" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert put_file(who, "a", "a.csv", 10).status == 201
+        let _ = sql"UPDATE documents SET size = ${invoice.MAX_VAULT - 10}".exec()?
+        assert put_file(who, "b", "b.csv", 11).status == 403
+        assert put_file(who, "b", "b.csv", 10).status == 201
+        assert put_file(who, "c", "c.csv", 1).status == 403
+        assert kept()? == 2
+    }
+}
+
+test "a document's picture has to be a small picture" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert put_file(who, "pdf1", "a.pdf", 10).status == 201
+        assert put_file(who, "odd", "b.csv", 10).status == 201
+        assert http.call(.Get, "/api/documents/pdf1/thumb", who).status == 404
+        assert http.call(.Put, "/api/documents/pdf1/thumb", "${who}$SIZE_HEADER: ${invoice.MAX_THUMB + 1}\r\n").status == 413
+        assert http.call(.Put, "/api/documents/pdf1/thumb", who).status == 413
+        assert document_in(http.call(.Put, "/api/documents/pdf1/thumb", "${who}$SIZE_HEADER: 900\r\n"))?.thumb
+        assert header_of(http.call(.Get, "/api/documents/pdf1/thumb", who), FILE_HEADER).starts_with("thumbs/")
+        assert http.call(.Put, "/api/documents/odd/thumb", "${who}$SIZE_HEADER: 900\r\n").status == 422
+        assert kept()? == 3
+        assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["pdf1","odd"]}"#).status == 204
+        assert kept()? == 0
     }
 }

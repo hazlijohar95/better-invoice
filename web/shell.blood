@@ -1,9 +1,10 @@
 /// The frame around every screen: the sidebar, the header and the open dialog.
 namespace web
 
-const PLACES: [(str, str, str); 4] = [
+const PLACES: [(str, str, str); 5] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
+    ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
     ("/create/invoice", "receipt", "Create Invoice"),
 ]
@@ -13,6 +14,7 @@ fn App.path(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard"
         .Invoices => "/invoices"
+        .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
         .Edit(_) | .Missing => ""
@@ -23,6 +25,8 @@ fn App.path(app: App) -> str {
 fn App.address(app: App) -> str {
     match app.route {
         .Edit(place) => "/edit/${place.key()}"
+        .Vault => app.vault.filter.address()
+        .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
         _ => app.path()
     }
@@ -46,6 +50,8 @@ fn App.view(app: App) -> str {
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
+        .Vault => app.vault_view()
+        .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
         .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
@@ -150,6 +156,10 @@ fn App.dialog_view(app: App) -> str {
         .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that aren't saved.", "", app.actions("danger", "Leave", true))
         .Erase(storage, typed) => app.erase_dialog(storage, typed)
+        .DropPapers(keys) => {
+            let one = keys.len() == 1
+            app.modal("triangle-alert", if one { "Delete document?" } else { "Delete ${keys.len()} documents?" }, "This action cannot be undone.", app.doomed(keys), app.actions("danger", "Delete", true))
+        }
         .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
     }
 }

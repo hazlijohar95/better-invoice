@@ -18,6 +18,8 @@ export default defineConfig({
 			DATABASE_URL: bindings.secret(),
 			GOOGLE_CLIENT_ID: bindings.secret(),
 			GOOGLE_CLIENT_SECRET: bindings.secret(),
+			// The vault's files. Nothing but this Worker reaches the bucket.
+			DOCUMENTS: bindings.r2({ name: "invoicely-documents" }),
 		},
 		assets: {
 			notFoundHandling: "404-page",

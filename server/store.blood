@@ -84,7 +84,8 @@ fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { s
 struct Picture { id: str }
 
 /// Everything an account holds, for its owner to keep. Pictures and images are only named here, and
-/// the browser asks for each: together they can be more than a Worker has memory for.
+/// the browser asks for each: together they can be more than a Worker has memory for. Documents are
+/// listed without their files, which the vault downloads.
 @derive(std.Json)
 struct Everything {
     account: Option<invoice.Account>
@@ -94,6 +95,7 @@ struct Everything {
     unreadable: Vec<InvoiceRow>
     pictures: Vec<Picture>
     images: Vec<ImageInfo>
+    documents: Vec<invoice.Document>
 }
 
 fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
@@ -103,7 +105,10 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
         FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let pictures = b.query_all<Picture>(sql"SELECT hash AS id FROM pictures WHERE user_id = ${who.id()} ORDER BY hash")
     let images = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let papers = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let out = b.run()?
+    let documents: Vec<invoice.Document> = []
+    for row in out.rows(papers)? { documents.push(row.document()) }
     let found: Vec<invoice.Record> = []
     let unreadable: Vec<InvoiceRow> = []
     for row in out.rows(rows)? {
@@ -113,20 +118,23 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let account: Option<invoice.Account> = if owner is .Some(u) { .Some(u.account()) } else { .None }
     Asked {
         user: move owner
-        found: Everything { account: move account, invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)? }
+        found: Everything { account: move account, invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: move documents }
     }
 }
 
 /// Deletes the person and everything they have here, which the tables do by themselves for each row
-/// that belongs to someone. Returns who it was.
-fn delete_account(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
+/// that belongs to someone. Gives the ids of the documents, whose files the tables don't reach.
+fn delete_account(who: Caller) -> Asked<Vec<str>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
+    let documents = b.query_all<Id>(sql"SELECT id FROM documents WHERE user_id = ${who.id()}")
     // These go first: a picture can't go while an invoice shows it.
     let _ = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()}")
     let _ = b.exec(sql"DELETE FROM users WHERE id = ${who.id()}")
     let out = b.run()?
-    out.opt(user)?
+    let ids: Vec<str> = []
+    for row in out.rows(documents)? { ids.push(row.id.clone()) }
+    Asked { user: out.opt(user)?, found: move ids }
 }
 
 @derive(sql.Row, std.Json)

@@ -19,3 +19,7 @@
 
 /blogs/*
   Cache-Control: public, max-age=604800
+
+# Named after what's in them, so they never change.
+/app/office/assets/*
+  Cache-Control: public, max-age=31536000, immutable
