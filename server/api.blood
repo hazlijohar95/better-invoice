@@ -116,8 +116,7 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
         }
         .SetSyncs => {
             let who = caller(req)?
-            let asked = set_syncs(who, req.json<invoice.Syncs>()?.syncs)?
-            need_user(asked.user)?
+            let _ = set_syncs(who, req.json<invoice.Syncs>()?.syncs)?.known()?
             http.Response.no_content()
         }
         .DeleteAccount => {
@@ -125,14 +124,12 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             signed_out(config)
         }
         .Everything => {
-            let asked = everything(caller(req)?)?
-            need_user(asked.user)?
-            json(200, asked.found)
+            let found = everything(caller(req)?)?.known()?
+            json(200, found)
         }
         .Invoices => {
-            let asked = list_invoices(caller(req)?)?
-            need_user(asked.user)?
-            json(200, asked.found)
+            let found = list_invoices(caller(req)?)?.known()?
+            json(200, found)
         }
         .AddInvoice => {
             let who = caller(req)?
@@ -142,14 +139,13 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
                 e => fail e
             }
-            need_syncing(asked.user)?
-            if asked.found.record is .Some(row) { return saved(201, row) }
-            if asked.found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
+            let found = asked.allowed()?
+            if found.record is .Some(row) { return saved(201, row) }
+            if found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
         }
         .Invoice => {
-            let asked = find_invoice(caller(req)?, id)?
-            need_user(asked.user)?
-            if asked.found is .Some(row) { saved(200, row) } else { refuse(404, NO_INVOICE) }
+            let found = find_invoice(caller(req)?, id)?.known()?
+            if found is .Some(row) { saved(200, row) } else { refuse(404, NO_INVOICE) }
         }
         .EditInvoice => {
             let who = caller(req)?
@@ -159,43 +155,38 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
                 e => fail e
             }
-            need_user(asked.user)?
-            if asked.found.record is .Some(row) { return saved(200, row) }
-            if asked.found.exists { changed() } else { refuse(404, NO_INVOICE) }
+            let found = asked.known()?
+            if found.record is .Some(row) { return saved(200, row) }
+            if found.exists { changed() } else { refuse(404, NO_INVOICE) }
         }
         .SetStatus => {
             let who = caller(req)?
-            let asked = set_status(who, id, req.json<invoice.NewStatus>()?.status)?
-            need_user(asked.user)?
-            if asked.found.record is .Some(row) { return saved(200, row) }
-            if asked.found.exists { refuse(400, invoice.SAME_STATUS) } else { refuse(404, NO_INVOICE) }
+            let found = set_status(who, id, req.json<invoice.NewStatus>()?.status)?.known()?
+            if found.record is .Some(row) { return saved(200, row) }
+            if found.exists { refuse(400, invoice.SAME_STATUS) } else { refuse(404, NO_INVOICE) }
         }
         .DeleteInvoice => {
-            let asked = delete_invoice(caller(req)?, id)?
-            need_user(asked.user)?
-            if asked.found { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
+            let found = delete_invoice(caller(req)?, id)?.known()?
+            if found { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
         }
         .Images => {
-            let asked = list_images(caller(req)?)?
-            need_user(asked.user)?
-            json(200, asked.found)
+            let found = list_images(caller(req)?)?.known()?
+            json(200, found)
         }
         .AddImage => {
             let who = caller(req)?
             let body = req.json<invoice.NewImage>()?
             let .Some(kind) = invoice.ImageKind.parse(body.kind) else { return refuse(422, "An image is a logo or a signature.") }
             need_image(kind, body.url)?
-            let asked = add_image(who, body.kind, body.url)?
-            need_syncing(asked.user)?
-            match asked.found {
+            let found = add_image(who, body.kind, body.url)?.allowed()?
+            match found {
                 .Some(made) => json(201, invoice.Made { id: made.clone() })
                 .None => refuse(403, TOO_MANY_IMAGES)
             }
         }
         .Image => {
-            let asked = find_image(caller(req)?, id)?
-            need_user(asked.user)?
-            let .Some(row) = asked.found else { return refuse(404, "Image not found.") }
+            let found = find_image(caller(req)?, id)?.known()?
+            let .Some(row) = found else { return refuse(404, "Image not found.") }
             match image_bytes(row.url) {
                 // An image never changes under its id.
                 .Some((mime, bytes)) => http.Response.bytes(200, move bytes).with_content_type(mime).with_header("Cache-Control", "private, max-age=31536000, immutable")
@@ -203,14 +194,12 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             }
         }
         .Picture => {
-            let asked = find_picture(caller(req)?, id)?
-            need_user(asked.user)?
-            if asked.found is .Some(row) { json(200, row) } else { refuse(404, "Image not found.") }
+            let found = find_picture(caller(req)?, id)?.known()?
+            if found is .Some(row) { json(200, row) } else { refuse(404, "Image not found.") }
         }
         .DeleteImage => {
-            let asked = delete_image(caller(req)?, id)?
-            need_user(asked.user)?
-            if asked.found { http.Response.no_content() } else { refuse(404, "Image not found.") }
+            let found = delete_image(caller(req)?, id)?.known()?
+            if found { http.Response.no_content() } else { refuse(404, "Image not found.") }
         }
     }
 }
@@ -270,9 +259,16 @@ fn need_user(user: Option<User>) fails { http.Answered } {
     if user is .None { fail http.Answered { answer: refuse(401, LOG_IN) } }
 }
 
-fn need_syncing(user: Option<User>) fails { http.Answered } {
-    need_user(user)?
-    if user is .Some(u) && u.syncs == 0 { fail http.Answered { answer: refuse(403, NOT_ALLOWED) } }
+/// What was found, for someone who's logged in.
+fn Asked.known<T>(move asked: Asked<T>) -> T fails { http.Answered } {
+    need_user(asked.user)?
+    asked.found
+}
+
+/// The same, for something only people who sync may do.
+fn Asked.allowed<T>(move asked: Asked<T>) -> T fails { http.Answered } {
+    if asked.user is .Some(u) && u.syncs == 0 { fail http.Answered { answer: refuse(403, NOT_ALLOWED) } }
+    asked.known()?
 }
 
 fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
