@@ -1,0 +1,20 @@
+namespace bill
+
+test "the forms on the landing pages are added up the way the app does it" {
+    assert added_up("3 650\n6 75\n0 0", "8")? == "2592.00\nTwo Thousand Five Hundred Ninety Two Malaysian Ringgits Only\n2,592.00\n192.00\n2,400.00\n1,950.00\n450.00\n0.00"
+    assert added_up("3 650", "8")? == "2106.00\nTwo Thousand One Hundred Six Malaysian Ringgits Only\n2,106.00\n156.00\n1,950.00\n1,950.00"
+}
+
+test "halves of a cent go up, and the total is rounded once" {
+    assert added_up("1 1.005", "0")?.starts_with("1.01\n")
+    assert added_up("1 0.335\n1 0.335", "0")?.ends_with("0.67\n0.34\n0.34")
+}
+
+test "the longest numbers the fields allow can be billed" {
+    assert added_up("98.765432 9998.765432\n98.765432 9998.765432\n98.765432 9998.765432", "99.765432")?.contains(" Million ")
+}
+
+test "what isn't a number isn't billed" {
+    assert (added_up("lots 650", "8") ?? "") == ""
+    assert (added_up("", "8") ?? "") == ""
+}

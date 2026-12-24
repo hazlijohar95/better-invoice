@@ -1,0 +1,33 @@
+/// What the pages call.
+namespace bill
+
+/// Adds up `lines`, which has a quantity, a space and a price on each line, and `tax`, a percentage.
+/// Leaves the answer of `added_up` in `out` and returns how many bytes that took. 0 means the numbers
+/// can't be billed.
+@export("bill_add_up")
+pub fn add_up(lines: [u8], tax: [u8], mut out: [u8]) -> u32 {
+    let text = added_up(std.text.from_utf8_lossy(lines), std.text.from_utf8_lossy(tax)) ?? ""
+    if text.len() > out.len() { return 0 }
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+/// On a line each: the total as plain digits, the total in words, the total, the tax, the subtotal
+/// and then what each line comes to. All in ringgit.
+fn added_up(lines: str, tax: str) -> str fails { std.Overflow, std.Malformed } {
+    let inv = invoice.Invoice.starter("2026-01-01")
+    for line in lines.split("\n") {
+        let parts = line.splitn(" ", 2)
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        inv.items.push(invoice.Item { quantity: decimal.Decimal.parse(parts[0])?, unit_price: decimal.Decimal.parse(parts[1])? })
+    }
+    let rate = invoice.Rate { label: "Tax", value: decimal.Decimal.parse(tax)? }
+    let subtotal = inv.totals()?.subtotal
+    let added = rate.amount(subtotal)?
+    inv.invoice_details.billing_details.push(move rate)
+    let total = inv.total_rounded()?
+    let out = "$total\n${invoice.amount_in_words(total, "MYR")}\n${invoice.format_number(total)}\n${invoice.format_number(added)}\n${invoice.format_number(subtotal)}"
+    for item in inv.items { out.push("\n${invoice.format_number(item.total()?)}") }
+    out
+}

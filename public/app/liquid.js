@@ -246,18 +246,6 @@ export async function openVein(canvas, count) {
       floats(boxes, 16).set(flat)
       wasm.liquid_step(drops, count, scratch, count * 2, will, WILL, boxes, flat.length, steps)
     },
-    /** Bills one line with the app's own code: the total, the total as money, and in words. */
-    bill(...numbers) {
-      const text = numbers.map((n) => new TextEncoder().encode(n))
-      const out = alloc(512)
-      const held = text.map((t) => alloc(Math.max(t.length, 1)))
-      text.forEach((t, i) => new Uint8Array(wasm.memory.buffer, held[i], t.length).set(t))
-      const n = wasm.liquid_bill(...text.flatMap((t, i) => [held[i], t.length]), out, 512)
-      const said = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, out, n))
-      held.forEach((at, i) => wasm.blood_free(at, Math.max(text[i].length, 1)))
-      wasm.blood_free(out, 512)
-      return n ? said.split("\n") : null
-    },
     draw({ gap, swell, ahead, time, lampX, lampY }) {
       const radius = gap * 1.7 * swell
       // Big drops don't need a fine field.
