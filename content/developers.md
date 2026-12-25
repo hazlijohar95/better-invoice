@@ -7,7 +7,7 @@ Everything the app does with an account goes through a JSON API, and your own pr
 
 ## Make a key
 
-Log in, open [Settings, API Keys](/settings/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys.
+Log in, open [Settings, API Keys](/settings/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys or webhooks.
 
 Send it with every request:
 
@@ -84,6 +84,42 @@ curl {origin}/api/invoices/order-1042/events \
 `type` is `sent`, `paid`, `refunded`, `accepted`, `declined` or `voided`. The same `id` again replaces the event, so a retry never counts twice. Without an `amount`, a payment is all that's left. One that can't happen, such as a payment of a quote, is refused.
 
 `DELETE /api/invoices/{id}/events/{event}` takes one back.
+
+## What changed
+
+`GET /api/changes?after=0` lists what happened to the account's invoices, oldest first, up to 100 at a time:
+
+```json
+[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "eventId": "bank-8841" } }]
+```
+
+`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added` or `event.removed`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
+
+A change says which invoice to read, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
+
+## Webhooks
+
+Instead of asking, you can be told. Log in, open [Settings, Webhooks](/settings/webhooks), and enter an `https` address. Each change from then on is sent there as a `POST`, one at a time and in order. The body is one change, as above.
+
+- **Answer with any `2xx` within 10 seconds**, and do slow work afterwards. A redirect counts as a failure.
+- **After a failure** the same change is sent again, first after a minute and then less and less often. The ones after it wait. After three days without a success the webhook is turned off, and Settings says so. Turn it on again and it goes on where it stopped.
+- **A change can come twice**, when your answer gets lost. It then has the same `webhook-id`.
+
+Messages are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, and its libraries check them with the secret you got when you added the webhook. To do it yourself, take the HMAC-SHA256 of `{webhook-id}.{webhook-timestamp}.{body}`, with the part of the secret after `whsec_`, decoded from base64, as the key:
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto"
+
+function isOurs(headers, body, secret) {
+  const id = headers["webhook-id"], at = headers["webhook-timestamp"]
+  const key = Buffer.from(secret.slice("whsec_".length), "base64")
+  const sum = Buffer.from("v1," + createHmac("sha256", key).update(`${id}.${at}.${body}`).digest("base64"))
+  const sent = Buffer.from(headers["webhook-signature"])
+  return sent.length === sum.length && timingSafeEqual(sent, sum) && Math.abs(Date.now() / 1000 - at) < 300
+}
+```
+
+`body` is the text exactly as it arrived.
 
 ## Keep your own data with it
 

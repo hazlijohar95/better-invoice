@@ -1,0 +1,72 @@
+/// What another program is told when an invoice changes.
+namespace invoice
+
+@derive(Copy, Eq)
+pub enum ChangeKind { Created, Edited, Deleted, EventAdded, EventRemoved }
+
+pub fn ChangeKind.name(k: ChangeKind) -> str {
+    match k {
+        .Created => "invoice.created"
+        .Edited => "invoice.edited"
+        .Deleted => "invoice.deleted"
+        .EventAdded => "event.added"
+        .EventRemoved => "event.removed"
+    }
+}
+
+/// One change, as a webhook gets it and as the API lists it. It says which invoice to read, and not
+/// what's in it: by the time it arrives, that may have changed again.
+@derive(std.Json)
+pub struct Change {
+    @std.Json(rename: "type")
+    pub kind: str
+    pub timestamp: str
+    pub data: Changed
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Changed {
+    /// Higher than that of every change before it.
+    pub number: i64
+    pub invoice_id: str
+    pub event_id: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct NewWebhook { pub url: str }
+
+/// A webhook as its owner sees it later, without the secret.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Webhook {
+    pub id: str
+    pub url: str
+    pub created_at: i64
+    pub sent_at: Option<i64> = .None
+    /// Since when it hasn't taken anything, and why.
+    pub failing_since: Option<i64> = .None
+    pub problem: str = ""
+    /// Whether we gave up on it.
+    pub off: bool = false
+    /// The first two times as `YYYY-MM-DD` where the reader is, which only the browser knows.
+    pub created_day: str = ""
+    pub sent_day: str = ""
+}
+
+/// The only answer that ever holds the secret.
+@derive(std.Json)
+pub struct MadeWebhook { pub webhook: Webhook, pub secret: str }
+
+/// The most webhooks an account may have.
+pub const MAX_WEBHOOKS: u64 = 10
+const MAX_ADDRESS: u64 = 2000
+
+/// What's wrong with a webhook's address, or "".
+pub fn webhook_problem(url: str) -> str {
+    let wrong = "Enter a whole address that starts with https://"
+    let at = (try std.url.parse(url)).ok() ?? { return wrong }
+    if at.scheme != "https" || !at.host.contains(".") { return wrong }
+    if !at.userinfo.is_empty() { return "Leave the name and password out of the address. Every message is signed instead." }
+    if url.len() > MAX_ADDRESS { "The address is too long." } else { "" }
+}

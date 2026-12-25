@@ -198,6 +198,7 @@ fn App.dialog_view(app: App) -> str {
         .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
         .DropKey(id) => app.drop_key_dialog(id)
+        .DropWebhook(id) => app.drop_webhook_dialog(id)
         .SignOut => if app.library.owned_drafts().is_empty() {
             app.modal("log-out", "Log out without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Log out", true))
         } else {

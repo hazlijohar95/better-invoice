@@ -1346,3 +1346,43 @@ test "API keys need an account, and go with it" {
     tell(mut mine, "signed-out", "", "")
     assert mine.keys.list.is_empty() && !mine.view().contains("Shop")
 }
+
+test "a webhook is added, shown with its trouble, tried again and deleted" {
+    let app = started("/settings/webhooks", true)
+    assert app.view().contains("Loading your webhooks")
+    tell(mut app, "webhooks", "", "[]")
+    tell(mut app, "webhook.url", "", "http://shop.test")
+    tell(mut app, "webhook.add", "", "")
+    assert asked(app, "http") is .None
+    tell(mut app, "webhook.url", "", " https://shop.test/hook ")
+    tell(mut app, "webhook.add", "", "")
+    let add = asked(app, "http") ?? { return assert false }
+    assert add.key == "POST /api/webhooks" && add.value == r#"{"url":"https://shop.test/hook"}"#
+    tell(mut app, "webhook.add", "", "")
+    assert app.commands.is_empty()
+    tell(mut app, "webhook.added", "", r#"{"webhook":{"id":"w","url":"https://shop.test/hook","createdAt":5},"secret":"whsec_12"}"#)
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/webhooks" && app.view().contains("value=\"whsec_12\"")
+    tell(mut app, "webhook.copy", "", "")
+    assert (asked(app, "clip") ?? { return assert false }).value == "whsec_12"
+
+    tell(mut app, "webhooks", "", r#"[{"id":"w","url":"https://shop.test/<a>","createdAt":5,"createdDay":"2026-12-20"}]"#)
+    assert app.view().contains("&lt;a&gt;") && app.view().contains("nothing sent yet") && !app.view().contains("webhook.retry")
+    tell(mut app, "webhooks", "", r#"[{"id":"w","url":"https://shop.test/","createdAt":5,"createdDay":"2026-12-20","sentAt":6,"sentDay":"2026-12-21","failingSince":7,"problem":"It answered 500.","off":true}]"#)
+    assert app.view().contains("last sent Dec 21, 2026") && app.view().contains("It answered 500. We tried for three days")
+    tell(mut app, "webhook.retry", "w", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "POST /api/webhooks/w/retry"
+
+    tell(mut app, "go", "/settings", "")
+    tell(mut app, "go", "/settings/webhooks", "")
+    assert !app.view().contains("whsec_12")
+    tell(mut app, "webhook.delete", "w", "")
+    tell(mut app, "confirm", "", "")
+    let gone = asked(app, "http") ?? { return assert false }
+    assert gone.key == "DELETE /api/webhooks/w"
+    refuse(mut app, gone.then, gone.tag, "Down")
+    assert app.prompt.dialog is .DropWebhook(_) && !app.prompt.busy
+    tell(mut app, gone.then, gone.tag, "")
+    assert app.prompt.dialog is .None
+    tell(mut app, "signed-out", "", "")
+    assert app.webhooks.list.is_empty() && app.view().contains("Continue with Google")
+}

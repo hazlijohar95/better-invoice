@@ -11,7 +11,15 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     // As 0007 leaves it. What that fills in is written for Postgres, and tests/worker.test.js runs it.
     sql.Db.exec_script("ALTER TABLE invoices DROP COLUMN status; ALTER TABLE invoices DROP COLUMN paid_at")?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0008_api_keys.sql")?)?
-    sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY)")?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0009_webhooks.sql")?)?
+    sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY); CREATE TABLE told (id TEXT)")?
+}
+
+/// Webhooks, of which it's only written down when they're to be sent something.
+layer Bell: Webhooks needs { sql.Db } {
+    fn deliver(ids: [str]) {
+        for id in ids { assert (try sql"INSERT INTO told(id) VALUES($id)".exec()).is_ok() }
+    }
 }
 
 /// Files, of which only the names are kept, in the test's own table. What's in one follows from its
@@ -89,7 +97,7 @@ fn numbered(serial: str) -> invoice.Invoice {
 fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
 
 test "an event is added once, and only by whoever has the invoice" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
@@ -133,7 +141,7 @@ test "an event is added once, and only by whoever has the invoice" {
 }
 
 test "an invoice is added, listed, read, edited, marked paid and deleted" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let inv = valid_invoice()
@@ -160,7 +168,7 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
 }
 
 test "one person can't see or change another's invoices" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
@@ -173,7 +181,7 @@ test "one person can't see or change another's invoices" {
 }
 
 test "saving needs a session, permission to sync, a valid invoice and the same site" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let body = std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })
         assert http.call(.Post, "/api/invoices", "", body).status == 401
@@ -198,7 +206,7 @@ fn picture(size: u64) -> str {
 }
 
 test "images are checked for their type, size and number" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let ok = std.json.encode(invoice.NewImage { kind: "signature", url: picture(100) })
@@ -222,7 +230,7 @@ test "images are checked for their type, size and number" {
 }
 
 test "signing in with Google starts a session and returns to the page" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(keys()) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(keys()) } {
         migrate()?
         let start = http.call(.Get, "/api/auth/google?back=%2Fcreate%2Finvoice")
         assert start.status == 302
@@ -258,7 +266,7 @@ test "a sign-in link can only return to this site" {
 }
 
 test "sending an invoice again replaces the first try instead of adding another" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let new = invoice.NewInvoice { id: "a-1", revision: "r1", invoice_fields: numbered("0001"), created_at: .Some(5) }
@@ -278,7 +286,7 @@ test "sending an invoice again replaces the first try instead of adding another"
 }
 
 test "an edit made from an older copy is refused, unless it's told to replace" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let _ = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r1", invoice_fields: valid_invoice() }))
@@ -292,7 +300,7 @@ test "an edit made from an older copy is refused, unless it's told to replace" {
 }
 
 test "a number is used once, but invoices that already shared one keep it" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -311,7 +319,7 @@ test "a number is used once, but invoices that already shared one keep it" {
 }
 
 test "pictures are stored once, checked, and go with the last invoice that shows them" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -336,7 +344,7 @@ test "pictures are stored once, checked, and go with the last invoice that shows
 }
 
 test "an invoice that can't be read is listed as missing, not left out" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["1", "2"] {
@@ -351,7 +359,7 @@ test "an invoice that can't be read is listed as missing, not left out" {
 }
 
 test "an account holds a limited number of invoices" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let _ = sql"INSERT INTO invoices(id, user_id, document, created_at, updated_at) SELECT 'x', id, '{}', 1, 1 FROM users".exec()?
@@ -364,7 +372,7 @@ test "an account holds a limited number of invoices" {
 }
 
 test "deleting an account takes everything in it, and nobody else's" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let phone = signed_in(true, "ada")?
@@ -391,7 +399,7 @@ test "deleting an account takes everything in it, and nobody else's" {
 }
 
 test "a copy of an account has everything in it, and nothing of anyone else's" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         assert http.call(.Get, "/api/me/data").status == 401
         let who = signed_in(true, "ada")?
@@ -446,7 +454,7 @@ fn header_of(r: http.Response, name: str) -> str {
 }
 
 test "a document is kept, listed, described, sent back and deleted" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let made = put_file(who, "pdf1", "../Invoice 名 (1)'s.pdf", 44_940)
@@ -478,7 +486,7 @@ test "a document is kept, listed, described, sent back and deleted" {
 }
 
 test "one person can't reach another's documents, even under the same id" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
@@ -501,7 +509,7 @@ test "one person can't reach another's documents, even under the same id" {
 }
 
 test "a file is refused without a session, permission, an id, a fair size or all of its bytes" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         assert put_file("", "a", "a.csv", 10).status == 401
         assert put_file(signed_in(false, "bob")?, "a", "a.csv", 10).status == 403
@@ -520,7 +528,7 @@ test "a file is refused without a session, permission, an id, a fair size or all
 }
 
 test "the same file is kept once, whatever it's called" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         assert put_file(who, "twin1", "Bill.csv", 10).status == 201
@@ -541,7 +549,7 @@ test "the same file is kept once, whatever it's called" {
 }
 
 test "a vault holds only so much" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         assert put_file(who, "a", "a.csv", 10).status == 201
@@ -554,7 +562,7 @@ test "a vault holds only so much" {
 }
 
 test "a document's picture has to be a small picture" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         assert put_file(who, "pdf1", "a.pdf", 10).status == 201
@@ -572,7 +580,7 @@ test "a document's picture has to be a small picture" {
 }
 
 test "several documents are changed together, and only in what's given" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["a", "b"] { assert put_file(who, id, "$id.csv", 10).status == 201 }
@@ -589,7 +597,7 @@ test "several documents are changed together, and only in what's given" {
 fn find(who: str, q: str) -> str needs { http.App } { body_text(http.call(.Get, "/api/documents/search?q=$q", who)) }
 
 test "documents are found by their words, wherever those are" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         for id in ["a", "b"] { assert put_file(who, id, "$id.csv", 10).status == 201 }
@@ -623,7 +631,7 @@ fn bearer(key: str) -> str { "Authorization: Bearer $key\r\n" }
 fn my_keys(who: str) -> Vec<invoice.Key> needs { http.App } fails { std.json.Bad } { std.json.decode<Vec<invoice.Key>>(body_text(http.call(.Get, "/api/keys", who)))? }
 
 test "a key reaches its owner's data, and nobody else's" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let ada = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
@@ -645,7 +653,7 @@ test "a key reaches its owner's data, and nobody else's" {
 }
 
 test "a key that reads can't write, and no key can touch the account" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let (reads, writes) = (key_for(who, "read")?, key_for(who, "write")?)
@@ -665,7 +673,7 @@ test "a key that reads can't write, and no key can touch the account" {
 }
 
 test "a key is shown once, kept as a hash, listed, and deleted" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let made = http.call(.Post, "/api/keys", who, r#"{"name":" Shop "}"#)
@@ -698,7 +706,7 @@ test "a key is shown once, kept as a hash, listed, and deleted" {
 }
 
 test "keys need a name and a session, are limited in number, and go with the account" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         assert http.call(.Post, "/api/keys", "", r#"{"name":"x"}"#).status == 401
@@ -715,7 +723,7 @@ test "keys need a name and a session, are limited in number, and go with the acc
 }
 
 test "an account that doesn't sync refuses what a key would save" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let key = key_for(signed_in(false, "ada")?, "write")?
         assert http.call(.Get, "/api/invoices", key).status == 200
@@ -724,7 +732,7 @@ test "an account that doesn't sync refuses what a key would save" {
 }
 
 test "an invoice comes with where it stands on the day that's asked for" {
-    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
         let inv = valid_invoice()
@@ -737,5 +745,91 @@ test "an invoice comes with where it stands on the day that's asked for" {
         let standing = late[0].standing.clone() ?? { return assert false }
         assert standing.state is .Overdue && standing.left == decimal.Decimal.parse("60")? && late[0].record.id == "a"
         assert http.call(.Get, "/api/invoices/a?today=soon", who).status == 422
+    }
+}
+
+fn changes_in(r: http.Response) -> Vec<invoice.Change> fails { std.json.Bad } { std.json.decode<Vec<invoice.Change>>(body_text(r))? }
+
+test "each change to an invoice is noted once, in order, for whoever it belongs to" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let new = std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice() })
+        let paid = r#"{"id":"p1","type":"paid","day":"2026-12-20","amount":0.40}"#
+        // Everything is sent twice, as after an answer that got lost.
+        for _ in 0..2 { assert http.call(.Post, "/api/invoices", who, new).status == 201 }
+        for _ in 0..2 { assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r"), "r2")).status == 200 }
+        for _ in 0..2 { assert http.call(.Post, "/api/invoices/a/events", who, paid).status == 200 }
+        // Corrected, it's another change.
+        assert http.call(.Post, "/api/invoices/a/events", who, r#"{"id":"p1","type":"paid","day":"2026-12-20","amount":0.30}"#).status == 200
+        for _ in 0..2 { assert http.call(.Delete, "/api/invoices/a/events/p1", who).status == 200 }
+        // None of these change anything. That a number in use leaves no note either takes Postgres, in tests/worker.test.js.
+        assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r"), "r9")).status == 409
+        assert http.call(.Post, "/api/invoices", eve, new).status == 409
+        assert http.call(.Put, "/api/invoices/a", eve, edit(valid_invoice(), .None, "r3")).status == 404
+        assert http.call(.Post, "/api/invoices/a/events", eve, paid).status == 404
+        assert http.call(.Delete, "/api/invoices/a", eve).status == 404
+        assert http.call(.Delete, "/api/invoices/a", who).status == 204
+        assert http.call(.Delete, "/api/invoices/a", who).status == 404
+
+        let all = changes_in(http.call(.Get, "/api/changes", who))?
+        assert std.text.join([c.kind.clone() for c in all], " ") == "invoice.created invoice.edited event.added event.added event.removed invoice.deleted"
+        for i in 1..all.len() { assert all[i].data.number > all[i - 1].data.number }
+        assert all[2].data.event_id == .Some("p1") && all[2].data.invoice_id == "a" && all[0].data.event_id is .None
+        assert all[0].timestamp.len() == 20 && all[0].timestamp.ends_with("Z")
+        let rest = changes_in(http.call(.Get, "/api/changes?after=${all[3].data.number}", who))?
+        assert rest.len() == 2 && rest[0].kind == "event.removed"
+        assert body_text(http.call(.Get, "/api/changes", eve)) == "[]"
+        assert http.call(.Get, "/api/changes?after=x", who).status == 422 && http.call(.Get, "/api/changes").status == 401
+        // Nobody asked to be told.
+        assert sql"SELECT count(*) AS n FROM told".query_one<Count>()?.n == 0
+    }
+}
+
+test "a webhook is told of changes from then on, and is tried again when its owner says so" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice() })).status == 201
+        for wrong in ["", "example.com/hook", "http://example.com/hook", "https://localhost/hook", "https://me:pass@example.com/", "https://exa mple.com/", "ftp://example.com/"] {
+            assert http.call(.Post, "/api/webhooks", who, std.json.encode(invoice.NewWebhook { url: wrong.clone() })).status == 422
+        }
+        let answer = http.call(.Post, "/api/webhooks", who, r#"{"url":"https://example.com/hook"}"#)
+        let made = std.json.decode<invoice.MadeWebhook>(body_text(answer))?
+        assert answer.status == 201 && made.secret.starts_with("whsec_") && made.secret.len() == 50
+        assert !body_text(http.call(.Get, "/api/webhooks", who)).contains("whsec_")
+        let id = made.webhook.id.clone()
+        // The invoice from before isn't news.
+        assert sql"SELECT count(*) AS n FROM webhooks JOIN changes ON number > received".query_one<Count>()?.n == 0
+
+        assert http.call(.Post, "/api/invoices/a/events", eve, r#"{"id":"s","type":"sent"}"#).status == 404
+        assert sql"SELECT count(*) AS n FROM told".query_one<Count>()?.n == 0
+        assert http.call(.Post, "/api/invoices/a/events", who, r#"{"id":"s","type":"sent"}"#).status == 200
+        assert sql"SELECT count(*) AS n FROM told WHERE id = $id".query_one<Count>()?.n == 1
+
+        // One that we gave up on is left alone until its owner turns it on, and then it goes on where it was.
+        let _ = sql"UPDATE webhooks SET failing_since = 5, next_at = NULL, problem = 'It answered 500.'".exec()?
+        assert http.call(.Delete, "/api/invoices/a/events/s", who).status == 200
+        assert sql"SELECT count(*) AS n FROM told".query_one<Count>()?.n == 1
+        let off = std.json.decode<Vec<invoice.Webhook>>(body_text(http.call(.Get, "/api/webhooks", who)))?
+        assert off[0].off && off[0].problem == "It answered 500."
+        assert http.call(.Post, "/api/webhooks/$id/retry", eve).status == 404
+        let on = std.json.decode<invoice.Webhook>(body_text(http.call(.Post, "/api/webhooks/$id/retry", who)))?
+        assert !on.off && on.failing_since is .None && on.problem.is_empty()
+        assert sql"SELECT count(*) AS n FROM told".query_one<Count>()?.n == 2
+
+        // Only a person who's logged in sees to them.
+        let key = "Authorization: Bearer ${std.json.decode<invoice.MadeKey>(body_text(http.call(.Post, "/api/keys", who, r#"{"name":"Shop","access":"write"}"#)))?.secret}\r\n"
+        assert http.call(.Get, "/api/webhooks", key).status == 403 && http.call(.Post, "/api/webhooks", key, r#"{"url":"https://example.com/"}"#).status == 403
+        assert changes_in(http.call(.Get, "/api/changes", key))?.len() == 3
+
+        assert body_text(http.call(.Get, "/api/webhooks", eve)) == "[]" && http.call(.Delete, "/api/webhooks/$id", eve).status == 404
+        for _ in 1..invoice.MAX_WEBHOOKS { assert http.call(.Post, "/api/webhooks", who, r#"{"url":"https://example.com/hook"}"#).status == 201 }
+        assert http.call(.Post, "/api/webhooks", who, r#"{"url":"https://example.com/hook"}"#).status == 403
+        assert http.call(.Delete, "/api/webhooks/$id", who).status == 204
+        assert http.call(.Delete, "/api/me", who).status == 204
+        assert sql"SELECT (SELECT count(*) FROM webhooks) + (SELECT count(*) FROM changes) AS n".query_one<Count>()?.n == 0
     }
 }

@@ -10,7 +10,9 @@ export default defineConfig({
 		// A route, not a custom domain: the domain's redirect rules and DNS records stay as they are.
 		triggers: [
 			triggers.fetch({ pattern: "better-accountant.com/*", zone: "better-accountant.com" }),
-			// Sweeps up the vault's files that no document has, once a day.
+			// Tells webhooks what changed. A run that broke off is tried again after its lease is over.
+			triggers.queue({ name: "invoicely-webhooks", maxBatchSize: 5, maxBatchTimeout: 1, maxRetries: 10, retryDelay: 300 }),
+			// Sweeps up the vault's files that no document has, and webhooks that were missed, once a day.
 			triggers.scheduled({ schedule: "0 20 * * *" }),
 		],
 		// One address only: sign-in returns to the address it started from, and Google has to know it.
@@ -24,6 +26,8 @@ export default defineConfig({
 			GOOGLE_CLIENT_SECRET: bindings.secret(),
 			// How often one API key may be used: 600 times a minute, counted in each of Cloudflare's locations.
 			KEY_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 600, period: 60 } }),
+			// The ids of webhooks that have something to be told.
+			WEBHOOKS: bindings.queue<string>({ name: "invoicely-webhooks" }),
 			// The vault's files. Nothing but this Worker reaches the bucket.
 			DOCUMENTS: bindings.r2({ name: "invoicely-documents" }),
 		},

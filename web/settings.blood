@@ -3,14 +3,15 @@
 namespace web
 
 @derive(Copy, Eq)
-pub enum Section { General, Details, Images, Keys, Data }
+pub enum Section { General, Details, Images, Keys, Webhooks, Data }
 
 /// Each section's address, icon and name, in the order they're listed.
-const SECTIONS: [(Section, str, str, str); 5] = [
+const SECTIONS: [(Section, str, str, str); 6] = [
     (.General, "/settings", "settings", "General"),
     (.Details, "/settings/details", "id-badge", "Default Details"),
     (.Images, "/settings/images", "image-sparkle", "Images"),
     (.Keys, "/settings/keys", "fingerprint", "API Keys"),
+    (.Webhooks, "/settings/webhooks", "arrow-up-right", "Webhooks"),
     (.Data, "/settings/data", "database", "Your Data"),
 ]
 
@@ -42,6 +43,7 @@ fn App.settings_view(app: App, section: Section) -> str {
         .Details => app.details_settings()
         .Images => "${when(app.library.server_pictures is .Failed, alert("bad", "Error while fetching images!", "The images in your account couldn't be loaded."))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
         .Keys => app.keys_settings()
+        .Webhooks => app.webhooks_settings()
         .Data => app.data_settings()
     })
     out.push("</div></div>")

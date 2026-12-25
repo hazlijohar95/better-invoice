@@ -4,6 +4,7 @@
 import { env } from "cloudflare:workers";
 import { neon, NeonDbError, type FullQueryResults } from "@neondatabase/serverless";
 import api from "./api.wasm";
+import { catchUp, deliver, ring } from "./webhooks.ts";
 
 // JavaScript Promise Integration: wasm calls a function that returns a promise and is parked until
 // it settles. TypeScript doesn't describe it yet.
@@ -29,7 +30,8 @@ type Ask =
 	| { Sql: { queries: { text: string; values: Cell[] }[] } }
 	| { Google: { url: string; form: string; token: string } }
 	| { Store: { name: string; size: number; head: number } }
-	| { Drop: { names: string[] } };
+	| { Drop: { names: string[] } }
+	| { Deliver: { webhooks: string[] } };
 
 /** Room for an invoice with the largest logo and signature the app takes. */
 const MAX_BODY = 2 * 1024 * 1024;
@@ -57,10 +59,14 @@ export default {
 		if (!body) return refuse(413, "This is too large to save. Try a smaller logo or signature.");
 		return handle(request, body);
 	},
+	async queue({ messages }) {
+		await deliver(messages.map((m) => m.body));
+	},
 	async scheduled({ scheduledTime }) {
+		await catchUp(scheduledTime);
 		await sweep(scheduledTime - STRAY_MS);
 	},
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<unknown, string>;
 
 function refuse(status: number, message: string, headers?: Record<string, string>): Response {
 	return Response.json({ code: String(status), message }, { status, headers });
@@ -152,7 +158,8 @@ async function carryOut(ask: Ask, request: Request): Promise<object> {
 	if ("Sql" in ask) return runQueries(ask.Sql.queries);
 	if ("Google" in ask) return askGoogle(ask.Google);
 	if ("Store" in ask) return storeFile(ask.Store, request);
-	await dropFiles(ask.Drop.names);
+	if ("Drop" in ask) await dropFiles(ask.Drop.names);
+	else ring(ask.Deliver.webhooks);
 	return {};
 }
 
