@@ -2,7 +2,7 @@
 // and Neon is a real Postgres in this process that speaks Neon's HTTP protocol.
 
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, createHmac } from "node:crypto"
 import { readdir, readFile } from "node:fs/promises"
 import { after, before, beforeEach, test } from "node:test"
 import { PGlite } from "@electric-sql/pglite"
@@ -37,19 +37,37 @@ const valid = {
   metadata: {},
 }
 
+/** What webhooks were sent, and what the other side says to the next ones: a status, or 200. */
+let posts
+let replies
+
+async function outside(request) {
+  if (new URL(request.url).hostname !== "shop.test") return neon(request)
+  posts.push({ headers: Object.fromEntries(request.headers), body: await request.text() })
+  const status = replies.shift() ?? 200
+  return new Response(null, { status, headers: status === 302 ? { Location: "https://shop.test/other" } : {} })
+}
+
 const asSent = new Proxy({}, { get: () => (value) => value, has: () => true })
 
 async function neon(request) {
   const body = await request.json()
   const queries = body.queries ?? [body]
-  const results = await db.transaction(async (tx) => {
+  const run = async (tx) => {
     const out = []
     for (const { query, params } of queries) {
       const { rows, fields, affectedRows } = await tx.query(query, params, { rowMode: "array", parsers: asSent })
       out.push({ fields, rows, rowCount: affectedRows || rows.length, command: "", rowAsArray: true })
     }
     return out
-  })
+  }
+  let results
+  try {
+    results = await db.transaction(run)
+  } catch (error) {
+    // As Neon says that Postgres refused.
+    return Response.json({ message: error.message, code: error.code }, { status: 400 })
+  }
   if (loseAnswerTo && queries.some(({ query }) => query.includes(loseAnswerTo))) {
     loseAnswerTo = undefined
     return new Response("the connection was lost", { status: 502 })
@@ -97,7 +115,9 @@ before(async () => {
               "api.wasm": { type: "wasm", contents: await readFile(new URL("worker/api.wasm", ROOT)) },
             },
           },
+          triggers: [{ type: "queue", name: "webhooks", maxBatchSize: 5, maxBatchTimeout: 0, maxRetries: 0 }],
           env: {
+            WEBHOOKS: { type: "queue", name: "webhooks" },
             DATABASE_URL: text("postgres://user:password@db.test/invoicely"),
             GOOGLE_CLIENT_ID: text(""),
             GOOGLE_CLIENT_SECRET: text(""),
@@ -105,7 +125,7 @@ before(async () => {
             KEY_LIMIT: { type: "rate-limit", namespace: "1001", simple: { limit: KEY_LIMIT, period: 60 } },
           },
         },
-        dev: { outboundService: { type: "fetcher", handler: neon } },
+        dev: { outboundService: { type: "fetcher", handler: outside } },
       },
     ],
   })
@@ -119,6 +139,8 @@ after(async () => {
 
 beforeEach(async () => {
   loseAnswerTo = undefined
+  posts = []
+  replies = []
   await db.exec("DELETE FROM users")
   const bucket = await worker.getR2Bucket("DOCUMENTS")
   for (const key of await stored()) await bucket.delete(key)
@@ -311,4 +333,91 @@ test("a key can only read, is counted by itself, and stops at once when it's del
   assert.equal((await worker.dispatchFetch(`${SITE}/api/keys/${other.key.id}`, { method: "DELETE", headers })).status, 204)
   assert.equal((await other.use("GET", "/invoices")).status, 401)
   assert.equal((await db.query("SELECT id FROM api_keys")).rows[0].id, key.id)
+})
+
+/** A request by someone who's logged in. */
+const api = (who, method, path, body) =>
+  worker.dispatchFetch(`${SITE}/api${path}`, { method, headers: { Cookie: `invoicely_session=${who}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body) })
+const hookRow = async () => (await db.query("SELECT * FROM webhooks")).rows[0]
+
+/** Waits until `check` holds, since webhooks are sent after the answer. */
+async function until(check) {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  assert.fail(`never happened: ${check}`)
+}
+
+test("a webhook gets each change once, in order and signed, as the API lists them", async () => {
+  const { secret, webhook } = await (await api("ada", "POST", "/webhooks", { url: "https://shop.test/hook" })).json()
+  loseAnswerTo = "INSERT INTO invoices"
+  await (await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: valid })).text()
+  assert.equal((await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: valid })).status, 201)
+  // Its number is in use, so it isn't stored and nobody hears of it.
+  assert.equal((await api("ada", "POST", "/invoices", { id: "b", revision: "1", invoiceFields: valid })).status, 409)
+  assert.equal((await api("eve", "POST", "/invoices", { id: "e", revision: "1", invoiceFields: valid })).status, 201)
+  await Promise.all(["p1", "p2", "p3"].map(async (id) => (await api("ada", "POST", "/invoices/a/events", { id, type: "paid", amount: "0.1" })).text()))
+  assert.equal((await api("ada", "DELETE", "/invoices/a")).status, 204)
+  await until(() => posts.length >= 5)
+
+  const listed = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(listed.map((c) => c.type), ["invoice.created", "event.added", "event.added", "event.added", "invoice.deleted"])
+  assert.deepEqual(posts.map((p) => JSON.parse(p.body)), listed)
+  for (const { headers, body } of posts) {
+    assert.equal(headers["webhook-id"], `${webhook.id}-${JSON.parse(body).data.number}`)
+    const sum = createHmac("sha256", Buffer.from(secret.slice(6), "base64")).update(`${headers["webhook-id"]}.${headers["webhook-timestamp"]}.${body}`).digest("base64")
+    assert.equal(headers["webhook-signature"], `v1,${sum}`)
+    assert.ok(Math.abs(Date.now() / 1000 - Number(headers["webhook-timestamp"])) < 60)
+  }
+  await until(async () => (await hookRow()).next_at === 0)
+  const row = await hookRow()
+  assert.equal(row.received, listed.at(-1).data.number)
+  assert.ok(row.sent_at > 0)
+})
+
+test("a webhook that fails is tried again from where it stopped, and given up on after three days", async () => {
+  await (await api("ada", "POST", "/webhooks", { url: "https://shop.test/hook" })).text()
+  replies = [200, 500]
+  assert.equal((await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: valid })).status, 201)
+  await until(() => posts.length === 1)
+  assert.equal((await api("ada", "POST", "/invoices/a/events", { id: "s", type: "sent" })).status, 200)
+  await until(async () => (await hookRow()).failing_since !== null)
+  const failing = await hookRow()
+  assert.equal(failing.problem, "It answered 500.")
+  assert.ok(failing.next_at > Date.now() + 40_000 && failing.next_at < Date.now() + 60_000)
+  // It's left alone until then, whatever changes. The daily job finds one whose time has passed.
+  assert.equal((await api("ada", "POST", "/invoices/a/events", { id: "p", type: "paid" })).status, 200)
+  await sweep(0)
+  await new Promise((done) => setTimeout(done, 300))
+  assert.equal(posts.length, 2)
+
+  // A redirect isn't followed. This one has failed for longer than three days.
+  replies = [302]
+  await db.query("UPDATE webhooks SET next_at = 0, failing_since = $1", [Date.now() - 3 * DAY - 1000])
+  await sweep(0)
+  await until(async () => (await hookRow()).next_at === null)
+  assert.equal(posts.length, 3)
+  const [off] = await (await api("ada", "GET", "/webhooks")).json()
+  assert.deepEqual([off.off, off.problem], [true, "It answered 302."])
+  await sweep(0)
+
+  assert.equal((await (await api("ada", "POST", `/webhooks/${off.id}/retry`)).json()).off, false)
+  await until(() => posts.length === 5)
+  // The same change has the same id each time.
+  assert.equal(new Set(posts.slice(1, 4).map((p) => p.headers["webhook-id"])).size, 1)
+  assert.deepEqual(posts.map((p) => JSON.parse(p.body).type), ["invoice.created", ...Array(4).fill("event.added")])
+  assert.equal(JSON.parse(posts[4].body).data.eventId, "p")
+})
+
+test("more changes than one run sends all arrive, and old ones go after 90 days", async () => {
+  await (await api("ada", "POST", "/webhooks", { url: "https://shop.test/hook" })).text()
+  await db.exec(`INSERT INTO changes SELECT 'ada', n, 'invoice.edited', 'a', NULL, ${Date.now()} FROM generate_series(1, 45) AS n; UPDATE users SET last_change = 45 WHERE id = 'ada'`)
+  await sweep(0)
+  await until(() => posts.length === 45)
+  assert.deepEqual(posts.map((p) => JSON.parse(p.body).data.number), Array.from({ length: 45 }, (_, i) => i + 1))
+  await sweep(89)
+  assert.equal((await db.query("SELECT * FROM changes")).rows.length, 45)
+  await sweep(91)
+  assert.equal((await db.query("SELECT * FROM changes")).rows.length, 0)
 })

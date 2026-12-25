@@ -77,7 +77,7 @@ fn App.keys_settings(app: App) -> str {
     let out = ""
     if !app.library.syncs() { out.push(alert("warn", "Sync is off", "A key can read what's in your account, but nothing new can be saved to it until you allow data sync.")) }
     if !app.keys.secret.is_empty() {
-        out.push("<div class=\"new-key\"><strong>Copy this key now</strong><p>It isn't shown again. Whoever has it can use your account, so keep it like a password.</p><div><input readonly aria-label=\"Your new API key\" value=\"${esc(app.keys.secret)}\">${button("", "key.copy", "", "Copy")}</div></div>")
+        out.push(new_secret("Copy this key now", "It isn't shown again. Whoever has it can use your account, so keep it like a password.", "Your new API key", app.keys.secret, "key.copy"))
     }
     out.push("<div class=\"key-form\">${Input { label: "Name", path: "", value: app.keys.name.clone(), placeholder: "The program it's for", event: "key.name" }.view([])}${segments("key.access", "What it may do", ACCESS, app.keys.access.name())}<button type=\"button\" class=\"button\" data-on=\"key.make\" data-key=\"\"${when(app.keys.busy, " disabled")}>${icon(if app.keys.busy { "loader-circle" } else { "plus" })}Make a key</button></div>")
     let rows = match app.keys.state {
@@ -86,6 +86,11 @@ fn App.keys_settings(app: App) -> str {
         .Ready => std.text.join([key_view(k) for k in app.keys.list], "")
     }
     "${group("API Keys", about, out)}${when(!rows.is_empty(), group("Your keys", "", rows))}"
+}
+
+/// Something that's shown only this once.
+fn new_secret(title: str, text: str, name: str, secret: str, copy: str) -> str {
+    "<div class=\"new-key\"><strong>$title</strong><p>$text</p><div><input readonly aria-label=\"$name\" value=\"${esc(secret)}\">${button("", copy, "", "Copy")}</div></div>"
 }
 
 fn key_view(k: invoice.Key) -> str {

@@ -308,20 +308,21 @@ struct Added {
 
 /// Adds an invoice for someone who syncs. The same id and revision again replace the first try,
 /// whose answer may have been lost. Fails with `UniqueViolation` when its number is in use.
-fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql.Db, Webhooks, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = if invoice.is_id(new.id) { new.id.clone() } else { new_id()? }
     let revision = if invoice.is_id(new.revision) { new.revision.clone() } else { new_id()? }
     let created_at = new.created_at ?? who.now
     if created_at <= 0 || created_at > who.now { created_at = who.now }
     let number = new.invoice_fields.number()
+    let may = sql"syncs = 1 AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES"
 
     let b = sql.batch()
     let user = who.ask(mut b)
+    let told = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE id = $id)")
     let parts = store_pictures(mut b, who, new.invoice_fields)
     let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
         SELECT $id, id, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now} FROM users
-        WHERE id = ${who.id()} AND syncs = 1
-            AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES
+        WHERE id = ${who.id()} AND $may
         ON CONFLICT(id) DO UPDATE SET document = excluded.document, logo = excluded.logo,
             signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at
         WHERE invoices.user_id = excluded.user_id AND invoices.revision = excluded.revision
@@ -336,6 +337,7 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
     let events = b.query_all<EventRow>(who.events_of(id))
     let count = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()}")
     let out = b.run()?
+    tell(out.rows(told)?)
     Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, out.rows(events)?), full: out.one(count)?.n >= MAX_INVOICES } }
 }
 
@@ -350,7 +352,7 @@ struct Changed {
 
 /// Replaces the document and leaves its events alone. No record when the invoice is gone
 /// or was edited since `from`. Fails with `UniqueViolation` when its new number is in use.
-fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, Webhooks, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
     let number = edit.invoice_fields.number()
     // The edit itself may be stored already, when its answer was lost.
@@ -360,6 +362,7 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     }
     let b = sql.batch()
     let user = who.ask(mut b)
+    let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id AND revision <> $revision $unchanged)")
     let parts = store_pictures(mut b, who, edit.invoice_fields)
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
@@ -368,6 +371,7 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     let events = b.query_all<EventRow>(who.events_of(id))
     let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
+    tell(out.rows(told)?)
     Asked { user: out.opt(user)?, found: Changed { record: with_events(out.opt(row)?, out.rows(events)?), exists: out.one(there)?.n > 0 } }
 }
 
@@ -385,35 +389,45 @@ fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<
         ON CONFLICT(invoice_id, id) DO UPDATE SET act = excluded.act, day = excluded.day, amount = excluded.amount, note = excluded.note")
 }
 
-/// Queues what follows a change to the events: the invoice as it is then.
-fn finish_event(who: Caller, move b: sql.Batch, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
-    let user = who.ask(mut b)
+/// Queues what follows a change to the events, and gives the invoice as it is then.
+fn finish_event(who: Caller, move b: sql.Batch, user: sql.OptSlot<User>, told: sql.RowsSlot<Id>, id: str) -> Asked<Option<Kept>> needs { sql.Db, Webhooks } fails { sql.Error } {
     let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     let events = b.query_all<EventRow>(who.events_of(id))
     let out = b.run()?
+    tell(out.rows(told)?)
     Asked { user: out.opt(user)?, found: with_events(out.opt(row)?, out.rows(events)?) }
 }
 
 /// Notes an event. The same one again, after an answer that got lost, changes nothing.
-fn add_event(who: Caller, id: str, e: invoice.Event) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
+fn add_event(who: Caller, id: str, e: invoice.Event) -> Asked<Option<Kept>> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let amount = if e.amount is .Some(a) { a.to_str() } else { "" }
     let b = sql.batch()
+    let user = who.ask(mut b)
+    let told = who.note(mut b, .EventAdded, id, .Some(e.id.clone()), sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)
+        AND (SELECT count(*) FROM events WHERE invoice_id = $id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
+        AND NOT EXISTS (SELECT 1 FROM events WHERE invoice_id = $id AND id = ${e.id} AND act = ${e.act.name()}
+            AND day = ${e.day} AND COALESCE(amount, '') = $amount AND note = ${e.note})")
     store_event(mut b, who, id, .None, e, who.now)
-    finish_event(who, move b, id)?
+    finish_event(who, move b, user, told, id)?
 }
 
 /// Takes back an event, if it's there.
-fn remove_event(who: Caller, id: str, event: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id AND id = $event")
-    finish_event(who, move b, id)?
-}
-
-fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+fn remove_event(who: Caller, id: str, event: str) -> Asked<Option<Kept>> needs { sql.Db, Webhooks } fails { sql.Error } {
     let b = sql.batch()
     let user = who.ask(mut b)
+    let told = who.note(mut b, .EventRemoved, id, .Some(event.clone()), sql"EXISTS (SELECT 1 FROM events WHERE user_id = users.id AND invoice_id = $id AND id = $event)")
+    let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id AND id = $event")
+    finish_event(who, move b, user, told, id)?
+}
+
+fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let told = who.note(mut b, .Deleted, id, .None, sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)")
     let gone = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     drop_pictures(mut b, who)
     let out = b.run()?
+    tell(out.rows(told)?)
     Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
 }
 

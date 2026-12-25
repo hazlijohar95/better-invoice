@@ -51,6 +51,7 @@ pub struct App {
     prompt: Prompt = Prompt {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
+    webhooks: Webhooks = Webhooks {}
 
     months: u64 = 6
     currency: str = ""
@@ -224,7 +225,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ if e.name.starts_with("search") => app.on_search(e)
-        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_editor(e) { app.on_prompt(e) } }
+        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     match e.name {
         "papers" => {
@@ -232,7 +233,10 @@ fn App.handle(mut app: App, e: Event) {
             // Someone may have been logged in since the last search.
             if app.route is .Vault { app.seek() }
         }
-        "me" => app.load_keys()
+        "me" => {
+            app.load_keys()
+            app.load_webhooks()
+        }
         // They name people that a document may be from.
         "local" | "server" | "defaults" => app.interpret()
         _ => {}
@@ -261,7 +265,10 @@ fn App.filter_by(mut app: App, key: str, value: str) {
 fn App.forget(mut app: App, storage: invoice.Storage) {
     if storage is .Server { for id in app.library.owned_drafts() { app.library.drop_draft(id, mut app.commands) } }
     app.library.forget(storage)
-    if storage is .Server { app.keys = Keys {} }
+    if storage is .Server {
+        app.keys = Keys {}
+        app.webhooks = Webhooks {}
+    }
     app.vault.sending.retain({ s => s.paper.storage != storage })
     app.vault.chosen = []
 }
@@ -293,7 +300,9 @@ fn App.open(mut app: App, route: Route) {
     let keep = if app.editor.form is .Some(form) && form.saved is .Some(at) && route is .Edit(to) { at == to } else { false }
     app.route = route.clone()
     app.keys.secret = ""
+    app.webhooks.secret = ""
     app.load_keys()
+    app.load_webhooks()
     if keep { return }
     app.editor.close()
     app.read_open()

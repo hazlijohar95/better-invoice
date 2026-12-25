@@ -17,7 +17,7 @@ struct Head {
 /// Answers one request through `Host.reply`. `head` is a JSON `Head`.
 @export("cf_handle")
 pub fn handle(head: [u8], body: [u8]) {
-    provide { Host, HostClock, HostRandom, HostLog, Neon, Fetch, Bucket } {
+    provide { Host, HostClock, HostRandom, HostLog, Neon, Fetch, Bucket, Queue } {
         let req = std.json.decode_bytes<Head>(head) ?? { return refuse() }
         let method = http.derive.method_named(req.method) ?? { return refuse() }
         let text = body.to_vec().into_str() ?? { return refuse() }

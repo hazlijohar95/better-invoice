@@ -153,6 +153,7 @@ async function request({ key, value }) {
   })
   const text = await (await checked(response)).text()
   if (key === "GET /api/keys") return JSON.stringify(JSON.parse(text).map((k) => ({ ...k, createdDay: dayOf(k.createdAt), usedDay: k.usedAt ? dayOf(k.usedAt) : "" })))
+  if (key === "GET /api/webhooks") return JSON.stringify(JSON.parse(text).map((w) => ({ ...w, createdDay: dayOf(w.createdAt), sentDay: w.sentAt ? dayOf(w.sentAt) : "" })))
   if (!text || !path.startsWith("/api/invoices")) return text
   const found = JSON.parse(text)
   return Array.isArray(found) ? lines(found) : JSON.stringify(withDays(found))

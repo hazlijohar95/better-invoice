@@ -24,6 +24,7 @@ enum Ask {
     /// Keeps the file that came with the request.
     Store { name: str, size: i64, head: u64 }
     Drop { names: Vec<str> }
+    Deliver { webhooks: Vec<str> }
 }
 
 @derive(std.Json)
@@ -147,6 +148,14 @@ pub layer Bucket: server.Files needs { Host } {
         let list: Vec<str> = []
         for name in names { list.push(name.clone()) }
         let _ = ask(.Drop { names: move list })
+    }
+}
+
+pub layer Queue: server.Webhooks needs { Host } {
+    fn deliver(ids: [str]) {
+        let webhooks: Vec<str> = []
+        for id in ids { webhooks.push(id.clone()) }
+        let _ = ask(.Deliver { webhooks: move webhooks })
     }
 }
 

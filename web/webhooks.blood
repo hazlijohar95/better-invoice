@@ -1,0 +1,103 @@
+/// The webhooks of the account, under Settings.
+namespace web
+
+pub struct Webhooks {
+    list: Vec<invoice.Webhook> = []
+    state: Load = .Waiting
+    /// The address of the next one.
+    url: str = ""
+    busy: bool = false
+    /// What the one that was just added signs with. It's shown until its owner leaves the screen.
+    secret: str = ""
+}
+
+/// Asks for the webhooks, on the screen that shows them.
+fn App.load_webhooks(mut app: App) {
+    if app.route == Route.Settings(.Webhooks) && app.library.user is .Some(_) { app.commands.push(http("GET /api/webhooks", "").then("webhooks", "")) }
+}
+
+fn App.on_webhooks(mut app: App, e: Event) -> bool {
+    match e.name {
+        "webhooks" => {
+            let list = e.read<Vec<invoice.Webhook>>()
+            app.webhooks.state = load_of(list.is_some())
+            if move list is .Some(rows) { app.webhooks.list = move rows }
+        }
+        "webhooks.load" => app.load_webhooks()
+        "webhook.url" => { app.webhooks.url = e.value.clone() }
+        "webhook.add" => {
+            if app.webhooks.busy { return true }
+            let url = app.webhooks.url.trim()
+            let wrong = invoice.webhook_problem(url)
+            if !wrong.is_empty() {
+                app.bad("This address won't do", wrong)
+                return true
+            }
+            app.webhooks.busy = true
+            app.commands.push(http("POST /api/webhooks", std.json.encode(invoice.NewWebhook { url })).then("webhook.added", ""))
+        }
+        "webhook.added" => {
+            app.webhooks.busy = false
+            if e.read<invoice.MadeWebhook>() is .Some(made) {
+                app.webhooks.url = ""
+                // Its owner may have gone to another screen, where it wouldn't be seen.
+                if app.route == Route.Settings(.Webhooks) { app.webhooks.secret = made.secret.clone() }
+            } else {
+                app.bad("Could not add the webhook", e.value)
+            }
+            // Also after a failure: it may be there, with only the answer lost.
+            app.load_webhooks()
+        }
+        "webhook.copy" => app.commands.push(Command { name: "clip", value: app.webhooks.secret.clone(), then: "webhook.copied" })
+        "webhook.copied" => { if e.ok { app.good("Secret copied", "") } else { app.bad("Could not copy the secret", "Select it and copy it yourself.") } }
+        "webhook.retry" => app.commands.push(http("POST /api/webhooks/${e.key}/retry", "").then("webhook.retried", ""))
+        "webhook.retried" => {
+            if e.ok { app.good("Trying again", "It's sent everything it missed.") } else { app.bad("Could not try again", e.value) }
+            app.load_webhooks()
+        }
+        "webhook.delete" => { app.prompt.dialog = .DropWebhook(e.key.clone()) }
+        "webhook.deleted" => {
+            app.prompt.busy = false
+            if e.ok {
+                app.prompt.dialog = .None
+                app.good("Webhook deleted", "Nothing more is sent to it.")
+            } else {
+                app.bad("Could not delete the webhook", e.value)
+            }
+            app.load_webhooks()
+        }
+        _ => return false
+    }
+    true
+}
+
+fn delete_webhook(id: str) -> Command { http("DELETE /api/webhooks/$id", "").then("webhook.deleted", id) }
+
+fn App.webhooks_settings(app: App) -> str {
+    let about = "Tell another program each time an invoice in your account changes. <a href=\"/developers#webhooks\" target=\"_blank\">How to receive them</a>"
+    if app.library.user is .None { return group("Webhooks", about, app.account_settings()) }
+    let out = ""
+    if !app.webhooks.secret.is_empty() {
+        out.push(new_secret("Copy this secret now", "It isn't shown again. Every message is signed with it, so your program can tell that it's from here.", "The secret of your new webhook", app.webhooks.secret, "webhook.copy"))
+    }
+    out.push("<div class=\"key-form\">${Input { label: "Address", path: "", value: app.webhooks.url.clone(), placeholder: "https://example.com/invoices", event: "webhook.url", kind: "url" }.view([])}<button type=\"button\" class=\"button\" data-on=\"webhook.add\" data-key=\"\"${when(app.webhooks.busy, " disabled")}>${icon(if app.webhooks.busy { "loader-circle" } else { "plus" })}Add a webhook</button></div>")
+    let rows = match app.webhooks.state {
+        .Waiting => bones("Loading your webhooks")
+        .Failed => setting("Your webhooks couldn't be loaded", "The server didn't answer.", button("outline", "webhooks.load", "", "Retry"))
+        .Ready => std.text.join([webhook_view(w) for w in app.webhooks.list], "")
+    }
+    "${group("Webhooks", about, out)}${when(!rows.is_empty(), group("Your webhooks", "", rows))}"
+}
+
+fn webhook_view(w: invoice.Webhook) -> str {
+    let failing = w.failing_since is .Some(_)
+    let look = if w.off { badge("red", "Off") } else if failing { badge("yellow", "Failing") } else { badge("green", "On") }
+    let sent = if w.sent_day.is_empty() { "nothing sent yet" } else { "last sent ${day_text(w.sent_day)}" }
+    let trouble = if w.off { " ${esc(w.problem)} We tried for three days and gave up." } else if failing { " ${esc(w.problem)} We'll try again by ourselves." } else { "" }
+    setting("${esc(w.url)} $look", "Added ${day_text(w.created_day)} · $sent${when(!trouble.is_empty(), ".$trouble")}", "${when(failing, button("outline", "webhook.retry", w.id, if w.off { "Turn on" } else { "Try now" }))}${button("outline", "webhook.delete", w.id, "Delete")}")
+}
+
+fn App.drop_webhook_dialog(app: App, id: str) -> str {
+    let url = if app.webhooks.list.find_index({ w => w.id == id }) is .Some(i) { app.webhooks.list[i].url.clone() } else { "this address" }
+    app.modal("trash", "Delete webhook", "This action cannot be undone.", alert("bad", "It isn't told anything more", "Changes are no longer sent to ${esc(url)}. Your invoices stay."), app.actions("danger", "Delete", true))
+}

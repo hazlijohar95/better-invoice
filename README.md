@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql -f migrations/0009_webhooks.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -28,7 +28,7 @@ The browser keeps the scripts it has until the preview is restarted, so restart 
 ## Deploy it
 
 1. In `cloudflare.config.ts`, set `accountId` to yours, the route under `triggers` to your domain, and the region under `placement` to your Neon project's.
-2. Run the files in `migrations/` that Neon's production branch doesn't have yet, in order, with `psql -v ON_ERROR_STOP=1 -1 -f <file>`. Do this just before deploying: the API needs the new tables and columns, and `0007` drops two that the one before it still used. The vault also needs an R2 bucket named `invoicely-documents`; `pnpm cf r2 buckets create` makes one.
+2. Run the files in `migrations/` that Neon's production branch doesn't have yet, in order, with `psql -v ON_ERROR_STOP=1 -1 -f <file>`. Do this just before deploying: the API needs the new tables and columns, and `0007` drops two that the one before it still used. The vault also needs an R2 bucket named `invoicely-documents`; `pnpm cf r2 buckets create` makes one. Webhooks need a queue named `invoicely-webhooks`; `pnpm cf queues create` makes one.
 3. `BASE_URL=https://your-domain pnpm run build`, then `pnpm cf deploy --secrets-file <file>`. The file holds `DATABASE_URL` for the production branch and the two Google values, and nothing else: every line of it becomes a secret. Later deploys keep the secrets and don't need the option.
 4. If the domain has redirect rules, exempt the site's paths in them: redirects run before the Worker.
 5. Add `https://your-domain/api/auth/callback/google` as a redirect address at Google.
@@ -45,7 +45,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | --- | --- |
 | `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures. Also what the browser and the API send each other |
 | `paper` | Lays an invoice out on pages, and writes them as SVG or PDF. Reads and subsets the fonts |
-| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents |
+| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents, webhooks |
 | `edge` | Builds `server` to wasm, with Postgres, fetch, the clock and randomness supplied by the Worker |
 | `worker` | The TypeScript that Cloudflare runs. It passes requests to the wasm and carries out what it asks for |
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
@@ -129,6 +129,10 @@ Other programs use the same API as the app, with a key from Settings instead of 
 A key is `bai_read_…` or `bai_write_…`. What it may do is part of its text, and only a hash of all of it is stored, so a request it isn't good for is refused without a query, and changing the text makes it no key at all. `ROUTES` in `server/api.blood` says which requests a key is good for: none that change the account or its keys. A key counts for more than a cookie that comes along with it. The Worker counts each key's requests and refuses more than 600 a minute; the number is in `cloudflare.config.ts`.
 
 The core knows no country's rules. An invoice, and each of its lines, has `extensions`: a JSON object that holds whatever another program needs, each under a name of its own, such as `{"com.example.peppol": {"id": "9"}}`. The app checks that it's an object of at most 64 KB, never reads it, and keeps it through every edit. A copy of an invoice starts without them, but its lines keep theirs.
+
+Each change to an invoice is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. A new way to change an invoice has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
+
+A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
 
 What happens to an invoice is sent to `POST /api/invoices/{id}/events`:
 

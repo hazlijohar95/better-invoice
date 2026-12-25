@@ -24,6 +24,11 @@ enum Route {
     Keys
     AddKey
     DeleteKey
+    Webhooks
+    AddWebhook
+    RetryWebhook
+    DeleteWebhook
+    Changes
     Invoices
     AddInvoice
     Invoice
@@ -52,7 +57,7 @@ enum Route {
 /// logged in: a key that leaks mustn't be able to make another, or to delete everything.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false }
 
-const ROUTES: [Entry; 33] = [
+const ROUTES: [Entry; 38] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -64,6 +69,11 @@ const ROUTES: [Entry; 33] = [
     Entry { method: .Get, path: "/api/keys", route: .Keys },
     Entry { method: .Post, path: "/api/keys", route: .AddKey },
     Entry { method: .Delete, path: "/api/keys/{id}", route: .DeleteKey },
+    Entry { method: .Get, path: "/api/webhooks", route: .Webhooks },
+    Entry { method: .Post, path: "/api/webhooks", route: .AddWebhook },
+    Entry { method: .Post, path: "/api/webhooks/{id}/retry", route: .RetryWebhook },
+    Entry { method: .Delete, path: "/api/webhooks/{id}", route: .DeleteWebhook },
+    Entry { method: .Get, path: "/api/changes", route: .Changes, keys: true },
     Entry { method: .Get, path: "/api/invoices", route: .Invoices, keys: true },
     Entry { method: .Post, path: "/api/invoices", route: .AddInvoice, keys: true },
     Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice, keys: true },
@@ -88,7 +98,7 @@ const ROUTES: [Entry; 33] = [
     Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText, keys: true },
 ]
 
-pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() { b.add(ROUTES[i].method, ROUTES[i].path, i.to_u32())? }
     }
@@ -106,7 +116,7 @@ pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.
 
 /// Runs the route and turns a failure into its reply. What went wrong inside goes to the log, not
 /// to the browser.
-fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         run(config, req, ROUTES[req.route_id.to_u64()])?
     } catch {
@@ -124,7 +134,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Go
 
 fn refuse(status: u16, message: str) -> http.Response { http.Response.error_json(status, "$status", message) }
 
-fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
     if req.bearer() is .Some(key) {
         if refuse_key(key, entry, req.method()) is .Some(refusal) { return refusal }
     } else if !(req.method() is .Get) && !same_site(req) {
@@ -186,6 +196,31 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .DeleteKey => {
             let found = delete_key(caller(req)?, id)?.known()?
             if found { http.Response.no_content() } else { refuse(404, "API key not found.") }
+        }
+        .Webhooks => {
+            let found = list_webhooks(caller(req)?)?.known()?
+            json(200, found)
+        }
+        .AddWebhook => {
+            let who = caller(req)?
+            let body = req.json<invoice.NewWebhook>()?
+            let wrong = invoice.webhook_problem(body.url)
+            if !wrong.is_empty() { return refuse(422, wrong) }
+            if add_webhook(who, body)?.known()? is .Some(made) { json(201, made) } else { refuse(403, TOO_MANY_WEBHOOKS) }
+        }
+        .RetryWebhook => {
+            if retry_webhook(caller(req)?, id)?.known()? is .Some(hook) { json(200, hook) } else { refuse(404, NO_WEBHOOK) }
+        }
+        .DeleteWebhook => {
+            let found = delete_webhook(caller(req)?, id)?.known()?
+            if found { http.Response.no_content() } else { refuse(404, NO_WEBHOOK) }
+        }
+        .Changes => {
+            let who = caller(req)?
+            let from = query_value(req, "after")
+            let after = if from.is_empty() { 0 } else { (try std.num.parse_i64(from)).ok() ?? { return refuse(422, "Write after as the number of a change.") } }
+            let found = list_changes(who, after)?.known()?
+            json(200, found)
         }
         .Invoices => {
             let list: Vec<Option<Shown>> = []

@@ -1,0 +1,121 @@
+/// Telling other programs what changed. A change is noted in the same transaction as what it's about,
+/// so none is lost and none is made up. Each webhook remembers the number of the last one it took, and
+/// `worker/webhooks.ts` sends it the ones after that.
+namespace server
+
+pub service Webhooks {
+    /// Has these webhooks sent what they don't have yet. It doesn't wait for that.
+    fn deliver(ids: [str])
+}
+
+const TOO_MANY_WEBHOOKS: str = "An account can have ${invoice.MAX_WEBHOOKS} webhooks at most. Delete one first."
+const NO_WEBHOOK: str = "Webhook not found."
+const MAX_CHANGES: i64 = 100
+const SECRET_BYTES: u64 = 32
+
+/// Queues the note of a change, and gives the webhooks to tell. This goes before the change itself and
+/// before any other write: it's noted only if `when` holds for the row in `users` just then, and from
+/// here on nobody else changes this account's invoices until the batch is done.
+fn Caller.note(who: Caller, mut b: sql.Batch, kind: invoice.ChangeKind, id: str, event: Option<str>, when: sql.Query) -> sql.RowsSlot<Id> {
+    let _ = b.exec(sql"UPDATE users SET last_change = last_change + 1 WHERE id = ${who.id()}")
+    let _ = b.exec(sql"INSERT INTO changes(user_id, number, kind, invoice_id, event_id, created_at)
+        SELECT id, last_change, ${kind.name()}, $id, $event, ${who.now} FROM users WHERE id = ${who.id()} AND $when")
+    // One that's failing is tried again at its own time.
+    b.query_all<Id>(sql"SELECT id FROM webhooks WHERE user_id = ${who.id()} AND failing_since IS NULL
+        AND received < (SELECT max(number) FROM changes c WHERE c.user_id = webhooks.user_id)")
+}
+
+fn tell(rows: [Id]) needs { Webhooks } {
+    if rows.is_empty() { return }
+    let ids: Vec<str> = []
+    for row in rows { ids.push(row.id.clone()) }
+    Webhooks.deliver(ids)
+}
+
+@derive(sql.Row)
+struct ChangeRow { number: i64, kind: str, invoice_id: str, event_id: Option<str>, created_at: i64 }
+
+fn ChangeRow.change(row: ChangeRow) -> invoice.Change {
+    invoice.Change {
+        kind: row.kind.clone()
+        timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: row.created_at / 1000 * 1_000_000_000 })
+        data: invoice.Changed { number: row.number, invoice_id: row.invoice_id.clone(), event_id: row.event_id.clone() }
+    }
+}
+
+/// The changes after number `after`, oldest first.
+fn list_changes(who: Caller, after: i64) -> Asked<Vec<invoice.Change>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let rows = b.query_all<ChangeRow>(sql"SELECT number, kind, invoice_id, event_id, created_at FROM changes
+        WHERE user_id = ${who.id()} AND number > $after ORDER BY number LIMIT $MAX_CHANGES")
+    let out = b.run()?
+    let found: Vec<invoice.Change> = []
+    for row in out.rows(rows)? { found.push(row.change()) }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+@derive(sql.Row)
+struct WebhookRow { id: str, url: str, created_at: i64, sent_at: Option<i64>, next_at: Option<i64>, failing_since: Option<i64>, problem: str }
+
+const WEBHOOK: str = "id, url, created_at, sent_at, next_at, failing_since, problem"
+
+fn WebhookRow.webhook(row: WebhookRow) -> invoice.Webhook {
+    invoice.Webhook {
+        id: row.id.clone()
+        url: row.url.clone()
+        created_at: row.created_at
+        sent_at: row.sent_at
+        failing_since: row.failing_since
+        problem: row.problem.clone()
+        off: row.next_at is .None
+    }
+}
+
+fn list_webhooks(who: Caller) -> Asked<Vec<invoice.Webhook>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let rows = b.query_all<WebhookRow>(sql"SELECT ${sql.frag(WEBHOOK)} FROM webhooks WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<invoice.Webhook> = []
+    for row in out.rows(rows)? { found.push(row.webhook()) }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+/// Adds a webhook, which is told about every change from now on. `.None` when the account has the most
+/// it may.
+fn add_webhook(who: Caller, new: invoice.NewWebhook) -> Asked<Option<invoice.MadeWebhook>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    // As the Standard Webhooks libraries take it.
+    let secret = "whsec_${std.enc.base64_str(std.sys.Random.bytes(SECRET_BYTES)?, .Standard)}"
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let row = b.returning_opt<WebhookRow>(sql"INSERT INTO webhooks(id, user_id, url, secret, created_at, received)
+        SELECT $id, id, ${new.url}, $secret, ${who.now}, last_change FROM users
+        WHERE id = ${who.id()} AND (SELECT count(*) FROM webhooks WHERE user_id = ${who.id()}) < ${invoice.MAX_WEBHOOKS.to_i64()}
+        RETURNING ${sql.frag(WEBHOOK)}")
+    let out = b.run()?
+    let made: Option<invoice.MadeWebhook> = if out.opt(row)? is .Some(r) { .Some(invoice.MadeWebhook { webhook: r.webhook(), secret: move secret }) } else { .None }
+    Asked { user: out.opt(user)?, found: move made }
+}
+
+/// Tries a webhook again now, and turns it on if it was off. It goes on where it stopped.
+fn retry_webhook(who: Caller, id: str) -> Asked<Option<invoice.Webhook>> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    // While one is being sent to, its time is left alone.
+    let row = b.returning_opt<WebhookRow>(sql"UPDATE webhooks SET next_at = CASE WHEN failing_since IS NULL THEN next_at ELSE 0 END, failing_since = NULL, problem = ''
+        WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(WEBHOOK)}")
+    let out = b.run()?
+    let found: Option<invoice.Webhook> = if out.opt(row)? is .Some(r) { .Some(r.webhook()) } else { .None }
+    if found is .Some(_) { Webhooks.deliver([id.clone()]) }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+fn delete_webhook(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let gone = b.exec(sql"DELETE FROM webhooks WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+}
