@@ -8,7 +8,7 @@ fn status_badge(s: invoice.Status) -> str {
         .Success => ("green", "file-check")
         .Error => ("red", "file-ban")
         .Expired => ("gray", "file-alert")
-        .Refunded => ("purple", "file-refresh")
+        .Refunded => ("blue", "file-refresh")
     }
     badge(look, "${icon(picture)}${s.name()}")
 }
@@ -19,7 +19,7 @@ fn status_name(s: invoice.Status) -> str {
 }
 
 fn storage_badge(s: invoice.Storage) -> str {
-    if s is .Local { badge("blue", "${icon("hardrive")}Local") } else { badge("rose", "${icon("database")}Server") }
+    if s is .Local { badge("gray", "${icon("hardrive")}Local") } else { badge("gray", "${icon("database")}Server") }
 }
 
 fn Filter.active(f: Filter) -> bool {
@@ -71,7 +71,7 @@ fn App.column(app: App, key: str, label: str) -> str {
     let on = app.filter.sort == key
     let order: str = if app.filter.descending { "descending" } else { "ascending" }
     let arrow: str = if !on { "arrow-up-down" } else if app.filter.descending { "arrow-down" } else { "arrow-up" }
-    "<th scope=\"col\"${when(key == "total", " class=\"number\"")}${when(on, " aria-sort=\"$order\"")}><button type=\"button\" data-on=\"sort\" data-key=\"$key\">$label${icon(arrow)}</button></th>"
+    "<th scope=\"col\"${when(key == "total" || key == "items", " class=\"number\"")}${when(on, " aria-sort=\"$order\"")}><button type=\"button\" data-on=\"sort\" data-key=\"$key\">$label${icon(arrow)}</button></th>"
 }
 
 fn App.filters(app: App) -> str {
@@ -108,20 +108,19 @@ fn App.invoices_view(app: App) -> str {
     }
     if app.library.local.state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
     if !app.library.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.library.unreadable())) }
-    out.push(app.filters())
-    out.push("<div class=\"table-wrap\"><table><thead><tr>${app.column("", "Storage")}${app.column("", "Serial No")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("", "Status")}${app.column("date", "Invoice Date")}${app.column("created", "Created At")}${app.column("paid", "Paid At")}${app.column("", "Actions")}</tr></thead><tbody>")
     let rows = app.shown()
-    let (start, end) = page_of(rows, app.page)
-    for i in start..end { out.push(row_view(rows[i])) }
-    out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
-    if rows.is_empty() {
-        if !app.library.records_settled() {
-            out.push(empty("loader-circle", "Loading invoices...", "", ""))
-        } else if app.filter.active() {
-            out.push(empty("search", "No invoices match", "Change or clear the filters to see more.", ""))
-        } else {
-            out.push(empty("versions", "No invoices yet", "Invoices you save show up here.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>"))
-        }
+    if !rows.is_empty() || app.filter.active() { out.push(app.filters()) }
+    if !rows.is_empty() {
+        out.push("<div class=\"table-wrap invoices\"><table><thead><tr>${app.column("", "Invoice")}${app.column("", "Status")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("date", "Invoice date")}${app.column("created", "Created")}${app.column("paid", "Paid")}${app.column("", "Storage")}<th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>")
+        let (start, end) = page_of(rows, app.page)
+        for i in start..end { out.push(row_view(rows[i])) }
+        out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
+    } else if !app.library.records_settled() {
+        out.push(bones("Loading invoices…"))
+    } else if app.filter.active() {
+        out.push(empty("search", "No invoices match", "Change or clear the filters to see more.", ""))
+    } else {
+        out.push(blank(invoices_art(), "No invoices yet", "Write your first one and it shows up here, with every copy in its place.", "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a>"))
     }
     out.push("</div>")
     out
@@ -131,9 +130,10 @@ fn row_view(r: invoice.Record) -> str {
     let d = r.invoice_fields.invoice_details
     let number = esc(r.invoice_fields.number())
     let key = "${r.storage.name()}/${esc(r.id)}"
-    let paid = if r.paid_day is .Some(day) { day_text(day) } else { badge("gray", "Unpaid") }
+    let paid: str = if r.paid_day is .Some(day) { day_text(day) } else { "–" }
+    let client = r.invoice_fields.client_details.name
     let actions = "${menu_item("status", key, "priority-medium", "Update Status")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a>${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to server"))}${menu_item("delete", key, "trash", "Delete Invoice")}"
-    "<tr data-id=\"$key\"><td>${storage_badge(r.storage)}</td><td>$number</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</td><td>${badge("gray", "${icon("box")}${r.invoice_fields.items.len()}")}</td><td>${status_badge(r.status)}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td class=\"row-actions\"><a class=\"button secondary xs\" href=\"/edit/$key\">View</a>${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
+    "<tr data-id=\"$key\"><td class=\"invoice-name\"><a href=\"/edit/$key\">$number</a><small>${esc(client)}</small></td><td>${status_badge(r.status)}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</td><td class=\"number\">${r.invoice_fields.items.len()}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td>${storage_badge(r.storage)}</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
 }
 
 /// The search field above a list in a dialog.

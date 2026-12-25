@@ -98,6 +98,11 @@ fn Place.key(p: Place) -> str { "${p.storage.name()}/${p.id}" }
 
 fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
+/// Goes to an address, unless that would lose something: then it asks first.
+fn App.visit(mut app: App, address: str) {
+    if app.unsaved() { app.prompt.dialog = .Leave(address.clone()) } else { app.go(address) }
+}
+
 fn good(title: str, text: str) -> Command { Command { name: "toast", key: "good", value: title.clone(), tag: text.clone() } }
 
 fn bad(title: str, text: str) -> Command { Command { name: "toast", key: "bad", value: title.clone(), tag: text.clone() } }
@@ -134,7 +139,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         "go" => app.arrive(e.key)
         // A link was followed.
-        "visit" => { if app.unsaved() { app.prompt.dialog = .Leave(e.key.clone()) } else { app.go(e.key) } }
+        "visit" => app.visit(e.key)
         // The browser went back or forward, and shows the new address already.
         "back" => {
             if app.unsaved() {
@@ -190,6 +195,7 @@ fn App.handle(mut app: App, e: Event) {
             }
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
+        _ if e.name.starts_with("search") => app.on_search(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     match e.name {

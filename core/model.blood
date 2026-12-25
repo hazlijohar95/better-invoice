@@ -37,6 +37,8 @@ pub enum Mode {
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "lowercase")
 pub enum Template {
+    Standard
+    /// The one from invoicely, which is what an invoice that doesn't name a template was drawn in.
     Default
     Vercel
 }
@@ -48,6 +50,8 @@ pub enum BodyFont {
     Geist
     Inter
     JetbrainsMono
+    PaperMono
+    OpenMono
 }
 
 @derive(Eq, std.Json)
@@ -117,12 +121,13 @@ pub struct Invoice {
     pub metadata: Extra = Extra {}
 }
 
-/// What a new invoice starts from, dated `today` (`YYYY-MM-DD`).
+/// What a new invoice starts from, dated `today` (`YYYY-MM-DD`). Who it's from and for is left to fill
+/// in, and its color is a near-black that goes with any logo.
 pub fn Invoice.starter(today: str) -> Invoice {
     Invoice {
-        company_details: Company { name: "Your Company", address: "123 Main St, Anytown, USA" }
-        client_details: Client { name: "John Doe", address: "456 Second St, Anytown, USA" }
-        invoice_details: Details { date: today.clone() }
+        company_details: Company { name: "" }
+        client_details: Client { name: "" }
+        invoice_details: Details { theme: Theme { base_color: "#17181D", template: .Standard }, date: today.clone() }
     }
 }
 
@@ -187,6 +192,23 @@ pub struct Record {
     pub revision: str = ""
     pub created_day: str = ""
     pub paid_day: Option<str> = .None
+}
+
+/// Where the money for an invoice is.
+@derive(Eq)
+pub enum Standing {
+    Owed
+    /// Paid on this day, which is empty when it isn't known.
+    Paid(str)
+    Refunded
+}
+
+pub fn Record.standing(r: Record) -> Standing {
+    match r.status {
+        .Success => .Paid(r.paid_day.clone() ?? "")
+        .Refunded => .Refunded
+        _ => .Owed
+    }
 }
 
 /// `Invoice INV-0001`.

@@ -1,0 +1,92 @@
+/// The drawings on empty screens. They show what the landing page is made of: forms in three copies,
+/// white, canary and pink, written on in carbon blue. `style.css` colours and moves them.
+namespace web
+
+/// A place in the room: `x` runs down to the right, `y` down to the left and `z` up.
+@derive(Copy)
+struct Spot { x: f64, y: f64, z: f64 }
+
+fn spot(x: f64, y: f64, z: f64) -> Spot { Spot { x, y, z } }
+
+fn points(spots: [Spot]) -> str {
+    let out = ""
+    for s in spots { out.push("${number((s.x - s.y) * 0.866)},${number((s.x + s.y) * 0.5 - s.z)} ") }
+    out
+}
+
+fn face(look: str, spots: [Spot]) -> str { "<polygon class=\"$look\" points=\"${points(spots)}\"/>" }
+
+fn stroke(look: str, a: Spot, b: Spot) -> str { "<polyline class=\"$look\" points=\"${points([a, b])}\"/>" }
+
+/// A rectangle lying flat, `w` long and `d` deep.
+fn flat(look: str, at: Spot, w: f64, d: f64) -> str {
+    face(look, [at, spot(at.x + w, at.y, at.z), spot(at.x + w, at.y + d, at.z), spot(at.x, at.y + d, at.z)])
+}
+
+/// The three sides of a block that can be seen.
+fn block(look: str, at: Spot, w: f64, d: f64, h: f64) -> str {
+    let (x, y, z) = (at.x + w, at.y + d, at.z + h)
+    "${face("side", [spot(at.x, y, at.z), spot(x, y, at.z), spot(x, y, z), spot(at.x, y, z)])}${face("shade", [spot(x, at.y, at.z), spot(x, y, at.z), spot(x, y, z), spot(x, at.y, z)])}${flat(look, spot(at.x, at.y, z), w, d)}"
+}
+
+/// What's written on a form: who it's from, its lines and the total.
+fn writing(at: Spot) -> str {
+    let out = flat("ink", spot(at.x + 10.0, at.y + 10.0, at.z), 22.0, 14.0)
+    for i in 0..4u64 {
+        let y = at.y + 42.0 + i.to_f64() * 14.0
+        out.push(stroke("line", spot(at.x + 10.0, y, at.z), spot(at.x + 54.0, y, at.z)))
+        out.push(stroke("line", spot(at.x + 66.0, y, at.z), spot(at.x + 80.0, y, at.z)))
+    }
+    out.push(flat("ink", spot(at.x + 56.0, at.y + 100.0, at.z), 24.0, 9.0))
+    out
+}
+
+/// A form with its copies, `gap` apart.
+fn form_set(look: str, x: f64, y: f64, gap: f64) -> str {
+    let at = spot(x - 45.0, y - 60.0, 0.0)
+    let out = "<g class=\"$look\">${flat("guide", spot(at.x - 12.0, at.y - 12.0, 0.0), 114.0, 144.0)}"
+    let z: f64 = 0.0
+    for copy in ["pink", "canary", "white"] {
+        let sheet = spot(at.x, at.y, z)
+        out.push("<g class=\"copy $copy\">${flat(copy, sheet, 90.0, 120.0)}${when(copy == "white", writing(sheet))}</g>")
+        z = z + gap
+    }
+    out.push("</g>")
+    out
+}
+
+/// A drawing on its floor.
+fn scene(name: str, inner: str) -> str {
+    let floor = ""
+    for i in 0..15u64 {
+        let at = i.to_f64() * 36.0 - 252.0
+        floor.push(stroke("floor", spot(at, -252.0, 0.0), spot(at, 252.0, 0.0)))
+        floor.push(stroke("floor", spot(-252.0, at, 0.0), spot(252.0, at, 0.0)))
+    }
+    "<svg class=\"art $name\" viewBox=\"-230 -135 460 260\" aria-hidden=\"true\">$floor$inner</svg>"
+}
+
+fn invoices_art() -> str { scene("forms", "${form_set("far", -156.0, 0.0, 4.0)}${form_set("near", 0.0, 0.0, 17.0)}${form_set("far", 156.0, 0.0, 4.0)}") }
+
+/// A box of files, with one more on its way in.
+fn vault_art() -> str {
+    let back = "${face("inside", [spot(-60.0, -45.0, 0.0), spot(60.0, -45.0, 0.0), spot(60.0, -45.0, 58.0), spot(-60.0, -45.0, 58.0)])}${face("inside", [spot(-60.0, -45.0, 0.0), spot(-60.0, 45.0, 0.0), spot(-60.0, 45.0, 58.0), spot(-60.0, -45.0, 58.0)])}"
+    let files = ""
+    for (look, y, top) in [("pink", -30.0f64, 84.0f64), ("canary", -12.0, 78.0), ("white filing", 8.0, 92.0), ("pink", 28.0, 74.0)] {
+        files.push("<g class=\"$look\">${face(look, [spot(-50.0, y, 4.0), spot(50.0, y, 4.0), spot(50.0, y, top), spot(-50.0, y, top)])}${stroke("line", spot(-40.0, y, top - 9.0), spot(-6.0, y, top - 9.0))}${stroke("line", spot(-40.0, y, top - 16.0), spot(18.0, y, top - 16.0))}</g>")
+    }
+    let front = "${face("side", [spot(-60.0, 45.0, 0.0), spot(60.0, 45.0, 0.0), spot(60.0, 45.0, 58.0), spot(-60.0, 45.0, 58.0)])}${face("shade", [spot(60.0, -45.0, 0.0), spot(60.0, 45.0, 0.0), spot(60.0, 45.0, 58.0), spot(60.0, -45.0, 58.0)])}"
+    let label = "${face("white", [spot(-22.0, 45.0, 22.0), spot(22.0, 45.0, 22.0), spot(22.0, 45.0, 42.0), spot(-22.0, 45.0, 42.0)])}${face("ink", [spot(-14.0, 45.0, 29.0), spot(14.0, 45.0, 29.0), spot(14.0, 45.0, 35.0), spot(-14.0, 45.0, 35.0)])}"
+    scene("files", "${form_set("far", -168.0, 0.0, 4.0)}${flat("guide", spot(-76.0, -61.0, 0.0), 152.0, 122.0)}$back$files$front$label${form_set("far", 168.0, 0.0, 4.0)}")
+}
+
+/// Six months of columns.
+fn figures_art() -> str {
+    let columns = ""
+    let i: f64 = 0.0
+    for (look, height) in [("pink", 26.0f64), ("canary", 44.0), ("white", 34.0), ("canary", 66.0), ("pink", 54.0), ("ink", 92.0)] {
+        columns.push("<g class=\"month-block\" style=\"--n:${number(i)}\">${block(look, spot(i * 46.0 - 134.0, -17.0, 0.0), 34.0, 34.0, height)}</g>")
+        i = i + 1.0
+    }
+    scene("figures-art", "${flat("guide", spot(-150.0, -33.0, 0.0), 296.0, 66.0)}$columns")
+}

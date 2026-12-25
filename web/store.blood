@@ -81,18 +81,31 @@ fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i6
     }
 }
 
-/// `revision` is a fresh id that names this change.
-fn save_status(move r: invoice.Record, status: invoice.Status, now: i64, revision: str) -> Command {
+/// When a payment on `day` was: now if that's today, or else the middle of the day, which a change of
+/// the clocks can't move into another one.
+fn Event.instant_on(e: Event, day: str) -> i64 {
+    if day == e.today { return e.now }
+    let then = std.time.parse_date(day) ?? { return e.now }
+    let today = std.time.parse_date(e.today) ?? { return e.now }
+    e.noon + (std.time.days_from_civil(then) - std.time.days_from_civil(today)) * 86400000
+}
+
+/// `paid_at` counts for an invoice that's paid. `revision` is a fresh id that names this change.
+fn save_status(move r: invoice.Record, status: invoice.Status, paid_at: i64, now: i64, revision: str) -> Command {
     match r.storage {
         .Local => {
             let from = r.revision.clone()
             r.status = status
-            r.paid_at = if status is .Success { .Some(now) } else { .None }
+            r.paid_at = if status is .Success { .Some(paid_at) } else { .None }
             r.updated_at = now
             r.revision = revision.clone()
             keep(LocalSave { from: .Some(from), record: move r })
         }
-        .Server => http("PUT /api/invoices/${r.id}/status", std.json.encode(invoice.NewStatus { status }))
+        .Server => http("PUT /api/invoices/${r.id}/status", std.json.encode(invoice.NewStatus {
+            status
+            paid_at: if status is .Success { .Some(paid_at) } else { .None }
+            from: .Some(invoice.OldStatus { status: r.status, paid_at: r.paid_at })
+        }))
     }
 }
 

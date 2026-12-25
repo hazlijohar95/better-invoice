@@ -49,7 +49,7 @@ test "the sample invoice fits one page in every template and typeface" {
                 inv.invoice_details.theme.template = template
                 inv.invoice_details.theme.font = .Some(face)
                 assert draw(inv, mut lib)?.starts_with("<svg")
-                let doc = paper.render(inv, mut lib)
+                let doc = paper.render(inv, .Owed, mut lib)
                 assert doc.pages.len() == 1 && !doc.clipped
             }
         }

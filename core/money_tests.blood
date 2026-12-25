@@ -149,6 +149,8 @@ test "amounts in words" {
 
 fn sample() -> Invoice {
     let inv = Invoice.starter("2026-12-24")
+    inv.company_details.name = "A"
+    inv.client_details.name = "B"
     inv.items.push(Item { name: "Design", quantity: dec("3"), unit_price: dec("0.1") })
     inv.items.push(Item { name: "Build", quantity: dec("1.5"), unit_price: dec("100") })
     inv

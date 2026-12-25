@@ -32,6 +32,8 @@ pub struct Ink {
     pub tracking: f64 = 0.0
     pub color: u32 = 0
     pub align: Place = .Start
+    /// Uses the font's digits of one width, if it has them, so that amounts under each other line up.
+    pub even_digits: bool = false
 }
 
 pub struct Run { pub text: str, pub ink: Ink }
@@ -124,6 +126,7 @@ fn break_lines(mut lib: Library, runs: [Run], max: f64) -> Vec<Line> {
             let c: u32 = if raw == '\t' || raw == 0xa0 { 0x20 } else { raw }
             if c < 0x20 { continue }
             let .Some(glyph) = lib.glyph(main, c) else { continue }
+            if run.ink.even_digits && c >= '0' && c <= '9' { glyph.id = lib.font(glyph.font).even_digit(glyph.id) }
             let advance = (lib.font(glyph.font).advance(glyph.id) + run.ink.tracking) * run.ink.size
             if breaks_anywhere(c) && !cells.is_empty() {
                 cut = cells.len()

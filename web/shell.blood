@@ -58,11 +58,54 @@ fn App.view(app: App) -> str {
         .Create | .Edit(_) => app.editor_view()
         .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
-    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><button type=\"button\" class=\"button ghost square\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><span class=\"bar-title\">${icon(picture)}$name</span></header><main data-drop>$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
+    "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${icon(picture)}$name</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
+}
+
+/// Names the open screen. Another screen gets a `main` of its own instead of a changed one, which is
+/// what makes it move in. A new invoice stays on its screen when it's saved.
+fn App.screen(app: App) -> str {
+    match app.route {
+        .Create | .Edit(_) => "editor"
+        .Paper(_) => "document"
+        .Missing => "missing"
+        _ => after(app.path(), "/") ?? ""
+    }
+}
+
+/// The dark bar over everything: the way home, the search, and the account.
+fn App.top(app: App) -> str {
+    let out = "<header class=\"top\"><div class=\"top-start\"><button type=\"button\" class=\"top-button\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"22\" height=\"22\"><span>Invoice <small>by Better-Accountant</small></span></a></div>${app.island()}<div class=\"top-end\">"
+    if app.library.user is .Some(u) {
+        let items = "<div class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></div><a href=\"/settings\">${icon("settings")}<span>Settings</span></a>${menu_item("sign-out", "", "log-out", "Log out")}"
+        out.push(menu("user-menu", "user", "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span>", "Your account", items))
+    }
+    out.push("</div></header>")
+    out
+}
+
+/// The middle of the bar: the search, or what's waiting to be saved.
+fn App.island(app: App) -> str {
+    if app.editor.form is .Some(form) && form.unsaved() {
+        let inner = if form.saving { "${icon("loader-circle")}<span>Saving…</span>" } else { "<span>Unsaved changes</span><button type=\"button\" class=\"button white xs\" data-on=\"save\" data-key=\"\" data-save>Save</button>" }
+        return "<div class=\"island unsaved\" data-id=\"unsaved\" role=\"status\">$inner</div>"
+    }
+    "<button type=\"button\" class=\"island\" data-id=\"search\" data-on=\"search\" data-key=\"\" aria-keyshortcuts=\"Meta+K Control+K\">${icon("search")}<span>Search</span><kbd class=\"for-mac\">⌘K</kbd><kbd class=\"for-others\">Ctrl K</kbd></button>"
+}
+
+/// What can be done on the open screen, beside its name.
+fn App.bar_actions(app: App) -> str {
+    let create = "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}<span>Create invoice</span></a>"
+    match app.route {
+        .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}$create"
+        .Invoices => create
+        .Vault => upload_button("", app.library.me is .Waiting)
+        .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
+        _ => ""
+    }
 }
 
 fn App.sidebar(app: App) -> str {
-    let out = "<aside class=\"sidebar\"><a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"28\" height=\"28\"><span>Invoice <small>by Better-Accountant</small></span></a><nav aria-label=\"Main\"><h2>Navigation</h2>"
+    let out = "<aside class=\"sidebar\"><nav aria-label=\"Main\"><h2>Workspace</h2>"
     for (path, picture, name) in PLACES {
         if path == "/create/invoice" { out.push("<h2>Create</h2>") }
         out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name</a>")
@@ -71,8 +114,6 @@ fn App.sidebar(app: App) -> str {
     if app.library.user is .Some(u) {
         // An account starts without sync, and logging in looks as if it were enough.
         if !u.syncs { out.push("<div class=\"sync-off\"><span>Sync is off</span>${button("xs", "sync.on", "", "Turn on")}</div>") }
-        let who = "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span><span class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></span>${icon("chevrons-up-down")}"
-        out.push(menu("user-menu", "ghost user", who, "Your account", menu_item("sign-out", "", "log-out", "Log out")))
     } else if app.library.me is .Ready {
         if app.library.can_sign_in {
             out.push("<div class=\"login\"><p>Sync across your devices</p>${app.google_button()}</div>")
@@ -125,10 +166,11 @@ fn id_field(place: Place) -> str {
 fn App.dialog_view(app: App) -> str {
     match app.prompt.dialog {
         .None => ""
+        .Search => app.search_view()
         .Errors => {
             let body = "<ul class=\"issues\">"
             if app.editor.form is .Some(form) {
-                for i in form.issues { body.push("<li><p>${esc(i.message)}</p><code>${esc(i.path.replace(".", "/"))}</code></li>") }
+                for i in form.shown_issues() { body.push("<li><p>${esc(i.message)}</p><code>${esc(i.path.replace(".", "/"))}</code></li>") }
             }
             body.push("</ul>")
             app.modal("file-alert", "Your Invoice has errors", "Please fix the errors to continue to view the invoice", body, button("outline", "close", "", "Close"))
@@ -153,11 +195,15 @@ fn App.dialog_view(app: App) -> str {
         }
         .Pick(kind) => app.modal("image-sparkle", "Select ${kind.name()}", "Select an image from your assets", app.pick_view(kind), "")
         .Draw => app.modal("signature", "Draw your signature", "Sign in the box below", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.prompt.busy, " disabled")}>Save Signature</button>")
-        .Status(place, status, refused) => {
+        .Status { place, status, day, refused } => {
             let body = id_field(place)
             let options = ""
             for s in invoice.STATUSES { options.push(option(s.name(), status_name(s), status.name())) }
             body.push("<label class=\"field\"><span>Change Status</span>${picker("status.field", "", "Change status", options)}${below(refused, "")}</label>")
+            if status is .Success {
+                let wrong = invoice.Issue { path: "day", message: day_problem(day, app.today) }
+                body.push(Input { label: "Paid on", path: "day", value: day.clone(), kind: "date", event: "status.day" }.view([wrong]))
+            }
             app.modal("priority-medium", "Update Invoice Status", "Update the status of the invoice to the new status.", body, app.actions("", "Update", true))
         }
         .Move(place) => {

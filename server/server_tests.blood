@@ -56,6 +56,8 @@ fn signed_in(syncs: bool, sub: str) -> str needs { sql.Db, std.sys.Clock, std.sy
 
 fn valid_invoice() -> invoice.Invoice {
     let inv = invoice.Invoice.starter(NOW_DAY)
+    inv.company_details.name = "Acme"
+    inv.client_details.name = "John Doe"
     inv.items.push(invoice.Item { name: "Design" })
     inv
 }
@@ -81,6 +83,31 @@ fn numbered(serial: str) -> invoice.Invoice {
 }
 
 fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
+
+test "a status set from an older copy doesn't replace a payment" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let path = "/api/invoices/a/status"
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", invoice_fields: valid_invoice() })).status == 201
+        let paid = r#"{"status":"success","paidAt":86400000,"from":{"status":"pending","paidAt":null}}"#
+        assert http.call(.Put, path, who, paid).status == 200
+        // Its answer may have been lost, so the same change can be sent again.
+        assert http.call(.Put, path, who, paid).status == 200
+        for late in [
+            r#"{"status":"success","paidAt":172800000,"from":{"status":"pending","paidAt":null}}"#
+            r#"{"status":"success","paidAt":172800000,"from":{"status":"success","paidAt":5}}"#
+            r#"{"status":"error","from":{"status":"pending"}}"#
+        ] {
+            let refused = http.call(.Put, path, who, late)
+            assert refused.status == 409 && body_text(refused).contains("\"code\":\"changed\"")
+        }
+        assert record_in(http.call(.Get, "/api/invoices/a", who))?.paid_at == .Some(86400000)
+        let moved = http.call(.Put, path, who, r#"{"status":"success","paidAt":172800000,"from":{"status":"success","paidAt":86400000}}"#)
+        assert moved.status == 200 && record_in(moved)?.paid_at == .Some(172800000)
+        assert http.call(.Put, "/api/invoices/none/status", who, paid).status == 404
+    }
+}
 
 test "an invoice is added, listed, read, edited, marked paid and deleted" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
@@ -108,6 +135,10 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
         assert after.status is .Success
         assert after.paid_at.is_some()
         assert after.invoice_fields.client_details.name == "Grace"
+        // The day of the payment can still be put right.
+        let moved = http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success","paidAt":86400000}"#)
+        assert moved.status == 200 && record_in(moved)?.paid_at == .Some(86400000)
+        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success","paidAt":86400000}"#).status == 400
         assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"pending"}"#).status == 200
         assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.paid_at.is_none()
 

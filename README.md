@@ -67,6 +67,8 @@ Only `/api/*` runs code. Each request gets a new wasm instance, which pauses whi
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
+The look is in `public/app/style.css`, with its colours and timings at the top, and the shared pieces are in `web/kit.blood`. The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice. The design that new invoices start with is in `paper/standard.blood`.
+
 The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
 The app's addresses are listed once, in `core/screens.blood`.
@@ -113,4 +115,4 @@ pnpm test            # after a build: the Worker on Cloudflare's runtime, and th
 
 Invoices, images and default details already saved in a browser by the original load as they are, except pictures that were only links to its storage. Accounts and invoices in the original's Postgres database aren't migrated: the tables are different.
 
-The fonts in `public/fonts` are under the SIL Open Font License. pdf.js is under Apache 2.0, and Extend's viewers are under MIT; the build puts their licenses beside them, in `public/app/pdf` and `public/app/office/licenses`.
+The fonts in `public/fonts` are under the SIL Open Font License. OpenMono's files there are cut down to Latin, Greek, Cyrillic and common symbols, a third of their full size. pdf.js is under Apache 2.0, and Extend's viewers are under MIT; the build puts their licenses beside them, in `public/app/pdf` and `public/app/office/licenses`.

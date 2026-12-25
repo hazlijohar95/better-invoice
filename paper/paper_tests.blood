@@ -1,10 +1,10 @@
 namespace paper
 
 fn fonts_for(inv: invoice.Invoice, mut lib: Library) -> Document needs { std.sys.Fs } fails { std.sys.IoError, BadFont } {
-    let doc = render(inv, mut lib)
+    let doc = render(inv, .Owed, mut lib)
     while !lib.wanted.is_empty() {
         for file in lib.wanted.clone() { lib.add(file, std.sys.Fs.read("public/fonts/$file")?)? }
-        doc = render(inv, mut lib)
+        doc = render(inv, .Owed, mut lib)
     }
     doc
 }
@@ -37,16 +37,16 @@ test "a short invoice takes one page and a long one repeats the table header" {
         assert many.pages.len() > 2
         for page in many.pages {
             let headers: u64 = 0
-            for m in page.marks { if m is .Rect { h, y, .. } && h > 20.0 && y > 1.0 && h < 30.0 { headers += 1 } }
+            for m in page.marks { if m is .Rect { h, color, .. } && h == 1.0 && color == INK { headers += 1 } }
             assert headers >= 1
         }
     }
 }
 
-test "both designs write a PDF whose cross references point at its objects" {
+test "every design writes a PDF whose cross references point at its objects" {
     provide { std.sys.Host } {
         let lib = Library.new()
-        for template in [invoice.Template.Default, invoice.Template.Vercel] {
+        for template in [invoice.Template.Standard, invoice.Template.Default, invoice.Template.Vercel] {
             let inv = sample(3)
             inv.invoice_details.theme.template = template
             let doc = fonts_for(inv, mut lib)?
@@ -82,12 +82,82 @@ test "a line breaks after spaces, at newlines and inside a word that is too long
     provide { std.sys.Host } {
         let lib = Library.new()
         let _ = fonts_for(sample(1), mut lib)?
-        let ink = Ink { face: Face { family: .Quicksand, weight: .Regular }, size: 10.0 }
+        let ink = Ink { face: Face { family: .Inter, weight: .Regular }, size: 10.0 }
         let lines = break_lines(mut lib, [Run { text: "aa bb\ncc", ink }], 1000.0)
         assert lines.len() == 2
         let narrow = break_lines(mut lib, [Run { text: "aaaaaaaaaaaaaaaaaaaa", ink }], 30.0)
         assert narrow.len() > 1
         for l in narrow { assert l.width <= 30.1 }
+    }
+}
+
+test "the title is what the number calls the document" {
+    for (whole, title, number) in [
+        ("Invoice INV-0001", "Invoice", "INV-0001"),
+        ("Tax Invoice INV-0001", "Tax Invoice", "INV-0001"),
+        ("INV-0001", "Invoice", "INV-0001"),
+        ("INV 0001", "Invoice", "INV 0001"),
+        ("Invoice 2026 001", "Invoice", "2026 001"),
+        ("Invoice ABC DEF", "Invoice", "ABC DEF"),
+        ("Acme Studio 0007", "Invoice", "Acme Studio 0007"),
+        ("2026 Invoice 7", "Invoice", "2026 Invoice 7"),
+        ("Invoice ", "Invoice", "Invoice "),
+    ] {
+        let found = title_and_number(whole)
+        assert found.0 == title && found.1 == number
+    }
+}
+
+test "every page says which one it is, above the bottom edge" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let doc = fonts_for(sample(80), mut lib)?
+        let count = doc.pages.len()
+        for i in 0..count { assert words_on(doc.pages[i]).contains("Page ${i + 1} of $count\n") }
+        assert !doc.clipped
+    }
+}
+
+/// What a page says, a line for each stretch of text.
+fn words_on(page: Page) -> str {
+    let out: str = ""
+    for m in page.marks {
+        if m is .Text { glyphs, .. } {
+            for g in glyphs { std.text.push_scalar(mut out, g.char) }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+fn words(doc: Document) -> str { words_on(doc.pages[0]) }
+
+test "a paid or refunded invoice doesn't say it's due" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.invoice_details.due_date = .Some("2027-01-24")
+        let owed = words(fonts_for(inv, mut lib)?)
+        assert owed.contains("Amount due\n") && owed.contains(" due 24 January 2027\n") && !owed.contains("paid")
+        let paid = words(render(inv, .Paid("2026-12-30"), mut lib))
+        assert paid.contains("Amount paid\n") && paid.contains(" paid on 30 December 2026\n") && !paid.contains("24 January 2027")
+        let undated = words(render(inv, .Paid(""), mut lib))
+        assert undated.contains("Amount paid\n") && !undated.contains("paid on") && !undated.contains("due")
+        let refunded = words(render(inv, .Refunded, mut lib))
+        assert refunded.contains("Amount refunded\n") && !refunded.contains("24 January 2027") && !refunded.contains("due")
+    }
+}
+
+test "amounts under each other line up, whatever their digits" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.invoice_details.theme.font = .Some(.Inter)
+        let _ = fonts_for(inv, mut lib)?
+        let ink = Ink { face: Face { family: .Inter, weight: .Regular }, size: 10.0, even_digits: true }
+        let ones = break_lines(mut lib, [Run { text: "1,111.11", ink }], 1000.0)
+        let eights = break_lines(mut lib, [Run { text: "8,888.88", ink }], 1000.0)
+        assert ones[0].width == eights[0].width
     }
 }
 

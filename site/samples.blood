@@ -3,15 +3,18 @@
 namespace site
 
 /// Each typeface, as the page names it and as its files are named.
-const FACES: [(invoice.BodyFont, str, str); 4] = [
+const FACES: [(invoice.BodyFont, str, str); 6] = [
     (.Geist, "Geist", "geist"),
     (.Inter, "Inter", "inter"),
     (.Quicksand, "Quicksand", "quicksand"),
     (.JetbrainsMono, "JetBrains Mono", "jetbrains"),
+    (.PaperMono, "Paper Mono", "papermono"),
+    (.OpenMono, "OpenMono", "openmono"),
 ]
 
-const TEMPLATES: [(invoice.Template, str, str); 2] = [
-    (.Default, "Default", "default"),
+const TEMPLATES: [(invoice.Template, str, str); 3] = [
+    (.Standard, "Standard", "standard"),
+    (.Default, "Classic", "classic"),
     (.Vercel, "Minimal", "minimal"),
 ]
 
@@ -51,15 +54,15 @@ fn sample_invoice() -> invoice.Invoice {
 }
 
 fn draw(inv: invoice.Invoice, mut lib: paper.Library) -> str needs { std.sys.Fs } fails { std.sys.IoError, paper.BadFont } {
-    let doc = paper.render(inv, mut lib)
+    let doc = paper.render(inv, .Owed, mut lib)
     while !lib.wanted.is_empty() {
         for file in lib.wanted.clone() { lib.add(file, std.sys.Fs.read("$OUT/fonts/$file")?)? }
-        doc = paper.render(inv, mut lib)
+        doc = paper.render(inv, .Owed, mut lib)
     }
     doc.svg(0, lib, "s")
 }
 
-/// `public/samples/default-geist.svg`, and so on for every pair.
+/// `public/samples/standard-geist.svg`, and so on for every pair.
 fn write_samples() needs { std.sys.Fs } fails { std.sys.IoError, paper.BadFont } {
     if !std.sys.Fs.exists("$OUT/samples")? { std.sys.Fs.create_dir("$OUT/samples")? }
     let lib = paper.Library.new()

@@ -1,0 +1,197 @@
+/// The design new invoices start with: one typeface on white, a bar in the sender's colour, and a
+/// headline that says what's owed and by when, or that it's paid or refunded.
+namespace paper
+
+const INK: u32 = 0x17181d
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `2026-12-24` as `24 December 2026`, which reads the same everywhere.
+fn named_day(day: str) -> str {
+    if !invoice.is_day(day) { return day.clone() }
+    let month = (std.num.parse_u64(day[5..7]) ?? 1) - 1
+    "${std.num.parse_u64(day[8..10]) ?? 1} ${MONTHS[month]} ${day[0..4]}"
+}
+
+/// `Tax Invoice INV-0001` as what the document is and its number. The words before the first digit are
+/// a title only up to the word "invoice"; any others, like a company's name, stay with the number.
+fn title_and_number(whole: str) -> (str, str) {
+    let word = "invoice "
+    let at: u64 = 0
+    while at + word.len() < whole.len() && !std.text.is_ascii_digit(whole.byte(at)) {
+        let same: u64 = 0
+        while same < word.len() && std.text.ascii_lower(whole.byte(at + same)) == word.byte(same) { same += 1 }
+        if same == word.len() { return (whole[0..at + same - 1].clone(), whole[at + same..].clone()) }
+        at += 1
+    }
+    ("Invoice", whole.clone())
+}
+
+/// The amount with its currency's code, which a symbol like `$` leaves open.
+fn money_with_code(code: str, amount: decimal.Decimal) -> str {
+    let money = invoice.format_money(code, amount)
+    if money.contains(code) { money } else { "$money $code" }
+}
+
+fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
+    let d = inv.invoice_details
+    let code = d.currency
+    let family = body_family(inv, .Inter)
+    let body = Ink { face: Face { family, weight: .Regular }, size: 9.0, leading: 1.5, color: INK }
+    let medium = Ink { face: Face { family, weight: .Medium }, ..body }
+    let bold = Ink { face: Face { family, weight: .SemiBold }, ..body }
+    let small = Ink { size: 8.0, ..body }
+    let figure = Ink { even_digits: true, ..body }
+    let company = inv.company_details
+    let client = inv.client_details
+    let zero = decimal.Decimal.ZERO
+    let sums = inv.totals() ?? invoice.Totals { subtotal: zero, total: zero }
+    let total = money_with_code(code, sums.total)
+    let (title, number) = title_and_number(inv.number())
+
+    let facts: Vec<Box> = [
+        fact(if title == "Invoice" { "Invoice number" } else { "Number" }, number, bold),
+        fact("Date of issue", named_day(d.date), medium),
+    ]
+    let (state, headline): (str, str) = match standing {
+        .Owed => if d.due_date is .Some(day) {
+            facts.push(fact("Date due", named_day(day), medium))
+            ("Amount due", "$total due ${named_day(day)}")
+        } else {
+            ("Amount due", "$total due")
+        }
+        .Paid(day) => if day.is_empty() {
+            ("Amount paid", "$total paid")
+        } else {
+            facts.push(fact("Date paid", named_day(day), medium))
+            ("Amount paid", "$total paid on ${named_day(day)}")
+        }
+        .Refunded => ("Amount refunded", "$total refunded")
+    }
+    if !d.payment_terms.is_empty() { facts.push(fact("Payment terms", d.payment_terms, medium)) }
+
+    let about = column([text(title, Ink { size: 18.0, tracking: -0.01, ..bold }), column(move facts, 0.0)], 12.0)
+    about.width = .Share(0.7)
+    let top: Vec<Box> = [move about]
+    if company.logo is .Some(url) {
+        let logo = column([Box { content: .Picture { url: url.clone(), fit: .Contain, w: 130.0, h: 44.0 } }], 0.0)
+        logo.align = .End
+        logo.width = .Share(0.3)
+        top.push(move logo)
+    }
+
+    let parties = row([
+        party(company.name, bold, "", company.address, company.metadata, body),
+        party("Bill to", bold, client.name, client.address, client.metadata, body),
+    ], 24.0)
+    parties.margin.top = 18.0
+
+    let owed = text(headline, Ink { size: 13.5, ..bold })
+    owed.margin.top = 22.0
+
+    let table_head = standard_line(text("Description", small), "Qty", "Unit price", "Amount", small)
+    table_head.pad.bottom = 5.0
+    table_head.border.bottom = 1.0
+    table_head.border_color = INK
+    table_head.margin.top = 24.0
+
+    let rows: Vec<Box> = []
+    for i in 0..inv.items.len() {
+        let item = inv.items[i]
+        let lines: Vec<Box> = [text(item.name, body)]
+        if !item.description.is_empty() { lines.push(text(item.description, body)) }
+        let r = standard_line(column(move lines, 0.0), plain(item.quantity), invoice.format_money(code, item.unit_price), line_total(item, code), figure)
+        r.pad = Edges { top: 6.0, bottom: 10.0 }
+        // The totals start with a line of their own.
+        if i + 1 < inv.items.len() { r.border.bottom = 0.5 }
+        r.border_color = N200
+        rows.push(move r)
+    }
+
+    let sum: Vec<Box> = []
+    if !d.billing_details.is_empty() { sum.push(sum_line("Subtotal", invoice.format_money(code, sums.subtotal), body)) }
+    for r in d.billing_details {
+        let name = if r.kind is .Percentage { "${r.label} (${plain(r.value)}% on ${invoice.format_money(code, sums.subtotal)})" } else { r.label.clone() }
+        sum.push(sum_line(name, invoice.format_money(code, r.amount(sums.subtotal) ?? zero), body))
+    }
+    sum.push(sum_line("Total", invoice.format_money(code, sums.total), body))
+    sum.push(sum_line(state, total, bold))
+    let words = text(invoice.amount_in_words(sums.total, code), Ink { color: N600, ..small })
+    words.margin.top = 3.0
+    sum.push(move words)
+    let sum_side = column(move sum, 0.0)
+    sum_side.width = .Share(0.5)
+    let tail: Vec<Box> = [row([move sum_side], 0.0)]
+    tail[0].justify = .End
+
+    if !inv.metadata.payment_information.is_empty() {
+        let info: Vec<Box> = [text("How to pay", bold)]
+        for f in inv.metadata.payment_information { info.push(fact(f.label, f.value, body)) }
+        tail.push(note(move info))
+    }
+    for (name, said) in [("Terms", inv.metadata.terms.clone()), ("Notes", inv.metadata.notes.clone())] {
+        if !said.is_empty() { tail.push(note([text(name, bold), text(said, body)])) }
+    }
+    if company.signature is .Some(url) {
+        let signed = note([picture(url, .Contain, 64.0), text("Signed for ${company.name}", body)])
+        signed.align = .End
+        tail.push(move signed)
+    }
+
+    Sheet {
+        pad: 36.0
+        background: WHITE
+        bar: .Some(parse_color(d.theme.base_color))
+        foot: .Some(Foot { words: "$number · $headline", ink: small })
+        sinks: false
+        head: [row(move top, 0.0), move parties, move owed]
+        table_head: move table_head
+        table_gap: 0.0
+        rows: move rows
+        tail: move tail
+    }
+}
+
+/// A label and its value, the values under each other.
+fn fact(label: str, value: str, ink: Ink) -> Box {
+    let out = pair(label, value, ink, ink, 84.0)
+    out.align = .Start
+    out
+}
+
+fn party(title: str, bold: Ink, name: str, address: str, fields: [invoice.Field], body: Ink) -> Box {
+    let lines: Vec<Box> = [text(title, bold)]
+    if !name.is_empty() { lines.push(text(name, body)) }
+    if !address.is_empty() { lines.push(text(address, body)) }
+    for f in fields { lines.push(pair(f.label, f.value, body, body, 0.0)) }
+    let out = column(move lines, 0.0)
+    out.width = .Share(0.42)
+    out
+}
+
+/// A table line whose numbers all end at the right of their column.
+fn standard_line(move first: Box, qty: str, price: str, total: str, ink: Ink) -> Box {
+    first.width = .Share(0.48)
+    let line: Vec<Box> = [move first]
+    let numbers: [(str, f64); 3] = [(qty.clone(), 0.1), (price.clone(), 0.21), (total.clone(), 0.21)]
+    for (value, share) in numbers {
+        let cell = text(value, Ink { align: .End, ..ink })
+        cell.width = .Share(share)
+        line.push(move cell)
+    }
+    row(move line, 0.0)
+}
+
+fn sum_line(label: str, value: str, ink: Ink) -> Box {
+    let out = spread(label, value, ink, Ink { even_digits: true, ..ink })
+    out.pad = Edges.xy(0.0, 1.5)
+    out.border.top = 0.5
+    out.border_color = N200
+    out
+}
+
+/// A part of the text after the totals.
+fn note(move lines: Vec<Box>) -> Box {
+    let out = column(move lines, 0.0)
+    out.pad.top = 16.0
+    out
+}

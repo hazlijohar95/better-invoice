@@ -587,8 +587,8 @@ fn App.interpret(mut app: App) {
     for storage in [invoice.Storage.Server, invoice.Storage.Local] {
         for d in app.library.papers.rows(storage) { names.insert(d.party.clone()) }
     }
-    // What a new invoice starts with isn't anybody.
-    names.remove(invoice.Invoice.starter("").client_details.name)
+    // The client that new invoices used to start with isn't anybody.
+    names.remove("John Doe")
     app.vault.opened.says = invoice.Reading.of(text, app.library.defaults.company_details.name, names.items_view())
     app.vault.opened.mentions = .Some(invoice.Mentions.of(text))
 }

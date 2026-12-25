@@ -104,6 +104,24 @@ fn empty(picture: str, title: str, text: str, action: str) -> str {
     "<div class=\"empty\">${icon(picture)}<h2>$title</h2><p>${esc(text)}</p>$action</div>"
 }
 
+/// An empty screen that shows with a drawing what will be there.
+fn blank(art: str, title: str, text: str, action: str) -> str {
+    "<div class=\"empty blank\">$art<h2>$title</h2><p>${esc(text)}</p>$action</div>"
+}
+
+/// Rows that stand in for a list while it's loading.
+fn bones(name: str) -> str { "<div class=\"paper-bones\" role=\"status\"><span class=\"unseen\">$name</span><i></i><i></i><i></i><i></i><i></i></div>" }
+
+/// A choice between a few things that are all in view. Each is its value and its name.
+fn segments(event: str, name: str, options: [(str, str)], chosen: str) -> str {
+    let out = "<div class=\"choices\" role=\"radiogroup\" aria-label=\"$name\">"
+    for (value, label) in options {
+        out.push("<label><input type=\"radio\" name=\"$event\" data-input=\"$event\" value=\"$value\"${when(value == chosen, " checked")}>$label</label>")
+    }
+    out.push("</div>")
+    out
+}
+
 fn alert(look: str, title: str, text: str) -> str {
     "<div class=\"alert $look\" role=\"alert\"><strong>$title</strong><p>$text</p></div>"
 }

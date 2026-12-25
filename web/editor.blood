@@ -13,11 +13,11 @@ fn App.editor_view(app: App) -> str {
         }
     }
     let view: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
-    "<div class=\"editor\" data-view=\"$view\"><div class=\"toolbar\">${app.toolbar(form)}</div><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}${app.papers_fold(form)}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
+    "<div class=\"editor\" data-view=\"$view\"><div class=\"form-side\">${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Invoice Items", form.items_view())}${form.extra_fold()}${app.papers_fold(form)}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
 }
 
 fn App.toolbar(app: App, form: Form) -> str {
-    let n = form.issues.len()
+    let n = form.shown_issues().len()
     let out = "<button type=\"button\" class=\"button ${if n > 0 { "danger shake" } else { "secondary" }}\" data-on=\"errors\"${when(n == 0, " disabled")}>${icon("file-alert")}<span>Errors${when(n > 0, " ($n)")}</span></button>"
     out.push(button("outline", "import", "", "${icon("inbox-arrow-down")}<span>Import</span>"))
     let chosen: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
@@ -35,8 +35,9 @@ fn Form.theme_bar(form: Form) -> str {
     }
     let fonts = option("", "Template font", chosen)
     for (_, id, name) in FONTS { fonts.push(option(id, name, chosen)) }
-    let template: str = if theme.template is .Vercel { "vercel" } else { "default" }
-    "<div class=\"theme-bar\"><strong>Invoice Template</strong>${picker("field", "invoiceDetails.theme.font", "Font", fonts)}${picker("field", "invoiceDetails.theme.template", "Template", "${option("default", "Default", template)}${option("vercel", "Minimal", template)}")}</div>"
+    let templates = ""
+    for (template, id, name) in TEMPLATES { templates.push(option(id, name, if theme.template == template { id } else { "" })) }
+    "<div class=\"theme-bar\"><strong>Invoice Template</strong>${picker("field", "invoiceDetails.theme.font", "Font", fonts)}${picker("field", "invoiceDetails.theme.template", "Template", templates)}</div>"
 }
 
 fn picture_field(title: str, kind: invoice.ImageKind, url: Option<str>) -> str {
@@ -59,11 +60,11 @@ fn client_fields(client: invoice.Client, start: str, issues: [invoice.Issue]) ->
 
 fn Form.company_fold(form: Form) -> str {
     let c = form.invoice.company_details
-    fold("id-badge", "Company Details", "<div class=\"pair\">${picture_field("Company Logo", .Logo, c.logo)}${picture_field("Company Signature", .Signature, c.signature)}</div>${party_fields(c, "", form.issues)}")
+    fold("id-badge", "Company Details", "<div class=\"pair\">${picture_field("Company Logo", .Logo, c.logo)}${picture_field("Company Signature", .Signature, c.signature)}</div>${party_fields(c, "", form.shown_issues())}")
 }
 
 fn Form.client_fold(form: Form) -> str {
-    fold("fingerprint", "Client Details", client_fields(form.invoice.client_details, "", form.issues))
+    fold("fingerprint", "Client Details", client_fields(form.invoice.client_details, "", form.shown_issues()))
 }
 
 /// `#abc` as `#aabbcc`, the only form a colour input takes.
@@ -72,33 +73,40 @@ fn long_color(color: str) -> str {
     "#${color[1..2]}${color[1..2]}${color[2..3]}${color[2..3]}${color[3..4]}${color[3..4]}"
 }
 
+fn Form.color_field(form: Form, hint: str) -> str {
+    Input { label: "Theme Color", path: "invoiceDetails.theme.baseColor", value: long_color(form.invoice.invoice_details.theme.base_color), hint: hint.clone(), kind: "color" }.view(form.shown_issues())
+}
+
 fn Form.details_fold(form: Form) -> str {
     let d = form.invoice.invoice_details
+    let issues = form.shown_issues()
     let known = invoice.Currency.find(d.currency) is .Some(_)
     let currencies = when(!known, option(d.currency, d.currency, d.currency))
     for c in invoice.CURRENCIES { currencies.push(option(c.code, "${c.code} – ${c.one} (${c.symbol})", d.currency)) }
     let out = "<label class=\"field\"><span>Currency</span>${picker("field", "invoiceDetails.currency", "Currency", currencies)}${below("", "Currency code for the invoice")}</label>"
-    if d.theme.template is .Default {
-        let mode: str = if d.theme.mode is .Dark { "dark" } else { "light" }
-        out.push("<div class=\"pair\"><label class=\"field\"><span>Dark Mode</span>${picker("field", "invoiceDetails.theme.mode", "Dark mode", "${option("light", "Light", mode)}${option("dark", "Dark", mode)}")}</label>")
-        out.push(Input { label: "Theme Color", path: "invoiceDetails.theme.baseColor", value: long_color(d.theme.base_color), hint: "Works in white mode only", kind: "color" }.view(form.issues))
-        out.push("</div>")
+    match d.theme.template {
+        .Standard => out.push(form.color_field("The bar at the top of each page"))
+        .Default => {
+            let mode: str = if d.theme.mode is .Dark { "dark" } else { "light" }
+            out.push("<div class=\"pair\"><label class=\"field\"><span>Dark Mode</span>${picker("field", "invoiceDetails.theme.mode", "Dark mode", "${option("light", "Light", mode)}${option("dark", "Dark", mode)}")}</label>${form.color_field("Works in white mode only")}</div>")
+        }
+        .Vercel => {}
     }
     out.push("<div class=\"pair\">")
-    out.push(Input { label: "Invoice Prefix", path: "invoiceDetails.prefix", value: d.prefix.clone(), placeholder: "INV-", optional: true }.view(form.issues))
-    out.push(Input { label: "Serial Number", path: "invoiceDetails.serialNumber", value: d.serial_number.clone(), placeholder: "0001" }.view(form.issues))
-    out.push(Input { label: "Invoice Date", path: "invoiceDetails.date", value: d.date.clone(), kind: "date" }.view(form.issues))
-    out.push(Input { label: "Due Date", path: "invoiceDetails.dueDate", value: d.due_date.clone() ?? "", kind: "date", optional: true }.view(form.issues))
+    out.push(Input { label: "Invoice Prefix", path: "invoiceDetails.prefix", value: d.prefix.clone(), placeholder: "INV-", optional: true }.view(issues))
+    out.push(Input { label: "Serial Number", path: "invoiceDetails.serialNumber", value: d.serial_number.clone(), placeholder: "0001" }.view(issues))
+    out.push(Input { label: "Invoice Date", path: "invoiceDetails.date", value: d.date.clone(), kind: "date" }.view(issues))
+    out.push(Input { label: "Due Date", path: "invoiceDetails.dueDate", value: d.due_date.clone() ?? "", kind: "date", optional: true }.view(issues))
     out.push("</div>")
-    out.push(Input { label: "Payment Terms", path: "invoiceDetails.paymentTerms", value: d.payment_terms.clone(), placeholder: "50% of total amount upfront", optional: true }.view(form.issues))
+    out.push(Input { label: "Payment Terms", path: "invoiceDetails.paymentTerms", value: d.payment_terms.clone(), placeholder: "50% of total amount upfront", optional: true }.view(issues))
     out.push("<div class=\"rows\"><strong>Billing Details</strong>")
     let path: str = "invoiceDetails.billingDetails"
     for i in 0..d.billing_details.len() {
         let kind: str = if d.billing_details[i].kind is .Percentage { "percentage" } else { "fixed" }
         out.push("<div class=\"row rate\">")
-        out.push(Input { label: "Label", path: "$path.$i.label", value: d.billing_details[i].label.clone(), placeholder: "Tax/Discount/Other" }.view(form.issues))
+        out.push(Input { label: "Label", path: "$path.$i.label", value: d.billing_details[i].label.clone(), placeholder: "Tax/Discount/Other" }.view(issues))
         out.push("<label class=\"field\"><span>Type</span>${picker("field", "$path.$i.type", "Type", "${option("fixed", "Fixed", kind)}${option("percentage", "Percentage", kind)}")}</label>")
-        out.push(Input { label: "Value", path: "$path.$i.value", value: form.rates[i].clone(), placeholder: "Value", kind: "number" }.view(form.issues))
+        out.push(Input { label: "Value", path: "$path.$i.value", value: form.rates[i].clone(), placeholder: "Value", kind: "number" }.view(issues))
         out.push(icon_button("danger", "remove", "$path.$i", "trash", "Remove this field"))
         out.push("</div>")
     }
@@ -128,7 +136,7 @@ fn Form.items_view(form: Form) -> str {
 
 fn Form.extra_fold(form: Form) -> str {
     let m = form.invoice.metadata
-    fold("file-feather", "Additional Information", "${Input { label: "Notes", path: "metadata.notes", value: m.notes.clone(), placeholder: "Thank you for your business", kind: "area", optional: true }.view(form.issues)}${Input { label: "Terms", path: "metadata.terms", value: m.terms.clone(), placeholder: "Payment is due within 30 days", kind: "area", optional: true }.view(form.issues)}${rows_view("Payment Information", "metadata.paymentInformation", m.payment_information, form.issues)}")
+    fold("file-feather", "Additional Information", "${Input { label: "Notes", path: "metadata.notes", value: m.notes.clone(), placeholder: "Thank you for your business", kind: "area", optional: true }.view(form.shown_issues())}${Input { label: "Terms", path: "metadata.terms", value: m.terms.clone(), placeholder: "Payment is due within 30 days", kind: "area", optional: true }.view(form.shown_issues())}${rows_view("Payment Information", "metadata.paymentInformation", m.payment_information, form.shown_issues())}")
 }
 
 /// The pictures to choose from, with a way to add one.

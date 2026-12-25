@@ -8,6 +8,7 @@ import { all, clear, dayOf, everything, lines, put, remove, save, withDays } fro
 import { syncViewer } from "./viewer.js"
 
 const root = document.getElementById("app")
+document.documentElement.classList.toggle("mac", /Mac|iPhone|iPad/.test(navigator.platform))
 const REPLY = 0
 const FILE = 1
 
@@ -44,7 +45,7 @@ let unsaved = false
 
 function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   const now = Date.now()
-  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, today: dayOf(now), id: crypto.randomUUID() }))
+  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, noon: new Date(now).setHours(12, 0, 0, 0), today: dayOf(now), id: crypto.randomUUID() }))
   const size = withBytes([event], (at, length) => wasm.inv_send(app, at, length)) >>> 0
   if (!size) throw new Error(`The app could not read the event ${name}`)
   const reply = JSON.parse(decoder.decode(read(REPLY, size)))
@@ -230,7 +231,10 @@ function toast(look, title, text) {
   // Shown again so that it's above a dialog opened since.
   if (toasts.matches(":popover-open")) toasts.hidePopover()
   toasts.showPopover()
-  setTimeout(() => box.remove(), look === "bad" ? 8000 : 4000)
+  setTimeout(() => {
+    box.classList.add("leaving")
+    setTimeout(() => box.remove(), 260)
+  }, look === "bad" ? 8000 : 4000)
 }
 
 // Events
@@ -367,15 +371,42 @@ root.addEventListener("cancel", (e) => {
 // Menus open beside their button, inside the window.
 function placeMenu(menu) {
   const button = root.querySelector(`[popovertarget="${CSS.escape(menu.id)}"]`).getBoundingClientRect()
-  const box = menu.getBoundingClientRect()
-  const below = button.bottom + 4 + box.height <= innerHeight
-  menu.style.top = `${Math.max(8, below ? button.bottom + 4 : button.top - 4 - box.height)}px`
-  menu.style.left = `${Math.max(8, Math.min(button.right - box.width, innerWidth - box.width - 8))}px`
+  // Not its rectangle, which is smaller while it's opening.
+  const { offsetWidth: width, offsetHeight: height } = menu
+  const below = button.bottom + 4 + height <= innerHeight
+  menu.style.top = `${Math.max(8, below ? button.bottom + 4 : button.top - 4 - height)}px`
+  menu.style.left = `${Math.max(8, Math.min(button.right - width, innerWidth - width - 8))}px`
+  menu.style.transformOrigin = below ? "top right" : "bottom right"
 }
 
 root.addEventListener("toggle", (e) => {
   if (e.target.matches(".menu") && e.newState === "open") placeMenu(e.target)
 }, true)
+
+// The search opens with ⌘K, and ⌘S saves what the bar says isn't saved. In the search the focus stays
+// in the field, and the arrow keys move through what's found.
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+  const key = e.key.toLowerCase()
+  if (key === "k") {
+    e.preventDefault()
+    if (root.querySelector("dialog.palette")) send("close")
+    else send("search")
+  }
+  if (key === "s" && root.querySelector(".editor")) {
+    e.preventDefault()
+    if (!root.querySelector("dialog[open]")) root.querySelector("[data-save]")?.click()
+  }
+})
+
+root.addEventListener("keydown", (e) => {
+  const search = e.target.dataset?.moves
+  const what = { ArrowDown: "down", ArrowUp: "up", Enter: "enter" }[e.key]
+  if (!search || !what || e.isComposing) return
+  e.preventDefault()
+  send(`${search}.${what}`)
+  root.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" })
+})
 
 // Reordering items: drag the grip, or use the arrow keys on it.
 root.addEventListener("keydown", (e) => {

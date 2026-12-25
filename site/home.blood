@@ -4,16 +4,16 @@ namespace site
 struct Step { name: str, summary: str, figure: str, points: [(str, str); 3] }
 
 /// Where a part of the invoice sits on the sample, as `left top width height` in percent, in each
-/// of the two templates.
-struct Part { name: str, why: str, default: str, minimal: str }
+/// of the templates.
+struct Part { name: str, why: str, standard: str, classic: str, minimal: str }
 
 const PARTS: [Part; 6] = [
-    Part { name: "Number and dates", why: "So both sides can find it, and nobody argues about when it was due.", default: "2 1.6 30 13", minimal: "1 8.4 30 9.6" },
-    Part { name: "Who's billing whom", why: "Names and addresses, plus any extra line you need, like a tax number.", default: "2.4 15 95.2 10.2", minimal: "0.8 18.8 98.4 10.4" },
-    Part { name: "What was done", why: "Quantity and price on every line, so the total can be checked.", default: "2.4 25.8 95.2 31.6", minimal: "0.8 29.4 98.4 34.9" },
-    Part { name: "Tax and total", why: "Subtotal first, then each tax or discount by name.", default: "54 85.8 43.6 7.8", minimal: "50.4 84 49 9.8" },
-    Part { name: "The total in words", why: "A second copy of the number that matters most.", default: "54 93.8 43.6 3.4", minimal: "50.4 95 49 4.2" },
-    Part { name: "How to pay", why: "Bank details on the page, not in a separate email.", default: "2 86.8 32 6.4", minimal: "1 84.4 48 7" },
+    Part { name: "Number and dates", why: "So both sides can find it, and nobody argues about when it was due.", standard: "5.2 8.7 26 6.9", classic: "2 1.6 30 13", minimal: "1 8.4 30 9.6" },
+    Part { name: "Who's billing whom", why: "Names and addresses, plus any extra line you need, like a tax number.", standard: "5.2 17.3 64 6.9", classic: "2.4 15 95.2 10.2", minimal: "0.8 18.8 98.4 10.4" },
+    Part { name: "What was done", why: "Quantity and price on every line, so the total can be checked.", standard: "5.2 31.4 89.6 32.8", classic: "2.4 25.8 95.2 31.6", minimal: "0.8 29.4 98.4 34.9" },
+    Part { name: "Tax and total", why: "Subtotal first, then each tax or discount by name.", standard: "49.2 64.8 45.6 8.2", classic: "54 85.8 43.6 7.8", minimal: "50.4 84 49 9.8" },
+    Part { name: "The total in words", why: "A second copy of the number that matters most.", standard: "49.2 73.2 45.6 1.9", classic: "54 93.8 43.6 3.4", minimal: "50.4 95 49 4.2" },
+    Part { name: "How to pay", why: "Bank details on the page, not in a separate email.", standard: "5.2 76.4 27 5.3", classic: "2 86.8 32 6.4", minimal: "1 84.4 48 7" },
 ]
 
 const QUESTIONS: [(str, str); 7] = [
@@ -188,9 +188,9 @@ fn push_sample(mut b: http.HtmlBuf) {
     section_head(mut b, "02", "pink", "The invoice", "Everything a bookkeeper <mark>looks for</mark>, <span>already in its place.</span>")
     b.raw("<div class='row sample'><ol class='parts'>")
     for p in PARTS {
-        b.raw("<li><button type='button' data-default='${p.default}' data-minimal='${p.minimal}'><b>${p.name}</b><span>${p.why}</span></button></li>")
+        b.raw("<li><button type='button' data-standard='${p.standard}' data-classic='${p.classic}' data-minimal='${p.minimal}'><b>${p.name}</b><span>${p.why}</span></button></li>")
     }
-    b.raw("</ol><div class='desk'><div class='sample-sheet'><img src='/samples/default-geist.svg' width='595' height='842' loading='lazy' alt='A sample invoice from Kertas &amp; Co to Harbour Pine Coffee for ${inv.items.len()} items, with 8% service tax and a total of $total'><i class='finder' aria-hidden='true'></i></div></div></div>")
+    b.raw("</ol><div class='desk'><div class='sample-sheet'><img src='/samples/standard-geist.svg' width='595' height='842' loading='lazy' alt='A sample invoice from Kertas &amp; Co to Harbour Pine Coffee for ${inv.items.len()} items, with 8% service tax and a total of $total'><i class='finder' aria-hidden='true'></i></div></div></div>")
     b.raw("<div class='row pickers'><fieldset><legend>Template</legend>")
     for i in 0..TEMPLATES.len() { push_choice(mut b, "template", TEMPLATES[i].1, TEMPLATES[i].2, i == 0) }
     b.raw("</fieldset><fieldset><legend>Typeface</legend>")

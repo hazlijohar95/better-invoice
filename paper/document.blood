@@ -1,4 +1,5 @@
-/// The two invoice designs, and how they flow over pages.
+/// How an invoice flows over pages, and the two older designs. `standard.blood` is the one that new
+/// invoices start with.
 namespace paper
 
 pub const PAGE_WIDTH: f64 = 595.28
@@ -16,28 +17,46 @@ pub struct Document {
 }
 
 /// What a design hands over: `head` once, `table_head` at the top of the rows on every page, and
-/// `tail` in one piece at the bottom of the last page.
+/// each part of `tail` in one piece after the rows.
 struct Sheet {
     pad: f64
     background: u32
     frame: Option<u32> = .None
+    /// The colour of a bar along the top edge of every page.
+    bar: Option<u32> = .None
+    foot: Option<Foot> = .None
+    /// Puts the last part of `tail` at the bottom of the last page.
+    sinks: bool = true
     head: Vec<Box>
     table_head: Box
     table_gap: f64
     rows: Vec<Box>
-    tail: Box
+    tail: Vec<Box>
+}
+
+/// A line at the bottom of every page: `words` on the left and the page's number on the right.
+struct Foot { words: str, ink: Ink }
+
+fn Foot.numbered(f: Foot, page: u64, pages: u64) -> Box {
+    let out = spread(f.words, "Page $page of $pages", f.ink, f.ink)
+    out.pad.top = 12.0
+    out.border.top = 0.5
+    out.border_color = N200
+    out
 }
 
 /// Lays the invoice out. When `lib.wanted` isn't empty afterwards, load those fonts and call it
 /// again.
-pub fn render(inv: invoice.Invoice, mut lib: Library) -> Document {
+pub fn render(inv: invoice.Invoice, standing: invoice.Standing, mut lib: Library) -> Document {
     lib.wanted.clear()
     let sheet = match inv.invoice_details.theme.template {
+        .Standard => standard_sheet(inv, standing)
         .Default => default_sheet(inv)
         .Vercel => vercel_sheet(inv)
     }
     let inner = PAGE_WIDTH - sheet.pad * 2.0
-    let bottom = PAGE_HEIGHT - sheet.pad
+    let floor = PAGE_HEIGHT - sheet.pad
+    let bottom = if sheet.foot is .Some(f) { floor - f.numbered(1, 1).fit(inner, mut lib).height - 12.0 } else { floor }
     let pages: Vec<Page> = []
     let marks = sheet.blank()
     let y = sheet.pad
@@ -74,15 +93,27 @@ pub fn render(inv: invoice.Invoice, mut lib: Library) -> Document {
         if y > bottom + 0.01 { clipped = true }
     }
 
-    let tail = sheet.tail.fit(inner, mut lib)
-    if y + tail.height > bottom + 0.01 {
-        pages.push(Page { marks: move marks })
-        marks = sheet.blank()
-        y = sheet.pad
-        if y + tail.height > bottom + 0.01 { clipped = true }
+    for i in 0..sheet.tail.len() {
+        let part = sheet.tail[i].fit(inner, mut lib)
+        if y + part.height > bottom + 0.01 {
+            pages.push(Page { marks: move marks })
+            marks = sheet.blank()
+            y = sheet.pad
+            if y + part.height > bottom + 0.01 { clipped = true }
+        }
+        if sheet.sinks && i + 1 == sheet.tail.len() { y = std.num.max(y, bottom - part.height) }
+        sheet.tail[i].draw(part, sheet.pad, y, part.height, lib, mut marks)
+        y += part.height
     }
-    sheet.tail.draw(tail, sheet.pad, std.num.max(y, bottom - tail.height), tail.height, lib, mut marks)
     pages.push(Page { marks: move marks })
+    if sheet.foot is .Some(f) {
+        let count = pages.len()
+        for i in 0..count {
+            let foot = f.numbered(i + 1, count)
+            let fit = foot.fit(inner, mut lib)
+            foot.draw(fit, sheet.pad, floor - fit.height, fit.height, lib, mut pages[i].marks)
+        }
+    }
     Document {
         pages: move pages
         background: sheet.background
@@ -92,9 +123,10 @@ pub fn render(inv: invoice.Invoice, mut lib: Library) -> Document {
     }
 }
 
-/// A new page's background and frame.
+/// A new page's background, bar and frame.
 fn Sheet.blank(s: Sheet) -> Vec<Mark> {
     let out: Vec<Mark> = [.Rect { x: 0.0, y: 0.0, w: PAGE_WIDTH, h: PAGE_HEIGHT, radius: 0.0, color: s.background }]
+    if s.bar is .Some(color) { out.push(.Rect { x: 0.0, y: 0.0, w: PAGE_WIDTH, h: 4.0, radius: 0.0, color }) }
     if s.frame is .Some(color) {
         out.push(.Rect { x: 0.0, y: 0.0, w: PAGE_WIDTH, h: 1.0, radius: 0.0, color })
         out.push(.Rect { x: 0.0, y: PAGE_HEIGHT - 1.0, w: PAGE_WIDTH, h: 1.0, radius: 0.0, color })
@@ -147,6 +179,8 @@ fn body_family(inv: invoice.Invoice, native: Family) -> Family {
             .Geist => .Geist
             .Inter => .Inter
             .JetbrainsMono => .JetbrainsMono
+            .PaperMono => .PaperMono
+            .OpenMono => .OpenMono
         }
     }
 }
@@ -336,7 +370,7 @@ fn default_sheet(inv: invoice.Invoice) -> Sheet {
         table_head: move table_head
         table_gap: 3.0
         rows: move rows
-        tail: move tail
+        tail: [move tail]
     }
 }
 
@@ -496,7 +530,7 @@ fn vercel_sheet(inv: invoice.Invoice) -> Sheet {
         table_head: move table_head
         table_gap: 0.0
         rows: move rows
-        tail: move tail
+        tail: [move tail]
     }
 }
 

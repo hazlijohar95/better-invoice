@@ -13,6 +13,8 @@ pub struct Event {
     /// What kind of failure it was, for one the app can do something about.
     pub code: str = ""
     pub now: i64 = 0
+    /// Midday today where the reader is.
+    pub noon: i64 = 0
     /// `YYYY-MM-DD` where the reader is.
     pub today: str = ""
     /// A fresh random id, for whatever this event may create.
