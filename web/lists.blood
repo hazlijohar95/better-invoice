@@ -132,7 +132,7 @@ fn App.row_view(app: App, r: invoice.Record) -> str {
         .Credit => ""
     }
     let client: str = if d.kind is .Invoice { r.invoice_fields.client_details.name.clone() } else { "${d.kind.title()} · ${r.invoice_fields.client_details.name}" }
-    let actions = "${menu_item("events", key, "priority-medium", "Payments and status")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a><a href=\"/create/invoice?copy=$key\">${icon("versions")}<span>Duplicate</span></a>$next${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to server"))}${menu_item("delete", key, "trash", "Delete $name")}"
+    let actions = "${menu_item("events", key, "priority-medium", "Payments and status")}${menu_item("share", key, "arrow-up-right", "Share link")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a><a href=\"/create/invoice?copy=$key\">${icon("versions")}<span>Duplicate</span></a>$next${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to server"))}${menu_item("delete", key, "trash", "Delete $name")}"
     "<tr data-id=\"$key\"><td class=\"invoice-name\"><a href=\"/edit/$key\">$number</a><small>${esc(client)}</small></td><td>${state_badge(state)}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total())}$left</td><td class=\"number\">${r.invoice_fields.items.len()}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td>${storage_badge(r.storage)}</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
 }
 

@@ -219,7 +219,20 @@ pub struct Record {
     pub events: Vec<Event> = []
     /// Names the last edit. Saving from an older copy is refused.
     pub revision: str = ""
+    /// What follows `LINK` in the address where anyone can see it. None while it isn't shared.
+    pub link: Option<str> = .None
     pub created_day: str = ""
+}
+
+/// The document as someone with its link gets it: what's printed on it, and what happened to it. What
+/// its owner notes down for themselves stays behind, and so does what other programs keep with it.
+pub fn Record.for_others(move r: Record) -> Record {
+    let inv = r.invoice_fields
+    inv.extensions = NOTHING
+    for item in mut inv.items { item.extensions = NOTHING }
+    let events: Vec<Event> = []
+    for e in r.events { events.push(Event { id: "${events.len()}", act: e.act, day: e.day.clone(), amount: e.amount }) }
+    Record { id: "", storage: .Server, invoice_fields: move inv, events: move events }
 }
 
 /// `Invoice INV-0001`.

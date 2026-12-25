@@ -19,7 +19,7 @@ fn App.path(app: App) -> str {
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
-        .Edit(_) | .Missing => ""
+        .Edit(_) | .Shared(_) | .Missing => ""
     }
 }
 
@@ -31,6 +31,7 @@ fn App.address(app: App) -> str {
         .Vault => app.vault.filter.address()
         .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
+        .Shared(link) => "${invoice.LINK}$link"
         _ => app.path()
     }
 }
@@ -46,11 +47,13 @@ fn App.heading(app: App) -> (str, str) {
 }
 
 fn App.title(app: App) -> str {
+    if app.route is .Shared(_) { return app.shared_title() }
     let (_, name) = app.heading()
     "$name - Invoice by Better-Accountant"
 }
 
 fn App.view(app: App) -> str {
+    if app.route is .Shared(_) { return app.shared_view() }
     let (picture, name) = app.heading()
     let main = match app.route {
         .Dashboard => app.dashboard_view()
@@ -59,7 +62,7 @@ fn App.view(app: App) -> str {
         .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
-        .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
+        .Shared(_) | .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
     "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${icon(picture)}$name</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
 }
@@ -197,6 +200,7 @@ fn App.dialog_view(app: App) -> str {
         }
         .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
+        .Share(place) => app.share_dialog(place)
         .DropKey(id) => app.drop_key_dialog(id)
         .DropWebhook(id) => app.drop_webhook_dialog(id)
         .SignOut => if app.library.owned_drafts().is_empty() {

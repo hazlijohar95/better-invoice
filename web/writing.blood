@@ -349,6 +349,13 @@ fn App.store(mut app: App, form: Form, e: Event) -> bool {
 /// Draws the invoice for the preview or a file. Fonts it lacks are fetched first, and the same
 /// event then comes back with the key `again`.
 fn App.draw(mut app: App, what: str) {
+    if app.route is .Shared(_) {
+        let .Some(r) = app.shared.record else { return }
+        let doc = paper.render(r.invoice_fields, r.events, mut app.editor.fonts)
+        let name = r.invoice_fields.file_name("")
+        if !app.lacks_fonts(what) { app.give(doc, what, name) }
+        return
+    }
     let .Some(form) = app.editor.form else { return }
     // The preview also shows an invoice whose names are still to fill in.
     if what == "preview" {
@@ -358,30 +365,36 @@ fn App.draw(mut app: App, what: str) {
         return
     }
     let doc = paper.render(form.whole(), form.events, mut app.editor.fonts)
-    if !app.editor.fonts.wanted.is_empty() {
-        app.commands.push(Command { name: "fonts", key: std.text.join(app.editor.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
-        return
-    }
+    let name = form.invoice.file_name("")
+    let saved = form.saved.clone()
+    if app.lacks_fonts(what) { return }
     app.editor.clipped = doc.clipped
     app.editor.undrawn = doc.undrawn.clone()
     if what != "preview" && !doc.undrawn.is_empty() { app.bad("Some text can't be printed", app.editor.undrawn_text()) }
-    match what {
-        "view-pdf" | "download-pdf" => {
-            app.file = doc.pdf(app.editor.fonts)
-            app.commands.push(Command { name: "pdf", key: what.clone(), value: form.invoice.file_name("pdf") })
-        }
-        "download-bundle" => {
-            let list: Vec<Fetched> = []
-            if form.saved is .Some(place) {
-                for d in app.attached(place.id) { list.push(Fetched { place: paper_place(d).key(), name: d.file_name.clone() }) }
-            }
-            app.file = doc.pdf(app.editor.fonts)
-            app.vault.saving = true
-            app.commands.push(Command { name: "bundle", key: form.invoice.file_name("zip"), value: std.json.encode(Bundle { pdf: form.invoice.file_name("pdf"), documents: move list }), then: "vault.saved" })
-        }
-        _ => {
-            for i in 0..doc.pages.len() { app.pages.push(doc.svg(i, app.editor.fonts, "p$i-")) }
-            app.commands.push(Command { name: if what == "preview" { "show" } else { "png" }, value: form.invoice.file_name("png") })
-        }
+    if what != "download-bundle" { return app.give(doc, what, name) }
+    let list: Vec<Fetched> = []
+    if saved is .Some(place) {
+        for d in app.attached(place.id) { list.push(Fetched { place: paper_place(d).key(), name: d.file_name.clone() }) }
     }
+    app.file = doc.pdf(app.editor.fonts)
+    app.vault.saving = true
+    app.commands.push(Command { name: "bundle", key: "${name}zip", value: std.json.encode(Bundle { pdf: "${name}pdf", documents: move list }), then: "vault.saved" })
+}
+
+/// Fetches the fonts that the last drawing lacked, if any, and has it made again.
+fn App.lacks_fonts(mut app: App, what: str) -> bool {
+    if app.editor.fonts.wanted.is_empty() { return false }
+    app.commands.push(Command { name: "fonts", key: std.text.join(app.editor.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
+    true
+}
+
+/// Hands the pages to the browser, as the preview or as files. `name` ends in the dot before their type.
+fn App.give(mut app: App, doc: paper.Document, what: str, name: str) {
+    if what == "view-pdf" || what == "download-pdf" {
+        app.file = doc.pdf(app.editor.fonts)
+        app.commands.push(Command { name: "pdf", key: what.clone(), value: "${name}pdf" })
+        return
+    }
+    for i in 0..doc.pages.len() { app.pages.push(doc.svg(i, app.editor.fonts, "p$i-")) }
+    app.commands.push(Command { name: if what == "preview" { "show" } else { "png" }, value: "${name}png" })
 }

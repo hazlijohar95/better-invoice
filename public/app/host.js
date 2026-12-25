@@ -83,7 +83,8 @@ const commands = {
     return clear()
   },
   http: request,
-  clip: ({ value }) => navigator.clipboard.writeText(value).then(() => ""),
+  // An address of this site is copied whole.
+  clip: ({ key, value }) => navigator.clipboard.writeText(key === "address" ? location.origin + value : value).then(() => ""),
   image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
   fonts: loadFonts,
   later({ key, value }) {

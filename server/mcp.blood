@@ -266,8 +266,6 @@ fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response nee
             // Whoever saves it in the meantime isn't overwritten.
             let from = if patch.revision.is_empty() { now.revision.clone() } else { patch.revision.clone() }
             let inv = now.invoice_fields.patched(patch.fields)?
-            // Its number and its events belong to the kind it is.
-            if inv.invoice_details.kind != now.invoice_fields.invoice_details.kind { return refuse(422, "invoiceDetails.kind: This can't change once it's saved. Create a new one instead.") }
             change_invoice(who, now.id, invoice.Edited { invoice_fields: move inv, from: .Some(from) }, today)?
         }
         "add_event" => {

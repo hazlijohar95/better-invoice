@@ -15,6 +15,8 @@ pub enum Dialog {
     Events(Entry)
     Move(Place)
     Delete(Place)
+    /// The link where others can see an invoice.
+    Share(Place)
     DropPicture(Place)
     /// Deleting the draft with this name.
     DropDraft(str)
@@ -220,6 +222,7 @@ fn App.confirm(mut app: App, e: Event) {
             app.prompt.busy = true
             app.commands.push(move ask)
         }
+        .Share(_) => app.set_link("POST")
         .DropPicture(place) => {
             let ask = delete_picture(place).then("confirmed", "picture")
             app.prompt.busy = true
@@ -274,11 +277,11 @@ fn App.confirm(mut app: App, e: Event) {
 fn App.on_confirmed(mut app: App, e: Event) {
     app.prompt.busy = false
     let parts = e.key.splitn(" ", 2)
-    let failure: str = match parts[0] { "event" => "Couldn't add this", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
+    let failure: str = match parts[0] { "event" => "Couldn't add this", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "share" => "Could not make the link", "unshare" => "Could not stop sharing", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
         // It may be stored all the same, with only the answer lost.
-        if parts[0] == "event" || parts[0] == "unevent" { app.library.load_server(mut app.commands) }
+        if parts[0] == "event" || parts[0] == "unevent" || parts[0] == "share" || parts[0] == "unshare" { app.library.load_server(mut app.commands) }
         return
     }
     app.prompt.dialog = .None
@@ -289,6 +292,11 @@ fn App.on_confirmed(mut app: App, e: Event) {
                 app.good(if parts[0] == "event" { "Added" } else { "Taken back" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
             }
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(place) }
+        }
+        "share" | "unshare" => {
+            if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }
+            if parts[0] == "unshare" { app.good("Not shared any more", "The link has stopped working.") }
+            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.prompt.dialog = .Share(place.clone()) }
         }
         "delete" => {
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.library.show_deleted(place, mut app.commands) }
