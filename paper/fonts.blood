@@ -2,7 +2,7 @@
 namespace paper
 
 @derive(Copy, Eq)
-pub enum Family { Quicksand, Geist, Inter, JetbrainsMono, GeistMono }
+pub enum Family { Quicksand, Geist, Inter, JetbrainsMono, GeistMono, PaperMono, OpenMono }
 
 @derive(Copy, Eq)
 pub enum Weight { Regular, Medium, SemiBold, Bold }
@@ -24,6 +24,8 @@ pub fn Face.file(f: Face) -> str {
         .Inter => "inter/Inter-$weight.ttf"
         .JetbrainsMono => "jetbrains/JetBrainsMono-Regular.ttf"
         .GeistMono => "geistmono/GeistMono-$weight.ttf"
+        .PaperMono => "papermono/PaperMono-$weight.ttf"
+        .OpenMono => "openmono/OpenMono-$weight.ttf"
     }
 }
 

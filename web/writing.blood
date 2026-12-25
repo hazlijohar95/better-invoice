@@ -43,7 +43,7 @@ fn App.on_editor(mut app: App, e: Event) -> bool {
             let here = if app.route is .Edit(p) { p.storage is .Server && p.id == e.key } else { false }
             if !here || app.editor.form is .Some(_) { return true }
             if e.read<invoice.Record>() is .Some(r) {
-                app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision)
+                app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision, r.standing())
             } else {
                 app.editor.lost = .Some(if e.ok { "This invoice could not be read." } else { e.value.clone() })
             }
@@ -56,15 +56,36 @@ fn App.on_editor(mut app: App, e: Event) -> bool {
         "preview" => app.draw(e.name)
         "view-pdf" | "download-pdf" | "download-png" | "download-bundle" => {
             if e.name == "download-bundle" && app.vault.saving { return true }
+            app.try_out()
             app.draw(e.name)
             let changed = if app.editor.form is .Some(form) { form.issues.is_empty() && (form.saved is .None || form.unsaved()) } else { false }
             if e.name != "view-pdf" && changed && e.key != "again" { app.save(e) }
         }
-        "save" => app.save(e)
+        "save" => {
+            app.try_out()
+            app.save(e)
+        }
         "saved" => app.on_saved(e)
         _ => return false
     }
     true
+}
+
+/// Notes that the invoice is meant to be finished, so whatever it lacks is pointed out from now on.
+fn App.try_out(mut app: App) {
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    form.tried = true
+    app.editor.form = .Some(move form)
+}
+
+/// The fields that have both a label and a value. Settings keeps half-filled ones too, and an invoice
+/// can't be drawn with those.
+fn whole_fields(fields: [invoice.Field]) -> Vec<invoice.Field> {
+    let out: Vec<invoice.Field> = []
+    for f in fields {
+        if !f.label.is_empty() && !f.value.is_empty() { out.push(f.clone()) }
+    }
+    out
 }
 
 /// Starts the form once everything it's filled from has arrived.
@@ -75,31 +96,32 @@ fn App.settle(mut app: App) {
         let inv = invoice.Invoice.starter(app.today)
         let company = app.library.defaults.company_details
         let client = app.library.defaults.client_details
-        if !company.name.is_empty() {
-            inv.company_details = invoice.Company { name: company.name.clone(), address: company.address.clone(), metadata: company.metadata.clone() }
-        }
-        if !client.name.is_empty() { inv.client_details = client.clone() }
+        inv.company_details = invoice.Company { name: company.name.clone(), address: company.address.clone(), metadata: whole_fields(company.metadata) }
+        inv.client_details = invoice.Client { name: client.name.clone(), address: client.address.clone(), metadata: whole_fields(client.metadata) }
         let numbered = inv.numbered_after(app.library.records())
         if app.library.records_missing() {
             numbered.invoice_details.serial_number = ""
             app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
         }
-        app.edit(move numbered, .None, "")
+        app.edit(move numbered, .None, "", .Owed)
     }
     let here: Option<Place> = if app.route is .Edit(place) && place.storage is .Local { .Some(place.clone()) } else { .None }
     if here is .Some(place) && !(app.library.local.state is .Waiting) {
         if app.library.find(place) is .Some(r) {
             let inv = r.invoice_fields.clone()
             let revision = r.revision.clone()
-            app.edit(move inv, here, revision)
+            let standing = r.standing()
+            app.edit(move inv, here, revision, move standing)
         } else {
             app.editor.lost = .Some("Invoice not found! Please try again later.")
         }
     }
 }
 
-fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str) {
-    app.editor.form = .Some(Form.open(move inv, saved, revision, app.fresh))
+fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str, move standing: invoice.Standing) {
+    let form = Form.open(move inv, saved, revision, app.fresh)
+    form.standing = move standing
+    app.editor.form = .Some(move form)
     app.commands.push(redraw("0"))
 }
 
@@ -118,6 +140,11 @@ fn App.on_saved(mut app: App, e: Event) {
             form.from = .Some(r.revision.clone())
             form.revision = app.fresh.clone()
             form.kept = form.sent
+            // It may have been marked as paid or refunded somewhere else in the meantime.
+            if form.standing != r.standing() {
+                form.standing = r.standing()
+                app.commands.push(redraw("0"))
+            }
         }
         app.editor.form = .Some(move form)
     }
@@ -176,11 +203,14 @@ fn App.store(mut app: App, form: Form, e: Event) -> bool {
 /// event then comes back with the key `again`.
 fn App.draw(mut app: App, what: str) {
     let .Some(form) = app.editor.form else { return }
-    if !form.issues.is_empty() {
-        if what != "preview" { app.prompt.dialog = .Errors }
+    // The preview also shows an invoice whose names are still to fill in.
+    if what == "preview" {
+        if !form.mistakes().is_empty() { return }
+    } else if !form.issues.is_empty() {
+        app.prompt.dialog = .Errors
         return
     }
-    let doc = paper.render(form.invoice, mut app.editor.fonts)
+    let doc = paper.render(form.invoice, form.standing, mut app.editor.fonts)
     if !app.editor.fonts.wanted.is_empty() {
         app.commands.push(Command { name: "fonts", key: std.text.join(app.editor.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
         return

@@ -7,6 +7,8 @@ pub struct Form {
     pub key: str = ""
     /// Where the invoice is already saved, if it is.
     pub saved: Option<Place> = .None
+    /// Whether the stored invoice is paid.
+    pub standing: invoice.Standing = .Owed
     /// The stored revision these edits are made to, or none to replace whatever is stored.
     pub from: Option<str> = .None
     /// The name of the next save. A save that's tried again keeps it, so it's stored once.
@@ -20,6 +22,8 @@ pub struct Form {
     /// The value of each billing row as typed, which may not be a number yet.
     pub rates: Vec<str> = []
     pub issues: Vec<invoice.Issue> = []
+    /// Saving or downloading was tried, so what's still to fill in counts as wrong.
+    pub tried: bool = false
     pub saving: bool = false
 }
 
@@ -70,6 +74,20 @@ fn Form.check(mut form: Form) {
     }
 }
 
+/// The issues that are mistakes, and not just a name that's still to fill in.
+fn Form.mistakes(form: Form) -> Vec<invoice.Issue> {
+    let inv = form.invoice
+    let out: Vec<invoice.Issue> = []
+    for i in form.issues {
+        let blank = (i.path == "companyDetails.name" && inv.company_details.name.is_empty()) || (i.path == "clientDetails.name" && inv.client_details.name.is_empty())
+        if !blank { out.push(i.clone()) }
+    }
+    out
+}
+
+/// The issues to point out.
+fn Form.shown_issues(form: Form) -> Vec<invoice.Issue> { if form.tried { form.issues.clone() } else { form.mistakes() } }
+
 /// The row number and the rest: `2.label` is `(2, "label")`.
 fn row_of(rest: str) -> Option<(u64, str)> {
     let parts = rest.splitn(".", 2)
@@ -112,12 +130,27 @@ fn font_of(name: str) -> Option<invoice.BodyFont> {
     .None
 }
 
-const FONTS: [(invoice.BodyFont, str, str); 4] = [
+const FONTS: [(invoice.BodyFont, str, str); 6] = [
     (.Quicksand, "quicksand", "Quicksand"),
     (.Geist, "geist", "Geist"),
     (.Inter, "inter", "Inter"),
     (.JetbrainsMono, "jetbrainsmono", "JetBrains Mono"),
+    (.PaperMono, "papermono", "Paper Mono"),
+    (.OpenMono, "openmono", "OpenMono"),
 ]
+
+const TEMPLATES: [(invoice.Template, str, str); 3] = [
+    (.Standard, "standard", "Standard"),
+    (.Default, "default", "Classic"),
+    (.Vercel, "vercel", "Minimal"),
+]
+
+fn template_of(name: str) -> invoice.Template {
+    for (template, id, _) in TEMPLATES {
+        if id == name { return template }
+    }
+    .Standard
+}
 
 pub fn Form.set(mut form: Form, path: str, value: str) {
     match path {
@@ -129,7 +162,7 @@ pub fn Form.set(mut form: Form, path: str, value: str) {
         "invoiceDetails.paymentTerms" => { form.invoice.invoice_details.payment_terms = value.clone() }
         "invoiceDetails.theme.baseColor" => { form.invoice.invoice_details.theme.base_color = value.clone() }
         "invoiceDetails.theme.mode" => { form.invoice.invoice_details.theme.mode = if value == "dark" { .Dark } else { .Light } }
-        "invoiceDetails.theme.template" => { form.invoice.invoice_details.theme.template = if value == "vercel" { .Vercel } else { .Default } }
+        "invoiceDetails.theme.template" => { form.invoice.invoice_details.theme.template = template_of(value) }
         "invoiceDetails.theme.font" => { form.invoice.invoice_details.theme.font = font_of(value) }
         "metadata.notes" => { form.invoice.metadata.notes = value.clone() }
         "metadata.terms" => { form.invoice.metadata.terms = value.clone() }

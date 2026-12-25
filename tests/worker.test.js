@@ -197,3 +197,22 @@ test("documents are changed together and found by their text in Postgres", async
   assert.equal((await remove("ada", "one")).status, 204)
   assert.equal((await db.query("SELECT * FROM document_texts")).rows.length, 0)
 })
+
+test("a status set from an older copy doesn't replace a payment", async () => {
+  await db.query("INSERT INTO invoices(id, user_id, status, document, revision, created_at, updated_at) VALUES('a', 'ada', 'pending', $1, 'r', 1, 1)", [
+    JSON.stringify({ companyDetails: { name: "Acme" }, clientDetails: { name: "One" }, invoiceDetails: {}, items: [], metadata: {} }),
+  ])
+  const set = async (status, paidAt, from) =>
+    (await worker.dispatchFetch(`${SITE}/api/invoices/a/status`, {
+      method: "PUT",
+      headers: { Cookie: "invoicely_session=ada", "Content-Type": "application/json" },
+      body: JSON.stringify({ status, paidAt, from }),
+    })).status
+  const pending = { status: "pending", paidAt: null }
+  assert.equal(await set("success", DAY, pending), 200)
+  assert.equal(await set("success", DAY, pending), 200)
+  assert.equal(await set("success", 2 * DAY, pending), 409)
+  const { rows } = await db.query("SELECT status, paid_at FROM invoices WHERE id = 'a'")
+  assert.deepEqual([rows[0].status, Number(rows[0].paid_at)], ["success", DAY])
+  assert.equal(await set("pending", null, { status: "success", paidAt: DAY }), 200)
+})

@@ -4,6 +4,8 @@ namespace web
 pub enum Dialog {
     None
     Errors
+    /// Looking for anything. `find` is what's typed and `page` the result that's picked out.
+    Search
     Import
     /// Adding or editing the item in `draft`.
     Item
@@ -11,8 +13,8 @@ pub enum Dialog {
     Pick(invoice.ImageKind)
     /// Drawing a signature; it's then added to the pictures.
     Draw
-    /// The new status chosen so far, and why it was refused.
-    Status(Place, invoice.Status, str)
+    /// The new status and day of payment chosen so far, and why they were refused.
+    Status { place: Place, status: invoice.Status, day: str, refused: str }
     Move(Place)
     Delete(Place)
     DropPicture(Place)
@@ -99,15 +101,20 @@ fn App.on_prompt(mut app: App, e: Event) {
         "status" | "transfer" | "delete" | "picture" => {
             let place = place_of(e.key) ?? { return }
             match e.name {
-                "status" => { if app.library.find(place) is .Some(r) { app.prompt.dialog = .Status(place.clone(), r.status, "") } }
+                "status" => { if app.library.find(place) is .Some(r) { app.prompt.dialog = .Status { place: place.clone(), status: r.status, day: r.paid_day.clone() ?? app.today, refused: "" } } }
                 "transfer" => { app.prompt.dialog = .Move(place.clone()) }
                 "delete" => { app.prompt.dialog = .Delete(place.clone()) }
                 _ => { app.prompt.dialog = .DropPicture(place.clone()) }
             }
         }
         "status.field" => {
-            if app.prompt.dialog is .Status(place, _, _) && invoice.Status.parse(e.value) is .Some(s) {
-                app.prompt.dialog = .Status(place.clone(), s, "")
+            if app.prompt.dialog is .Status { place, day, .. } && invoice.Status.parse(e.value) is .Some(s) {
+                app.prompt.dialog = .Status { place: place.clone(), status: s, day: day.clone(), refused: "" }
+            }
+        }
+        "status.day" => {
+            if app.prompt.dialog is .Status { place, status, .. } {
+                app.prompt.dialog = .Status { place: place.clone(), status, day: e.value.clone(), refused: "" }
             }
         }
         "copy" => {
@@ -210,20 +217,28 @@ fn App.upload(mut app: App, e: Event) {
     app.commands.push(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
 }
 
+/// What's wrong with a day of payment.
+fn day_problem(day: str, today: str) -> str {
+    if !invoice.is_day(day) { return "Choose the day it was paid" }
+    if std.text.cmp(day, today) is .Greater { "The payment can't be after today" } else { "" }
+}
+
 /// The main button of the open dialog.
 fn App.confirm(mut app: App, e: Event) {
     if app.prompt.busy { return }
     match app.prompt.dialog {
-        .Status(place, status, _) => {
+        .Status { place, status, day, .. } => {
             let r = (app.library.find(place) ?? { return }).to_owned()
             let at = place.clone()
             let new = status
-            if r.status == new {
-                app.prompt.dialog = .Status(move at, new, invoice.SAME_STATUS)
+            let paid = day.clone()
+            if new is .Success && !day_problem(paid, app.today).is_empty() { return }
+            if r.status == new && (!(new is .Success) || r.paid_day == .Some(paid.clone())) {
+                app.prompt.dialog = .Status { place: move at, status: new, day: move paid, refused: invoice.SAME_STATUS }
                 return
             }
             app.prompt.busy = true
-            app.commands.push(save_status(move r, new, e.now, e.id).then("confirmed", "status"))
+            app.commands.push(save_status(move r, new, e.instant_on(paid), e.now, e.id).then("confirmed", "status"))
         }
         .Move(place) => {
             let r = (app.library.find(place) ?? { return }).to_owned()
@@ -272,8 +287,12 @@ fn App.on_confirmed(mut app: App, e: Event) {
     let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
-        // So that trying again starts from what the other tab stored.
-        if e.code == invoice.CHANGED { app.load_local() }
+        // Trying again starts from what was stored somewhere else, so the dialog closes until that shows.
+        if e.code == invoice.CHANGED {
+            app.prompt.dialog = .None
+            app.load_local()
+            app.library.load_server(mut app.commands)
+        }
         return
     }
     app.prompt.dialog = .None

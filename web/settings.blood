@@ -57,11 +57,7 @@ fn setting(title: str, text: str, control: str) -> str {
 }
 
 fn App.theme_setting(app: App) -> str {
-    let choices = ""
-    for (value, name) in THEMES {
-        choices.push("<label><input type=\"radio\" name=\"theme\" data-input=\"theme\" value=\"$value\"${when(value == app.theme, " checked")}>$name</label>")
-    }
-    setting("Theme", "How the app looks in this browser. Your invoices have their own theme.", "<div class=\"choices\" role=\"radiogroup\" aria-label=\"Theme\">$choices</div>")
+    setting("Theme", "How the app looks in this browser. Your invoices have their own theme.", segments("theme", "Theme", THEMES, app.theme))
 }
 
 fn App.account_settings(app: App) -> str {

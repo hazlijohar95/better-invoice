@@ -303,14 +303,24 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }
 }
 
-/// Changes the status. No record when it already was `status`, or there's no such invoice.
-fn set_status(who: Caller, id: str, status: invoice.Status) -> Asked<Changed> needs { sql.Db } fails { sql.Error } {
-    let paid_at: Option<i64> = if status is .Success { .Some(who.now) } else { .None }
-    let name = status.name()
+/// Changes the status, or the day of a payment. No record when that's what it already was, when it was
+/// changed since `new.from`, or when there's no such invoice.
+fn set_status(who: Caller, id: str, new: invoice.NewStatus) -> Asked<Changed> needs { sql.Db } fails { sql.Error } {
+    let paid_at: Option<i64> = if new.status is .Success { .Some(new.paid_at ?? who.now) } else { .None }
+    let name = new.status.name()
+    let unchanged = if new.from is .Some(from) {
+        // The new status may be stored already, when its answer was lost.
+        sql"((status = ${from.status.name()} AND paid_at IS NOT DISTINCT FROM ${from.paid_at})
+            OR (status = $name AND paid_at IS NOT DISTINCT FROM $paid_at))"
+    } else if new.status is .Success && new.paid_at is .Some(at) {
+        sql"(status <> $name OR paid_at IS NULL OR paid_at <> $at)"
+    } else {
+        sql"status <> $name"
+    }
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET status = $name, paid_at = $paid_at, updated_at = ${who.now}
-        WHERE user_id = ${who.id()} AND id = $id AND status <> $name RETURNING ${sql.frag(PLAIN)}")
+        WHERE user_id = ${who.id()} AND id = $id AND $unchanged RETURNING ${sql.frag(PLAIN)}")
     let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }

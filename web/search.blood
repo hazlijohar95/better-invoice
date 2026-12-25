@@ -1,0 +1,99 @@
+/// The search over everything, which opens with ⌘K on any screen: the app's own screens, the saved
+/// invoices and the vault's documents. All of it is in memory already, so each key answers at once.
+namespace web
+
+/// Something that was found, and the address it opens.
+struct Hit { group: str, picture: str, name: str, detail: str, address: str }
+
+/// How many of one kind are listed.
+const HITS: u64 = 6
+
+fn has_all(text: str, words: [str]) -> bool {
+    let all = std.text.lower(text)
+    for word in words { if !all.contains(word) { return false } }
+    true
+}
+
+fn App.hits(app: App) -> Vec<Hit> {
+    let words = invoice.search_words(app.prompt.find)
+    let out: Vec<Hit> = []
+    for (address, picture, name) in PLACES {
+        if has_all(name, words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: "", address: address.clone() }) }
+    }
+    if !words.is_empty() {
+        for (section, address, picture, name) in SECTIONS {
+            if section != Section.General && has_all("settings $name", words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: "Settings", address: address.clone() }) }
+        }
+    }
+    let rows = app.library.records()
+    rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
+    let count: u64 = 0
+    for r in rows {
+        if count == HITS { break }
+        let client = r.invoice_fields.client_details.name.clone()
+        if !has_all("${r.invoice_fields.number()} $client ${r.status.name()}", words) { continue }
+        out.push(Hit { group: "Invoices", picture: "receipt", name: r.invoice_fields.number(), detail: move client, address: "/edit/${r.storage.name()}/${r.id}" })
+        count += 1
+    }
+    // The vault has a search of its own, so its documents only show up once they're looked for.
+    if words.is_empty() { return out }
+    count = 0
+    for storage in [invoice.Storage.Server, invoice.Storage.Local] {
+        for d in app.library.papers.rows(storage) {
+            if count == HITS { break }
+            if !has_words(d, words) { continue }
+            out.push(Hit { group: "Documents", picture: "file", name: d.name(), detail: d.party.clone(), address: "/vault/file/${paper_place(d).key()}" })
+            count += 1
+        }
+    }
+    out
+}
+
+fn App.search_view(app: App) -> str {
+    let hits = app.hits()
+    let at = app.prompt.page
+    let list = ""
+    let group = ""
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.group != group {
+            group = h.group.clone()
+            list.push("<li class=\"hit-group\" role=\"presentation\">$group</li>")
+        }
+        list.push("<li id=\"hit-$i\" class=\"hit\" role=\"option\" aria-selected=\"${if i == at { "true" } else { "false" }}\" data-on=\"search.open\" data-key=\"${esc(h.address)}\">${icon(h.picture)}<span>${esc(h.name)}</span><small>${esc(h.detail)}</small></li>")
+    }
+    if hits.is_empty() { list.push("<li class=\"hit-none\" role=\"presentation\">Nothing matches “${esc(app.prompt.find)}”</li>") }
+    "<dialog class=\"modal palette\" data-modal data-id=\"search\" aria-label=\"Search\"><label class=\"palette-field\">${icon("search")}<input type=\"search\" autofocus autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"true\" aria-controls=\"hits\" aria-autocomplete=\"list\"${when(!hits.is_empty(), " aria-activedescendant=\"hit-$at\"")} aria-label=\"Search invoices, documents and screens\" placeholder=\"Search invoices, documents and screens\" data-input=\"search.text\" data-moves=\"search\" value=\"${esc(app.prompt.find)}\"></label><ul id=\"hits\" role=\"listbox\" aria-label=\"Results\">$list</ul><footer class=\"palette-foot\"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span><span><kbd>esc</kbd> to close</span></footer></dialog>"
+}
+
+fn App.on_search(mut app: App, e: Event) {
+    match e.name {
+        // Not over another dialog, which may be in the middle of something.
+        "search" => {
+            if !(app.prompt.dialog is .None) { return }
+            app.prompt.dialog = .Search
+            app.prompt.find = ""
+            app.prompt.page = 0
+        }
+        "search.text" => {
+            app.prompt.find = e.value.clone()
+            app.prompt.page = 0
+        }
+        "search.down" | "search.up" => {
+            let count = app.hits().len()
+            if count == 0 { return }
+            app.prompt.page = (app.prompt.page + if e.name == "search.down" { 1 } else { count - 1 }) % count
+        }
+        "search.enter" => {
+            let hits = app.hits()
+            if app.prompt.dialog is .Search && app.prompt.page < hits.len() { app.jump(hits[app.prompt.page].address) }
+        }
+        "search.open" => app.jump(e.key)
+        _ => {}
+    }
+}
+
+fn App.jump(mut app: App, address: str) {
+    app.prompt.dialog = .None
+    app.visit(address)
+}

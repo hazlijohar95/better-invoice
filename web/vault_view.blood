@@ -5,7 +5,7 @@ namespace web
 fn file_icon(d: invoice.Document) -> str {
     let look: str = match d.format.group() {
         .Some(.Pdf) => "red"
-        .Some(.Sheets) => if d.format is .Csv { "purple" } else { "green" }
+        .Some(.Sheets) => "green"
         .Some(.Documents) => "blue"
         .Some(.Images) => if d.format is .Png { "yellow" } else { "rose" }
         .None => "gray"
@@ -157,9 +157,7 @@ fn App.vault_view(app: App) -> str {
     let waiting = app.library.me is .Waiting
 
     let out = "<div class=\"vault${when(!v.chosen.is_empty(), " choosing")}\"><div class=\"vault-top\"><p>${app.vault_holds()}</p>"
-    if v.chosen.is_empty() {
-        out.push(upload_button("white", waiting))
-    } else {
+    if !v.chosen.is_empty() {
         let types = option("", "Set type…", "")
         for (value, name) in invoice.CATEGORIES { types.push(option(value, name, "")) }
         out.push("<div class=\"vault-chosen\" role=\"toolbar\" aria-label=\"Selected documents\">${picker("vault.type", "", "Set the type of the selected documents", types)}<button type=\"button\" class=\"button secondary\" data-on=\"vault.save\" data-key=\"\"${when(v.saving, " disabled")}>${icon(if v.saving { "loader-circle" } else { "download" })}Download</button>${button("secondary", "vault.delete", "", "${icon("trash")}Delete")}${icon_button("ghost", "vault.unpick", "", "x", "Clear the selection")}</div>")
@@ -190,11 +188,11 @@ fn App.vault_view(app: App) -> str {
         }
         out.push(pager("vault.page", start, end, rows.len()))
     } else if !app.papers_settled() {
-        out.push("<div class=\"paper-bones\" aria-label=\"Loading documents\"><i></i><i></i><i></i><i></i><i></i></div>")
+        out.push(bones("Loading documents…"))
     } else if v.filter.narrows() {
         out.push(empty("search", "No results found", "No document matches these filters.", button("secondary", "vault.unfilter", "clear", "${icon("refresh-cw")}Reset Filters")))
     } else {
-        out.push(empty("vault", "Your vault is empty", "Keep receipts, statements and contracts beside your invoices. Drop files anywhere on this page, or choose them.", upload_button("", waiting)))
+        out.push(blank(vault_art(), "Your vault is empty", "Keep receipts, statements and contracts beside your invoices. Drop files anywhere on this page, or choose them.", upload_button("", waiting)))
     }
     out.push("</section></div>")
     out

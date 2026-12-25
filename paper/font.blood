@@ -13,6 +13,8 @@ pub struct Font {
     priv glyf: Table
     priv loca: Table
     priv hmtx: Table
+    /// The other forms the font has for some glyphs. Empty when it has none.
+    priv gsub: Table
     priv long_loca: bool
     priv metric_count: u64
     pub glyph_count: u64
@@ -79,6 +81,7 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
     Font {
         data: move data
         cmap: chosen
+        gsub: find_table(data, "GSUB")
         glyf, loca, hmtx, long_loca, metric_count, glyph_count
         units: units.to_f64()
         ascent, descent
@@ -123,6 +126,47 @@ pub fn Font.glyph(f: Font, c: u32) -> u64 {
         }
     }
     if found < f.glyph_count { found } else { 0 }
+}
+
+/// The form of a digit that's as wide as the other digits, which fonts list under `tnum`, or the same
+/// glyph when the font has no such form.
+pub fn Font.even_digit(f: Font, glyph: u64) -> u64 {
+    if f.gsub.len == 0 { return glyph }
+    let d = f.data.view_of()
+    let features = f.gsub.at + u16_at(d, f.gsub.at + 6)
+    let lookups = f.gsub.at + u16_at(d, f.gsub.at + 8)
+    for i in 0..u16_at(d, features) {
+        let entry = features + 2 + i * 6
+        if u32_at(d, entry) != 0x746e756d { continue }
+        let feature = features + u16_at(d, entry + 4)
+        for k in 0..u16_at(d, feature + 2) {
+            let lookup = lookups + u16_at(d, lookups + 2 + u16_at(d, feature + 4 + k * 2) * 2)
+            // Type 1 swaps one glyph for another.
+            if u16_at(d, lookup) != 1 { continue }
+            for s in 0..u16_at(d, lookup + 4) {
+                let table = lookup + u16_at(d, lookup + 6 + s * 2)
+                let .Some(at) = covered(d, table + u16_at(d, table + 2), glyph) else { continue }
+                let found = if u16_at(d, table) == 1 { (glyph + u16_at(d, table + 4)) & 0xffff } else { u16_at(d, table + 6 + at * 2) }
+                if found < f.glyph_count { return found }
+            }
+        }
+    }
+    glyph
+}
+
+/// A glyph's place in a coverage table: a list of glyphs, or of ranges of them.
+fn covered(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let ranges = u16_at(d, at) == 2
+    for i in 0..u16_at(d, at + 2) {
+        if ranges {
+            let range = at + 4 + i * 6
+            let first = u16_at(d, range)
+            if glyph >= first && glyph <= u16_at(d, range + 2) { return .Some(u16_at(d, range + 4) + glyph - first) }
+        } else if u16_at(d, at + 4 + i * 2) == glyph {
+            return .Some(i)
+        }
+    }
+    .None
 }
 
 /// How far a glyph moves the pen, as a fraction of the font size.

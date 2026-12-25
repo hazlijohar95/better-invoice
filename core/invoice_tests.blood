@@ -13,6 +13,7 @@ test "serials keep their padding and the text around them" {
 
 fn record(id: str, status: Status, created: i64) -> Record {
     let inv = Invoice.starter("2026-12-01")
+    inv.client_details.name = "John Doe"
     inv.items.push(Item { name: "Work", quantity: decimal.Decimal.ONE, unit_price: decimal.Decimal.ONE_HUNDRED })
     Record { id: id.clone(), storage: .Local, status, invoice_fields: move inv, created_at: created }
 }
@@ -41,14 +42,26 @@ test "an invoice saved by invoicely still loads" {
 
 test "issues name the field that's wrong" {
     let inv = Invoice.starter("2026-02-30")
-    inv.company_details.name = ""
+    inv.client_details.name = "B"
     inv.company_details.logo = .Some("https://example.com/pixel.png")
     inv.client_details.metadata.push(Field { label: "", value: "x" })
     inv.items.push(Item { name: "", quantity: decimal.Decimal.ZERO })
     let paths: Vec<str> = []
     for i in inv.issues() { paths.push(i.path.clone()) }
     assert std.text.join(paths, " ") == "companyDetails.name companyDetails.logo clientDetails.metadata.0.label invoiceDetails.date items.0.name items.0.quantity"
-    assert Invoice.starter("2026-12-24").issues().is_empty()
+}
+
+test "a new invoice lacks only the two names" {
+    let inv = Invoice.starter("2026-12-24")
+    assert inv.issues().len() == 2
+    inv.company_details.name = "A"
+    inv.client_details.name = "B"
+    assert inv.issues().is_empty()
+}
+
+test "an invoice that doesn't name its template keeps the one it was drawn in" {
+    assert Invoice.starter("2026-12-24").invoice_details.theme.template is .Standard
+    assert std.json.decode<Theme>("{}")?.template is .Default
 }
 
 test "a file name can't hold a path" {
@@ -90,4 +103,17 @@ test "the server's copy wins a merge" {
     let out = merge_records([move local, move only], [move server])
     assert out.len() == 2
     assert out[0].id == "2" && out[1].status is .Success
+}
+
+test "every typeface keeps the name it's saved under" {
+    for (font, name) in [
+        (BodyFont.Quicksand, "quicksand"),
+        (BodyFont.Geist, "geist"),
+        (BodyFont.Inter, "inter"),
+        (BodyFont.JetbrainsMono, "jetbrainsmono"),
+        (BodyFont.PaperMono, "papermono"),
+        (BodyFont.OpenMono, "openmono"),
+    ] {
+        assert std.json.encode(font) == "\"$name\""
+    }
 }

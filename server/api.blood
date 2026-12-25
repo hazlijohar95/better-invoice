@@ -184,9 +184,11 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
         }
         .SetStatus => {
             let who = caller(req)?
-            let found = set_status(who, id, req.json<invoice.NewStatus>()?.status)?.known()?
+            let new = req.json<invoice.NewStatus>()?
+            let found = set_status(who, id, new)?.known()?
             if found.record is .Some(row) { return saved(200, row) }
-            if found.exists { refuse(400, invoice.SAME_STATUS) } else { refuse(404, NO_INVOICE) }
+            if !found.exists { return refuse(404, NO_INVOICE) }
+            if new.from is .Some(_) { changed() } else { refuse(400, invoice.SAME_STATUS) }
         }
         .DeleteInvoice => {
             let found = delete_invoice(caller(req)?, id)?.known()?

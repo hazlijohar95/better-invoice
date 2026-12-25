@@ -2,7 +2,7 @@
 namespace web
 
 fn App.dashboard_view(app: App) -> str {
-    let out = "<div class=\"page-body dashboard\"><header class=\"dash-head\"><div><h1>Dashboard</h1><p>Collections, outstanding invoices, and client activity.</p></div>${button("outline", "refresh", "", "${icon("file-refresh")}Refresh")}<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a></header>"
+    let out = "<div class=\"page-body dashboard\">"
     let trouble = app.trouble()
     if !trouble.is_empty() { out.push(alert("warn", "Some invoice data is unavailable", trouble)) }
     if !app.library.records_settled() {
@@ -12,7 +12,7 @@ fn App.dashboard_view(app: App) -> str {
     let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
-            empty("dashboard", "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
+            blank(figures_art(), "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
         } else {
             empty("dashboard", "Your overview is unavailable", "Refresh to load your financial overview.", "")
         })
@@ -24,13 +24,13 @@ fn App.dashboard_view(app: App) -> str {
     for s in sets { currencies.push(option(s.currency, s.currency, sets[at].currency)) }
     let f = sets[at]
     out.push("<div class=\"dash-controls\"><span>${plural(f.invoice_count, "invoice", "invoices")}</span>${picker("currency", "", "Currency", currencies)}</div><dl class=\"cards\">")
-    out.push(card("Collected", f.currency, f.collected, f.collected_count, "All time"))
-    out.push(card("Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))
-    out.push(card("Overdue", f.currency, f.overdue, f.overdue_count, "Past due or expired"))
+    out.push(card("", "Collected", f.currency, f.collected, f.collected_count, "All time"))
+    out.push(card("", "Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))
+    out.push(card(if f.overdue_count > 0 { "late" } else { "" }, "Overdue", f.currency, f.overdue, f.overdue_count, "Past due or expired"))
     out.push("</dl>")
     if f.uncounted > 0 { out.push(alert("warn", "Some totals are too large", "${plural(f.uncounted, "invoice is", "invoices are")} left out of these amounts.")) }
     let months: str = if app.months == 12 { "12" } else { "6" }
-    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Monthly trends</h2><span>${esc(f.currency)}</span>${picker("months", "", "Trend period", "${option("6", "Last 6 months", months)}${option("12", "Last 12 months", months)}")}</header><p class=\"note\">Billed amounts follow the invoice date. Collected amounts follow the payment date. The period only applies to this chart.</p>")
+    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Monthly trends</h2><span>${esc(f.currency)}</span>${segments("months", "Trend period", [("6", "6 months"), ("12", "12 months")], months)}</header><p class=\"note\">Billed amounts follow the invoice date. Collected amounts follow the payment date. The period only applies to this chart.</p>")
     out.push(chart(f))
     if f.undated_count > 0 {
         out.push("<p class=\"note\">${plural(f.undated_count, "paid invoice has", "paid invoices have")} no payment date. Included in collected totals, excluded from monthly collections.</p>")
@@ -51,8 +51,8 @@ fn App.trouble(app: App) -> str {
     out
 }
 
-fn card(title: str, code: str, amount: decimal.Decimal, count: u64, detail: str) -> str {
-    "<div class=\"card\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(code, amount))}</dd><dd>${plural(count, "invoice", "invoices")} <span aria-hidden=\"true\">·</span> $detail</dd></div>"
+fn card(look: str, title: str, code: str, amount: decimal.Decimal, count: u64, detail: str) -> str {
+    "<div class=\"card $look\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(code, amount))}</dd><dd>${plural(count, "invoice", "invoices")} <span aria-hidden=\"true\">·</span> $detail</dd></div>"
 }
 
 /// The lowest and highest gridline and the step between them, all round numbers.
