@@ -1,0 +1,71 @@
+/// Sharing an invoice of the account: the dialog that gives it a link, and what anyone with that link
+/// sees. They needn't have an account, and nothing of this browser is read for them.
+namespace web
+
+/// The invoice behind the open link, or why there isn't one.
+pub struct Shared {
+    pub record: Option<invoice.Record> = .None
+    pub lost: str = ""
+}
+
+fn fetch_shared(link: str) -> Command { http("GET /api/shared/$link", "").then("shared", link) }
+
+fn App.on_links(mut app: App, e: Event) -> bool {
+    match e.name {
+        "shared" => {
+            app.shared = if e.read<invoice.Record>() is .Some(r) {
+                Shared { record: .Some(r.clone()) }
+            } else {
+                Shared { lost: if e.ok { "This invoice could not be read." } else { e.value.clone() } }
+            }
+            app.commands.push(redraw("0"))
+        }
+        "share" => { if place_of(e.key) is .Some(place) { app.prompt.dialog = .Share(place.clone()) } }
+        "unshare" => app.set_link("DELETE")
+        "link.copy" => app.commands.push(Command { name: "clip", key: "address", value: "${invoice.LINK}${e.key}", then: "link.copied" })
+        "link.copied" => { if e.ok { app.good("Link copied", "") } else { app.bad("Could not copy the link", "Open it and copy its address.") } }
+        _ => return false
+    }
+    true
+}
+
+/// Makes the link of the invoice in the open dialog, or takes it away.
+fn App.set_link(mut app: App, method: str) {
+    let place = match app.prompt.dialog { .Share(p) => p.clone(), _ => { return } }
+    if app.prompt.busy || !(place.storage is .Server) { return }
+    app.prompt.busy = true
+    app.commands.push(http("$method /api/invoices/${place.id}/link", "").then("confirmed", "${if method == "POST" { "share" } else { "unshare" }} ${place.key()}"))
+}
+
+fn App.share_dialog(app: App, place: Place) -> str {
+    let .Some(r) = app.library.find(place) else { return "" }
+    let about = app.about(place)
+    let name = std.text.lower(r.invoice_fields.invoice_details.kind.title())
+    if place.storage is .Local {
+        return app.modal("arrow-up-right", "Share link", "Only what's in your account can have a link.", "${alert("", "This $name is only in this browser", "Move it to your account first. Then you can make a link for it.")}$about", button("", "transfer", place.key(), "Move to server"))
+    }
+    let .Some(link) = r.link else {
+        return app.modal("arrow-up-right", "Share link", "Let your client open this $name in a browser.", "$about${alert("", "Anyone with the link can see it", "They can also download it, without logging in. They always see it as it was last saved, and whether it's paid. They don't see the notes on its payments.")}", app.actions("", "Make a link", true))
+    }
+    let off = when(app.prompt.busy, " disabled")
+    app.modal("arrow-up-right", "Share link", "Anyone with the link can see and download this $name.", "$about${alert("", "It has a link", "When you stop sharing, the link stops working for good. A new one will be different.")}", "<button type=\"button\" class=\"button outline\" data-on=\"unshare\" data-key=\"\"$off>Stop sharing</button><a class=\"button outline\" href=\"${invoice.LINK}${esc(link)}\" target=\"_blank\" rel=\"noreferrer\">Open</a><button type=\"button\" class=\"button\" data-on=\"link.copy\" data-key=\"${esc(link)}\"$off>Copy link</button>")
+}
+
+/// The page behind a link.
+fn App.shared_view(app: App) -> str {
+    let brand = "<a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"22\" height=\"22\"><span>Invoice <small>by Better-Accountant</small></span></a>"
+    let .Some(r) = app.shared.record else {
+        let main = if app.shared.lost.is_empty() { empty("loader-circle", "Opening…", "", "") } else { empty("file-alert", "There's nothing to show", esc(app.shared.lost), "") }
+        return "<div class=\"shared\"><header>$brand</header><main data-id=\"shared\">$main</main></div>"
+    }
+    // Whether it was sent is no news to whoever got it.
+    let state = state_of(r, app.today)
+    let badge = when(!(state is .Open | .Sent), state_badge(state))
+    let kind = std.text.lower(r.invoice_fields.invoice_details.kind.title())
+    "<div class=\"shared\"><header>$brand<div>$badge<button type=\"button\" class=\"button ghost\" data-on=\"view-pdf\" aria-label=\"View PDF\">${icon("eye-scanner")}<span>View PDF</span></button>${button("white", "download-pdf", "", "${icon("file-download")}<span>Download PDF</span>")}</div></header><main data-id=\"shared\"><h1 class=\"unseen\">${esc(app.shared_title())}</h1><div id=\"preview\" data-keep aria-label=\"The $kind\"></div></main></div>"
+}
+
+fn App.shared_title(app: App) -> str {
+    let .Some(r) = app.shared.record else { return "Shared invoice" }
+    "${r.invoice_fields.number()} from ${r.invoice_fields.company_details.name}"
+}

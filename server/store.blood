@@ -120,7 +120,7 @@ struct Everything {
 fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let b = sql.batch()
     let user = who.ask(mut b)
-    let rows = b.query_all<InvoiceRow>(sql"SELECT id, document, created_at, updated_at, revision, logo, signature
+    let rows = b.query_all<InvoiceRow>(sql"SELECT id, document, created_at, updated_at, revision, logo, signature, link
         FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let pictures = b.query_all<Picture>(sql"SELECT hash AS id FROM pictures WHERE user_id = ${who.id()} ORDER BY hash")
     let images = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
@@ -169,10 +169,14 @@ struct InvoiceRow {
     revision: str
     logo: Option<str>
     signature: Option<str>
+    link: Option<str>
 }
 
 /// An invoice without its pictures: a list of a hundred would carry the same logo a hundred times.
-const PLAIN: str = "id, document, created_at, updated_at, revision, NULL AS logo, NULL AS signature"
+const PLAIN: str = "id, document, created_at, updated_at, revision, NULL AS logo, NULL AS signature, link"
+
+/// The same of an invoice `i` with its pictures.
+const WHOLE: str = "i.id, i.document, i.created_at, i.updated_at, i.revision, i.link, (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.logo) AS logo, (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.signature) AS signature"
 
 @derive(sql.Row, std.Json)
 struct EventRow { invoice_id: str, id: str, act: str, day: str, amount: Option<str>, note: str }
@@ -220,6 +224,7 @@ fn InvoiceRow.record(row: InvoiceRow, events: [EventRow]) -> Option<invoice.Reco
         created_at: row.created_at
         updated_at: row.updated_at
         revision: row.revision.clone()
+        link: row.link.clone()
         events: move happened
     })
 }
@@ -256,10 +261,7 @@ struct Kept { row: InvoiceRow, events: Vec<EventRow> }
 fn find_invoice(who: Caller, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let user = who.ask(mut b)
-    let row = b.query_opt<InvoiceRow>(sql"SELECT i.id, i.document, i.created_at, i.updated_at, i.revision,
-            (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.logo) AS logo,
-            (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.signature) AS signature
-        FROM invoices i WHERE i.user_id = ${who.id()} AND i.id = $id")
+    let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(WHOLE)} FROM invoices i WHERE i.user_id = ${who.id()} AND i.id = $id")
     let events = b.query_all<EventRow>(who.events_of(id))
     let out = b.run()?
     Asked { user: out.opt(user)?, found: with_events(out.opt(row)?, out.rows(events)?) }
@@ -418,6 +420,32 @@ fn remove_event(who: Caller, id: str, event: str) -> Asked<Option<Kept>> needs {
     let told = who.note(mut b, .EventRemoved, id, .Some(event.clone()), sql"EXISTS (SELECT 1 FROM events WHERE user_id = users.id AND invoice_id = $id AND id = $event)")
     let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id AND id = $event")
     finish_event(who, move b, user, told, id)?
+}
+
+/// Shares an invoice under a new link, unless it has one, or takes its link away. One that's gone
+/// never comes back.
+fn set_link(who: Caller, id: str, shared: bool) -> Asked<Option<Kept>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let link = new_id()?
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let _ = b.exec(if shared {
+        sql"UPDATE invoices SET link = $link WHERE user_id = ${who.id()} AND id = $id AND link IS NULL"
+    } else {
+        sql"UPDATE invoices SET link = NULL WHERE user_id = ${who.id()} AND id = $id"
+    })
+    let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let events = b.query_all<EventRow>(who.events_of(id))
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: with_events(out.opt(row)?, out.rows(events)?) }
+}
+
+/// The invoice with this link, for anyone at all.
+fn find_shared(link: str) -> Option<Kept> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(WHOLE)} FROM invoices i WHERE i.link = $link")
+    let events = b.query_all<EventRow>(sql"SELECT ${sql.frag(EVENT)} FROM events WHERE invoice_id = (SELECT id FROM invoices WHERE link = $link) ORDER BY created_at, id")
+    let out = b.run()?
+    with_events(out.opt(row)?, out.rows(events)?)
 }
 
 fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db, Webhooks } fails { sql.Error } {

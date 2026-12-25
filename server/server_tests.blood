@@ -12,6 +12,7 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script("ALTER TABLE invoices DROP COLUMN status; ALTER TABLE invoices DROP COLUMN paid_at")?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0008_api_keys.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0009_webhooks.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0010_links.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY); CREATE TABLE told (id TEXT)")?
 }
 
@@ -296,6 +297,23 @@ test "an edit made from an older copy is refused, unless it's told to replace" {
         let old = http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r1"), "r3"))
         assert old.status == 409 && body_text(old).contains("\"code\":\"changed\"")
         assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .None, "r3")).status == 200
+    }
+}
+
+test "a saved invoice stays the kind it is, so its payments still count" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r1", invoice_fields: valid_invoice() })).status == 201
+        assert http.call(.Post, "/api/invoices/a/events", who, r#"{"id":"p","type":"paid"}"#).status == 200
+        let quote = valid_invoice()
+        quote.invoice_details.kind = .Quote
+        let refused = http.call(.Put, "/api/invoices/a", who, edit(quote, .None, "r2"))
+        assert refused.status == 422 && body_text(refused).contains("invoiceDetails.kind")
+        assert record_in(http.call(.Get, "/api/invoices/a", who))?.revision == "r1"
+        // One that can't be read can still be put right.
+        let _ = sql"UPDATE invoices SET document = '{}' WHERE id = 'a'".exec()?
+        assert http.call(.Put, "/api/invoices/a", who, edit(quote, .None, "r2")).status == 200
     }
 }
 
@@ -831,5 +849,42 @@ test "a webhook is told of changes from then on, and is tried again when its own
         assert http.call(.Delete, "/api/webhooks/$id", who).status == 204
         assert http.call(.Delete, "/api/me", who).status == 204
         assert sql"SELECT (SELECT count(*) FROM webhooks) + (SELECT count(*) FROM changes) AS n".query_one<Count>()?.n == 0
+    }
+}
+
+test "a link shows an invoice to anyone, without what its owner keeps to themselves" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let inv = valid_invoice()
+        inv.company_details.logo = .Some(picture(100))
+        inv.extensions = "{\"com.erp\":{\"margin\":\"secret\"}}"
+        inv.items[0].extensions = "{\"com.erp\":{\"cost\":\"secret\"}}"
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "rev-one", invoice_fields: inv.clone() })).status == 201
+        assert http.call(.Post, "/api/invoices/a/events", who, r#"{"id":"bank-1","type":"paid","amount":"0.40","note":"secret"}"#).status == 200
+        assert record_in(http.call(.Get, "/api/invoices/a", who))?.link is .None
+
+        // Making it again gives the same one, and nobody else can.
+        let link = record_in(http.call(.Post, "/api/invoices/a/link", who))?.link ?? ""
+        assert link.len() == 32 && record_in(http.call(.Post, "/api/invoices/a/link", who))?.link == .Some(link.clone())
+        let eve = signed_in(true, "eve")?
+        for method in [http.Method.Post, http.Method.Delete] { assert http.call(method, "/api/invoices/a/link", eve).status == 404 && http.call(method, "/api/invoices/a/link").status == 401 }
+
+        let seen = http.call(.Get, "/api/shared/$link")
+        let r = record_in(seen)?
+        assert seen.status == 200 && r.invoice_fields.client_details.name == "John Doe" && r.invoice_fields.company_details.logo is .Some(_) && r.events.len() == 1
+        for hidden in ["secret", "bank-1", "rev-one", link.clone()] { assert !body_text(seen).contains(hidden) }
+        assert body_text(seen).contains("\"state\":\"partPaid\"")
+
+        // It follows an edit, and the edit keeps the link.
+        inv.client_details.name = "Grace"
+        assert record_in(http.call(.Put, "/api/invoices/a", who, edit(inv, .None, "r2")))?.link == .Some(link.clone())
+        assert record_in(http.call(.Get, "/api/shared/$link"))?.invoice_fields.client_details.name == "Grace"
+
+        assert record_in(http.call(.Delete, "/api/invoices/a/link", who))?.link is .None
+        for gone in [link.clone(), "a", "null", "0"] { assert http.call(.Get, "/api/shared/$gone").status == 404 }
+        let next = record_in(http.call(.Post, "/api/invoices/a/link", who))?.link ?? ""
+        assert next.len() == 32 && next != link
+        assert http.call(.Delete, "/api/invoices/a", who).status == 204 && http.call(.Get, "/api/shared/$next").status == 404
     }
 }

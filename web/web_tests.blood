@@ -720,7 +720,7 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 8
+    assert invoice.SCREENS.len() == 9
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
@@ -1385,4 +1385,62 @@ test "a webhook is added, shown with its trouble, tried again and deleted" {
     assert app.prompt.dialog is .None
     tell(mut app, "signed-out", "", "")
     assert app.webhooks.list.is_empty() && app.view().contains("Continue with Google")
+}
+
+test "a shared invoice opens for someone who isn't logged in, and asks for nothing else" {
+    let app = App.new()
+    tell(mut app, "start", "/i/0a1b", "")
+    assert app.commands.len() == 1 && (asked(app, "http") ?? Command { name: "" }).key == "GET /api/shared/0a1b"
+    assert !app.view().contains("sidebar") && app.address() == "/i/0a1b"
+    let r = invoice.Record { id: "", storage: .Server, invoice_fields: new_invoice("2026-01-01"), events: [invoice.Event { id: "0", act: .Paid }] }
+    tell(mut app, "shared", "0a1b", std.json.encode(r))
+    assert app.view().contains("id=\"preview\"") && app.view().contains("Paid") && app.title().ends_with("from Acme")
+    for what in ["preview", "download-pdf"] {
+        tell(mut app, what, "", "")
+        assert (asked(app, "fonts") ?? Command { name: "" }).then == what
+    }
+
+    refuse(mut app, "shared", "0a1b", "This link doesn't work any more.")
+    assert app.view().contains("work any more") && !app.view().contains("id=\"preview\"")
+    assert route_of("/i/") is .Missing && route_of("/i/a/b") is .Missing
+}
+
+test "an invoice in the account gets a link, which can be copied and taken away" {
+    let app = started("/invoices", true)
+    let r = invoice.Record { id: "x", storage: .Server, invoice_fields: new_invoice("2026-01-01") }
+    tell(mut app, "server", "1", std.json.encode(r))
+    tell(mut app, "share", "server/x", "")
+    assert app.view().contains("Make a link")
+    tell(mut app, "confirm", "", "")
+    let ask = asked(app, "http") ?? Command { name: "" }
+    assert ask.key == "POST /api/invoices/x/link"
+    // Not twice while it's on its way.
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "http") is .None
+    r.link = .Some("0a1b")
+    tell(mut app, "confirmed", ask.tag, std.json.encode(r))
+    assert app.view().contains("href=\"/i/0a1b\"")
+    tell(mut app, "link.copy", "0a1b", "")
+    assert (asked(app, "clip") ?? Command { name: "" }).value == "/i/0a1b"
+
+    tell(mut app, "unshare", "", "")
+    let end = asked(app, "http") ?? Command { name: "" }
+    assert end.key == "DELETE /api/invoices/x/link"
+    refuse(mut app, "confirmed", end.tag, "No connection")
+    assert !app.prompt.busy && app.view().contains("href=\"/i/0a1b\"")
+    tell(mut app, "unshare", "", "")
+    r.link = .None
+    tell(mut app, "confirmed", end.tag, std.json.encode(r))
+    assert app.view().contains("Make a link")
+}
+
+test "an invoice in this browser has to be moved before it gets a link" {
+    let app = started("/invoices", true)
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "x", storage: .Local, invoice_fields: new_invoice("2026-01-01") }))
+    tell(mut app, "share", "local/x", "")
+    assert app.view().contains("Move to server") && !app.view().contains("Make a link")
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "http") is .None
+    tell(mut app, "transfer", "local/x", "")
+    assert app.prompt.dialog is .Move(_)
 }

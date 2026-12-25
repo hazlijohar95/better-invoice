@@ -448,3 +448,20 @@ test("an AI client reads and writes through MCP, in the newer version and an old
   assert.deepEqual(JSON.parse(found.content[0].text).invoices.map((i) => i.id), ["a"])
   assert.equal((await worker.dispatchFetch(`${SITE}/api/mcp`, { headers: { Authorization: `Bearer ${key}` } })).status, 405)
 })
+
+test("a shared invoice is there for anyone with its link, until its owner stops sharing", async () => {
+  await (await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: { ...valid, extensions: { "com.erp": { margin: "secret" } } } })).text()
+  await (await api("ada", "POST", "/invoices/a/events", { id: "p", type: "paid", note: "secret" })).text()
+  const made = await Promise.all([1, 2].map(async () => (await api("ada", "POST", "/invoices/a/link")).json()))
+  const { link } = await (await api("ada", "GET", "/invoices/a")).json()
+  assert.match(link, /^[0-9a-f]{32}$/)
+  // Two at once agree on one.
+  assert.ok(made.every((r) => r.link === link))
+  const seen = await worker.dispatchFetch(`${SITE}/api/shared/${link}`)
+  assert.equal(seen.status, 200)
+  const text = await seen.text()
+  assert.equal(JSON.parse(text).standing.state, "paid")
+  assert.ok(!text.includes("secret"))
+  assert.equal((await api("ada", "DELETE", "/invoices/a/link")).status, 200)
+  assert.equal((await worker.dispatchFetch(`${SITE}/api/shared/${link}`)).status, 404)
+})

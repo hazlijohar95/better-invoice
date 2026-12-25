@@ -12,6 +12,8 @@ pub enum Route {
     Settings(Section)
     Create
     Edit(Place)
+    /// Somebody's invoice, for whoever has its link.
+    Shared(str)
     Missing
 }
 
@@ -52,6 +54,7 @@ pub struct App {
     vault: Vault = Vault {}
     keys: Keys = Keys {}
     webhooks: Webhooks = Webhooks {}
+    shared: Shared = Shared {}
 
     months: u64 = 6
     currency: str = ""
@@ -84,6 +87,7 @@ fn route_of(address: str) -> Route {
         "/create/invoice" => .Create
         _ => {
             if Section.at(path) is .Some(section) { return .Settings(section) }
+            if after(path, invoice.LINK) is .Some(link) && invoice.is_id(link) { return .Shared(link.clone()) }
             if place_of(after(path, "/vault/file/") ?? "") is .Some(place) { return .Paper(place.clone()) }
             if place_of(after(path, "/edit/") ?? "") is .Some(place) { .Edit(place.clone()) } else { .Missing }
         }
@@ -148,6 +152,7 @@ fn App.handle(mut app: App, e: Event) {
     match e.name {
         "start" => {
             app.theme = e.value.clone()
+            if route_of(e.key) is .Shared(_) { return app.arrive(e.key) }
             app.load_account()
             app.load_local()
             app.commands.push(list_pictures(.Local).then("images", ""))
@@ -225,7 +230,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ if e.name.starts_with("search") => app.on_search(e)
-        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_editor(e) { app.on_prompt(e) } }
+        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     match e.name {
         "papers" => {
@@ -301,6 +306,11 @@ fn App.open(mut app: App, route: Route) {
     app.route = route.clone()
     app.keys.secret = ""
     app.webhooks.secret = ""
+    if route is .Shared(link) {
+        app.shared = Shared {}
+        app.commands.push(fetch_shared(link))
+        return
+    }
     app.load_keys()
     app.load_webhooks()
     if keep { return }

@@ -5,6 +5,10 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
 
+# Shared invoices are for whoever has the link, not for search engines.
+/i/*
+  X-Robots-Tag: noindex
+
 /fonts/*
   Cache-Control: public, max-age=604800
 

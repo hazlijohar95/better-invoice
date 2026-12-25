@@ -67,7 +67,7 @@ Each comes with where it stands, so you never have to add it up:
 { "from": "1", "revision": "2", "invoiceFields": { } }
 ```
 
-`invoiceFields` is the whole invoice. `from` is the `revision` you read, and `revision` a new name for yours. If someone changed the invoice since, you get a `409` with the code `changed`: read it again and redo your change. Without `from` yours replaces whatever is there.
+`invoiceFields` is the whole invoice. `from` is the `revision` you read, and `revision` a new name for yours. If someone changed the invoice since, you get a `409` with the code `changed`: read it again and redo your change. Without `from` yours replaces whatever is there. The `kind` can't change: an invoice's number and payments belong to it.
 
 `DELETE /api/invoices/{id}` deletes it for good. To keep its number on record, void it instead.
 
@@ -84,6 +84,18 @@ curl {origin}/api/invoices/order-1042/events \
 `type` is `sent`, `paid`, `refunded`, `accepted`, `declined` or `voided`. The same `id` again replaces the event, so a retry never counts twice. Without an `amount`, a payment is all that's left. One that can't happen, such as a payment of a quote, is refused.
 
 `DELETE /api/invoices/{id}/events/{event}` takes one back.
+
+## Share a link
+
+`POST /api/invoices/{id}/link` lets anyone who has its link see an invoice. The answer is the invoice with its `link`, which goes at the end of the address to give to your client:
+
+```
+{origin}/i/{link}
+```
+
+They see it as it is at that moment, with whether it's paid, and can download the PDF without logging in. The notes on its events and everything in `extensions` are left out. Asking again gives the same `link`. `DELETE /api/invoices/{id}/link` stops it for good, and a new one will be different.
+
+`GET /api/shared/{link}` gives the same as JSON, without a key.
 
 ## What changed
 

@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql -f migrations/0009_webhooks.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql -f migrations/0009_webhooks.sql -f migrations/0010_links.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -70,6 +70,8 @@ Only `/api/*` runs code. Each request gets a new wasm instance, which pauses whi
 The look is in `public/app/style.css`, with its colours and timings at the top, and the shared pieces are in `web/kit.blood`. The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice. The design that new invoices start with is in `paper/standard.blood`.
 
 What's typed is kept as a draft in the browser until it's saved, also for an invoice that goes to the account, and listed under Invoices. A draft for the account is only shown to its owner, and is deleted when they log out, after asking. A new invoice carries on from the last one: sender, currency, taxes, terms, payment information, days to pay and the next number. Clients and items are suggested from saved invoices; there's no separate list of them.
+
+An invoice in the account can be shared: `/i/` and a random link show it to anyone, as it is at that moment, on a page of the app that loads nothing else. `Record.for_others` in `core/model.blood` decides what they don't get: the notes on its events, and what other programs keep with it. The link is a column of the invoice, so it goes when the invoice does.
 
 The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 

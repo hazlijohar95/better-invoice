@@ -23,7 +23,7 @@ fn App.toolbar(app: App, form: Form) -> str {
     out.push(button("outline", "import", "", "${icon("inbox-arrow-down")}<span>Import</span>"))
     let chosen: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
     out.push(picker("view", "", "What to show", "${option("form", "Form", chosen)}${option("preview", "Preview", chosen)}${option("both", "Both", chosen)}"))
-    let items = "${menu_item("save", "", "inbox-arrow-down", "Save")}${menu_item("view-pdf", "", "eye-scanner", "View PDF")}${menu_item("download-pdf", "", "file-download", "Download PDF")}${menu_item("download-png", "", "image-sparkle", "Download PNG")}"
+    let items = "${menu_item("save", "", "inbox-arrow-down", "Save")}${menu_item("view-pdf", "", "eye-scanner", "View PDF")}${menu_item("download-pdf", "", "file-download", "Download PDF")}${menu_item("download-png", "", "image-sparkle", "Download PNG")}${if form.saved is .Some(place) { menu_item("share", place.key(), "arrow-up-right", "Share link") } else { "" }}"
     out.push(menu("download-menu", "", "${icon(if form.saving { "loader-circle" } else { "inbox-arrow-down" })}<span>${if form.saving { "Saving" } else { "Download" }}</span>", "Save or download", items))
     out
 }
