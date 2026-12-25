@@ -79,3 +79,14 @@ test "every address of the app gets the app's page" {
     assert page.as_str().contains("data-screens=\"/dashboard /invoices ")
     assert page.as_str().contains("data-file-head=\"${invoice.HEAD}\" data-max-file=\"${invoice.MAX_FILE}\"")
 }
+
+test "the page for developers has its text, headings and this site's address" {
+    provide { std.sys.Host } {
+        let post = parse_post(std.sys.Fs.read_text("content/developers.md")?)
+        assert !post.title.is_empty() && post.headings.len() > 5
+        let page = developers_page("https://x.test", post)
+        let html = page.as_str()
+        assert html.contains("curl https://x.test/api/invoices") && !html.contains("{origin}")
+        assert html.contains("<table>") && html.contains("href=\"/settings/keys\"")
+    }
+}

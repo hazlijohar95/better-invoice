@@ -18,6 +18,8 @@ pub enum Dialog {
     DropPicture(Place)
     /// Deleting the draft with this name.
     DropDraft(str)
+    /// Deleting the API key with this id.
+    DropKey(str)
     /// Logging out, which deletes the account's drafts.
     SignOut
     /// Deleting documents, each named like `server/9f2c`.
@@ -243,6 +245,11 @@ fn App.confirm(mut app: App, e: Event) {
             let gone = id.clone()
             app.prompt.dialog = .None
             app.discard(gone)
+        }
+        .DropKey(id) => {
+            let ask = delete_key(id)
+            app.prompt.busy = true
+            app.commands.push(move ask)
         }
         .SignOut => {
             app.prompt.dialog = .None

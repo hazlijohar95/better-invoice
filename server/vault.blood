@@ -87,7 +87,7 @@ fn select_document(who: Caller, id: str) -> sql.Query {
 
 fn list_documents(who: Caller) -> Asked<Vec<invoice.Document>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let out = b.run()?
     let found: Vec<invoice.Document> = []
@@ -97,7 +97,7 @@ fn list_documents(who: Caller) -> Asked<Vec<invoice.Document>> needs { sql.Db } 
 
 fn find_document(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<DocumentRow>(select_document(who, id))
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.opt(row)? }
@@ -113,7 +113,7 @@ fn Room.fits(r: Room, size: i64) -> bool { r.held.n < invoice.MAX_DOCUMENTS && r
 /// What has to be known before a file is taken in: whether it's here already, and how much is.
 fn room_for(who: Caller, id: str) -> Asked<Room> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let existing = b.query_opt<DocumentRow>(select_document(who, id))
     // Postgres adds BIGINTs up to a NUMERIC.
     let held = b.query_one<Held>(sql"SELECT count(*) AS n, CAST(coalesce(sum(size), 0) AS BIGINT) AS size FROM documents WHERE user_id = ${who.id()}")
@@ -125,7 +125,7 @@ fn room_for(who: Caller, id: str) -> Asked<Room> needs { sql.Db } fails { sql.Er
 /// gives that document. `.None` when the vault filled up meanwhile.
 fn add_document(who: Caller, id: str, name: str, file: Stored, size: i64) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     // Changes nothing, but locks the row until the end, so that uploads at the same time are counted
     // one after the other and can't pass the limits together.
     let _ = b.exec(sql"UPDATE users SET syncs = syncs WHERE id = ${who.id()}")
@@ -144,7 +144,7 @@ fn add_document(who: Caller, id: str, name: str, file: Stored, size: i64) -> Ask
 /// Makes the same change to several documents, and gives those that are there. `edit` must be clean.
 fn edit_documents(who: Caller, ids: [str], edit: invoice.DocumentEdit) -> Asked<Vec<DocumentRow>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.returning_all<DocumentRow>(sql"UPDATE documents SET title = coalesce(${edit.title}, title),
             summary = coalesce(${edit.summary}, summary), category = coalesce(${edit.category}, category),
             day = coalesce(${edit.day}, day), party = coalesce(${edit.party}, party), amount = coalesce(${edit.amount}, amount),
@@ -159,7 +159,7 @@ struct Text { text: str }
 
 fn find_text(who: Caller, id: str) -> Asked<Option<Text>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<Text>(sql"SELECT text FROM document_texts WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.opt(row)? }
@@ -168,7 +168,7 @@ fn find_text(who: Caller, id: str) -> Asked<Option<Text>> needs { sql.Db } fails
 /// Stores a document's text, which must be clean, in place of any it had.
 fn set_text(who: Caller, id: str, text: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let _ = b.exec(sql"INSERT INTO document_texts(user_id, id, text) SELECT user_id, id, $text FROM documents WHERE user_id = ${who.id()} AND id = $id
         ON CONFLICT(user_id, id) DO UPDATE SET text = excluded.text")
     let row = b.returning_opt<DocumentRow>(sql"UPDATE documents SET read = 1 WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")
@@ -185,7 +185,7 @@ fn search_documents(who: Caller, words: [str]) -> Asked<Vec<Id>> needs { sql.Db 
         has.push(sql"hay LIKE $like ESCAPE '!'")
     }
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.query_all<Id>(sql"SELECT id FROM (
             SELECT d.id, lower(d.title || ' ' || d.file_name || ' ' || d.summary || ' ' || d.party || ' ' || d.amount || ' ' || coalesce(t.text, '')) AS hay
             FROM documents d LEFT JOIN document_texts t ON t.user_id = d.user_id AND t.id = d.id WHERE d.user_id = ${who.id()}
@@ -196,7 +196,7 @@ fn search_documents(who: Caller, words: [str]) -> Asked<Vec<Id>> needs { sql.Db 
 
 fn set_thumb(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.returning_opt<DocumentRow>(sql"UPDATE documents SET thumb = 1 WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.opt(row)? }
@@ -208,7 +208,7 @@ struct Id { id: str }
 /// Deletes documents, and gives the ids of those that were there.
 fn delete_documents(who: Caller, ids: [str]) -> Asked<Vec<str>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.returning_all<Id>(sql"DELETE FROM documents WHERE user_id = ${who.id()} AND id IN (${id_list(ids)}) RETURNING id")
     let out = b.run()?
     let gone: Vec<str> = []

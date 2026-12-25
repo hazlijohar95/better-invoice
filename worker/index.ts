@@ -50,6 +50,7 @@ const decoder = new TextDecoder();
 
 export default {
 	async fetch(request) {
+		if (await isTooMuch(request)) return refuse(429, "This API key is used too often. Wait a minute.", { "Retry-After": "60" });
 		// A file goes to R2 without passing through the API, which only says where to.
 		if (isFile(request)) return handle(request, new Uint8Array());
 		const body = await read(request);
@@ -61,9 +62,20 @@ export default {
 	},
 } satisfies ExportedHandler;
 
-function refuse(status: number, message: string): Response {
-	return Response.json({ code: String(status), message }, { status });
+function refuse(status: number, message: string, headers?: Record<string, string>): Response {
+	return Response.json({ code: String(status), message }, { status, headers });
 }
+
+/** Whether a program goes over the number of requests its key may make. People in a browser aren't counted. */
+async function isTooMuch(request: Request): Promise<boolean> {
+	const shown = request.headers.get("Authorization");
+	if (!shown) return false;
+	// Counted by a hash, so that the key itself is handed to nothing else.
+	const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(shown)));
+	return !(await env.KEY_LIMIT.limit({ key: hex(sum) })).success;
+}
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 function isFile(request: Request): boolean {
 	return request.body !== null && request.headers.get("Content-Type") === "application/octet-stream";
@@ -120,7 +132,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 		method: request.method,
 		target: url.pathname + url.search,
 		// The only ones the API reads.
-		headers: ["Host", "Origin", "Cookie", "Content-Type"]
+		headers: ["Host", "Origin", "Cookie", "Authorization", "Content-Type"]
 			.map((name) => [name, request.headers.get(name)])
 			.filter(([, value]) => value)
 			.map(([name, value]) => `${name}: ${value}\r\n`)
@@ -170,7 +182,7 @@ async function storeFile({ name, size, head }: { name: string; size: number; hea
 		]);
 		await hashing.close();
 		const sum = new Uint8Array(await hash.digest);
-		return { head: btoa(String.fromCharCode(...start)), hash: Array.from(sum, (b) => b.toString(16).padStart(2, "0")).join("") };
+		return { head: btoa(String.fromCharCode(...start)), hash: hex(sum) };
 	} catch (error) {
 		console.error(`storing a file: ${error}`);
 		hashing.abort(error).catch(() => {});

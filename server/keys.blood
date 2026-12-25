@@ -1,0 +1,82 @@
+/// API keys. A key is `bai_read_…` or `bai_write_…`. What it may do is part of its text, and only a hash
+/// of all of it is stored: change a letter, and it's no key at all.
+namespace server
+
+const KEY_BYTES: u64 = 32
+const HINT: u64 = 4
+/// How far behind the time of last use may be, so that most requests don't write anything.
+const USED_MS: i64 = 60 * 60 * 1000
+
+const BAD_KEY: str = "This API key doesn't work. It may have been deleted."
+const NOT_BY_KEY: str = "An API key can't do this. Log in to the site instead."
+const ONLY_READS: str = "This API key can only read."
+const TOO_MANY_KEYS: str = "An account can have ${invoice.MAX_KEYS} API keys at most. Delete one first."
+
+/// What a key may do, going by its text alone. `.None` when it can't be a key.
+fn access_of(key: str) -> Option<invoice.Access> {
+    let parts = key.splitn("_", 3)
+    if parts.len() != 3 || parts[0] != "bai" || parts[2].len() != KEY_BYTES * 2 { return .None }
+    invoice.Access.parse(parts[1])
+}
+
+/// Why a request with this key goes no further, before anything is looked up.
+fn refuse_key(key: str, entry: Entry, method: http.Method) -> Option<http.Response> {
+    let access = access_of(key) ?? { return .Some(refuse(401, BAD_KEY)) }
+    if !entry.keys { return .Some(refuse(403, NOT_BY_KEY)) }
+    if access is .Read && !(method is .Get) { return .Some(refuse(403, ONLY_READS)) }
+    .None
+}
+
+/// Notes that a key was used, unless that was done within the hour.
+fn Caller.used(who: Caller) -> sql.Query {
+    sql"UPDATE api_keys SET used_at = ${who.now} WHERE hash = ${who.hash} AND (used_at IS NULL OR used_at < ${who.now - USED_MS})"
+}
+
+@derive(sql.Row)
+struct KeyRow { id: str, name: str, access: str, hint: str, created_at: i64, used_at: Option<i64> }
+
+const KEY: str = "id, name, access, hint, created_at, used_at"
+
+fn KeyRow.key(row: KeyRow) -> invoice.Key {
+    invoice.Key {
+        id: row.id.clone()
+        name: row.name.clone()
+        access: invoice.Access.parse(row.access) ?? .Read
+        hint: row.hint.clone()
+        created_at: row.created_at
+        used_at: row.used_at
+    }
+}
+
+fn list_keys(who: Caller) -> Asked<Vec<invoice.Key>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let rows = b.query_all<KeyRow>(sql"SELECT ${sql.frag(KEY)} FROM api_keys WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<invoice.Key> = []
+    for row in out.rows(rows)? { found.push(row.key()) }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+/// Makes a key. `.None` when the account has the most it may.
+fn add_key(who: Caller, new: invoice.NewKey) -> Asked<Option<invoice.MadeKey>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    let secret = "bai_${new.access.name()}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let row = b.returning_opt<KeyRow>(sql"INSERT INTO api_keys(id, user_id, hash, name, access, hint, created_at)
+        SELECT $id, id, ${hash_token(secret)}, ${new.name.trim()}, ${new.access.name()}, ${secret[secret.len() - HINT..].clone()}, ${who.now} FROM users
+        WHERE id = ${who.id()} AND (SELECT count(*) FROM api_keys WHERE user_id = ${who.id()}) < ${invoice.MAX_KEYS.to_i64()}
+        RETURNING ${sql.frag(KEY)}")
+    let out = b.run()?
+    let made: Option<invoice.MadeKey> = if out.opt(row)? is .Some(r) { .Some(invoice.MadeKey { key: r.key(), secret: move secret }) } else { .None }
+    Asked { user: out.opt(user)?, found: move made }
+}
+
+fn delete_key(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let gone = b.exec(sql"DELETE FROM api_keys WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+}

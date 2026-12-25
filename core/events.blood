@@ -68,7 +68,8 @@ pub fn Event.problem(e: Event, kind: Kind) -> str {
 }
 
 /// Where a document stands.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase")
 pub enum State {
     /// Nothing has happened to it yet.
     Open
@@ -103,7 +104,7 @@ pub fn State.name(s: State) -> str {
 }
 
 /// What the events of a document come to.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Standing {
     pub state: State
     pub total: decimal.Decimal

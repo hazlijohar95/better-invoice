@@ -10,6 +10,7 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0006_events.sql")?)?
     // As 0007 leaves it. What that fills in is written for Postgres, and tests/worker.test.js runs it.
     sql.Db.exec_script("ALTER TABLE invoices DROP COLUMN status; ALTER TABLE invoices DROP COLUMN paid_at")?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0008_api_keys.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY)")?
 }
 
@@ -53,7 +54,7 @@ layer GoogleSays: Google {
 fn signed_in(syncs: bool, sub: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let user = sign_in(Profile { sub: sub.clone(), email: "$sub@example.com", name: "Ada", email_verified: true })?
     let token = start_session(user.id)?
-    let _ = set_syncs(Caller.new(token), syncs)?
+    let _ = set_syncs(Caller.new(.Session, token), syncs)?
     "Cookie: $SESSION_COOKIE=$token\r\n"
 }
 
@@ -607,5 +608,134 @@ test "documents are found by their words, wherever those are" {
         assert find(who, "acme") == r#"{"ids":[]}"#
         assert http.call(.Post, "/api/documents/delete", who, r#"{"ids":["a"]}"#).status == 204
         assert sql"SELECT count(*) FROM document_texts".scalar<i64>()? == 0
+    }
+}
+
+/// Makes an API key for whoever is logged in as `who`, and gives the header it goes in.
+fn key_for(who: str, access: str) -> str needs { http.App } fails { std.json.Bad } {
+    let made = http.call(.Post, "/api/keys", who, "{\"name\":\" Shop \",\"access\":\"$access\"}")
+    assert made.status == 201
+    bearer(std.json.decode<invoice.MadeKey>(body_text(made))?.secret)
+}
+
+fn bearer(key: str) -> str { "Authorization: Bearer $key\r\n" }
+
+fn my_keys(who: str) -> Vec<invoice.Key> needs { http.App } fails { std.json.Bad } { std.json.decode<Vec<invoice.Key>>(body_text(http.call(.Get, "/api/keys", who)))? }
+
+test "a key reaches its owner's data, and nobody else's" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let key = key_for(ada, "write")?
+        let new = std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice() })
+        // What a browser says about where a request came from doesn't matter: it never adds a key by itself.
+        assert http.call(.Post, "/api/invoices", "${key}Origin: https://shop.example\r\n", new).status == 201
+        assert http.call(.Post, "/api/invoices/a/events", key, r#"{"id":"p","type":"paid"}"#).status == 200
+        assert put_file(key, "pdf1", "a.pdf", 10).status == 201
+        assert http.call(.Get, "/api/invoices/a", ada).status == 200
+        assert body_text(http.call(.Get, "/api/me", key)).contains("ada@example.com")
+
+        let other = key_for(eve, "write")?
+        assert http.call(.Get, "/api/invoices/a", other).status == 404 && http.call(.Delete, "/api/invoices/a", other).status == 404
+        assert body_text(http.call(.Get, "/api/invoices", other)) == "[]"
+        // The key counts, not the cookie that came along.
+        assert http.call(.Get, "/api/invoices/a", "$other$ada").status == 404
+    }
+}
+
+test "a key that reads can't write, and no key can touch the account" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let (reads, writes) = (key_for(who, "read")?, key_for(who, "write")?)
+        let new = std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice() })
+        assert http.call(.Post, "/api/invoices", writes, new).status == 201
+        assert http.call(.Get, "/api/invoices/a", reads).status == 200
+        for e in ROUTES {
+            let path = e.path.replace("{id}", "a").replace("{event}", "p")
+            if !e.keys { assert http.call(e.method, path, writes).status == 403 }
+            if !(e.method is .Get) { assert http.call(e.method, path, reads).status == 403 }
+        }
+        assert sql"SELECT count(*) FROM users".scalar<i64>()? == 1 && my_keys(who)?.len() == 2
+        assert http.call(.Get, "/api/invoices/a", reads).status == 200
+        // Saying that it may write makes it another key, which nobody has.
+        assert http.call(.Delete, "/api/invoices/a", reads.replace("bai_read_", "bai_write_")).status == 401
+    }
+}
+
+test "a key is shown once, kept as a hash, listed, and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let made = http.call(.Post, "/api/keys", who, r#"{"name":" Shop "}"#)
+        let secret = std.json.decode<invoice.MadeKey>(body_text(made))?.secret
+        assert secret.starts_with("bai_read_") && header_of(made, "Cache-Control") == "no-store"
+        assert sql"SELECT hash FROM api_keys".scalar<str>()? == hash_token(secret)
+        let mine = my_keys(who)?
+        assert mine.len() == 1 && mine[0].name == "Shop" && mine[0].access is .Read && mine[0].used_at is .None
+        assert secret.ends_with(mine[0].hint) && !body_text(http.call(.Get, "/api/keys", who)).contains(secret)
+
+        let _ = http.call(.Get, "/api/invoices", bearer(secret))
+        let used = my_keys(who)?[0].used_at ?? { return assert false }
+        // Not again within the hour.
+        let _ = sql"UPDATE api_keys SET used_at = ${used - 1000}".exec()?
+        let _ = http.call(.Get, "/api/me", bearer(secret))
+        assert my_keys(who)?[0].used_at == .Some(used - 1000)
+        let _ = sql"UPDATE api_keys SET used_at = ${used - 2 * USED_MS}".exec()?
+        let _ = http.call(.Get, "/api/documents", bearer(secret))
+        assert (my_keys(who)?[0].used_at ?? 0) >= used
+
+        let eve = signed_in(true, "eve")?
+        assert http.call(.Delete, "/api/keys/${mine[0].id}", eve).status == 404
+        assert http.call(.Delete, "/api/keys/${mine[0].id}", "${who}Origin: https://evil.example\r\n").status == 403
+        assert http.call(.Delete, "/api/keys/${mine[0].id}", who).status == 204
+        for path in ["/api/invoices", "/api/me", "/api/documents"] {
+            let gone = http.call(.Get, path, bearer(secret))
+            assert gone.status == 401 && body_text(gone).contains(BAD_KEY) && header_of(gone, "WWW-Authenticate") == "Bearer"
+        }
+    }
+}
+
+test "keys need a name and a session, are limited in number, and go with the account" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert http.call(.Post, "/api/keys", "", r#"{"name":"x"}"#).status == 401
+        assert http.call(.Post, "/api/keys", who, r#"{"name":" "}"#).status == 422
+        assert http.call(.Post, "/api/keys", who, r#"{"name":"x","access":"all"}"#).status == 422
+        let last = ""
+        for _ in 0..invoice.MAX_KEYS { last = key_for(who, "write")? }
+        assert http.call(.Post, "/api/keys", who, r#"{"name":"x"}"#).status == 403
+        for odd in ["", "x", "bai_write_", "bai_all_${last[last.len() - 66..last.len() - 2]}"] { assert http.call(.Get, "/api/invoices", bearer(odd)).status == 401 }
+        assert http.call(.Delete, "/api/me", who).status == 204
+        assert http.call(.Get, "/api/invoices", last).status == 401
+        assert sql"SELECT count(*) FROM api_keys".scalar<i64>()? == 0
+    }
+}
+
+test "an account that doesn't sync refuses what a key would save" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let key = key_for(signed_in(false, "ada")?, "write")?
+        assert http.call(.Get, "/api/invoices", key).status == 200
+        assert http.call(.Post, "/api/invoices", key, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })).status == 403
+    }
+}
+
+test "an invoice comes with where it stands on the day that's asked for" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let inv = valid_invoice()
+        inv.items = [invoice.Item { name: "Work", unit_price: decimal.Decimal.parse("100")? }]
+        inv.invoice_details.due_date = .Some("2026-12-31")
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: move inv })).status == 201
+        let paid = body_text(http.call(.Post, "/api/invoices/a/events?today=2026-12-31", who, r#"{"id":"p","type":"paid","amount":"40","day":"2026-12-24"}"#))
+        assert paid.contains(r#""standing":{"state":"partPaid","total":"100"#)
+        let late = std.json.decode<Vec<Shown>>(body_text(http.call(.Get, "/api/invoices?today=2027-01-01", who)))?
+        let standing = late[0].standing.clone() ?? { return assert false }
+        assert standing.state is .Overdue && standing.left == decimal.Decimal.parse("60")? && late[0].record.id == "a"
+        assert http.call(.Get, "/api/invoices/a?today=soon", who).status == 422
     }
 }
