@@ -23,7 +23,7 @@ fn access_of(key: str) -> Option<invoice.Access> {
 fn refuse_key(key: str, entry: Entry, method: http.Method) -> Option<http.Response> {
     let access = access_of(key) ?? { return .Some(refuse(401, BAD_KEY)) }
     if !entry.keys { return .Some(refuse(403, NOT_BY_KEY)) }
-    if access is .Read && !(method is .Get) { return .Some(refuse(403, ONLY_READS)) }
+    if access is .Read && !(method is .Get) && !entry.reads { return .Some(refuse(403, ONLY_READS)) }
     .None
 }
 

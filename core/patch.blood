@@ -1,0 +1,96 @@
+/// Changing part of a document, for whoever doesn't hold all of it.
+namespace invoice
+
+/// Why a change doesn't fit, naming the field: `items.0.unitPrice: Enter the price`.
+pub struct Unfit { pub why: str }
+
+/// The document with `fields` in it, which has the shape of its JSON. Objects are merged, lists and
+/// everything else are replaced, and `null` clears a field. Whatever would quietly come out as something
+/// else is refused: a misspelled name, a field that can't be empty, a line without a price.
+pub fn Invoice.patched(inv: Invoice, fields: std.json.Value) -> Invoice fails { Unfit } {
+    if !fields.is_object() { fail Unfit { why: "Give the fields as an object." } }
+    let old = std.json.Value.parse(std.json.encode(inv)) ?? fail Unfit { why: "This document can't be read." }
+    let out = try { std.json.decode<Invoice>(merged(old, fields).encode())? } catch { bad =>
+        fail Unfit { why: "${bad.path() ?? "fields"}: This isn't right. Expected ${bad.expected}." }
+    }
+    let now = std.json.Value.parse(std.json.encode(out)) ?? fail Unfit { why: "This document can't be read." }
+    let wrong = misfit(fields, now, "")
+    if !wrong.is_empty() { fail Unfit { why: wrong } }
+    if fields.get_view("items") is .Some(items) {
+        need_all(items, "items", ["name", "quantity", "unitPrice"])?
+        // Lines have nothing to tell them apart by, so nobody can say whose data one that lacks it had.
+        for line in inv.items { if line.extensions != NOTHING { need_all(items, "items", ["extensions"])? } }
+    }
+    if fields.get_view("invoiceDetails") is .Some(details) && details.get_view("billingDetails") is .Some(rates) {
+        need_all(rates, "invoiceDetails.billingDetails", ["id", "role", "label", "type", "value"])?
+    }
+    out
+}
+
+/// As RFC 7396 merges them.
+fn merged(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = patch else { return patch.clone() }
+    let out = std.json.object()
+    if base is .Object { keys: names, values: kept } {
+        for i in 0..names.len() { if patch.get_view(names[i]) is .None { out.push(names[i], kept[i]) } }
+    }
+    for i in 0..keys.len() {
+        if values[i].is_null() { continue }
+        out.push(keys[i], if base.get_view(keys[i]) is .Some(under) { merged(under, values[i]) } else { merged(.Null, values[i]) })
+    }
+    out.finish()
+}
+
+/// Each of a list has to say these itself, since what it leaves out would get a value nobody chose.
+fn need_all(list: std.json.Value, path: str, names: [str]) fails { Unfit } {
+    for i in 0..list.len() {
+        let .Some(each) = list.at_view(i) else { continue }
+        for name in names {
+            if each.get_view(name) is .Some(_) { continue }
+            fail Unfit { why: if name == "extensions" { "$path.$i.extensions: Other programs keep data on these lines. Read them, and send the extensions of each line back, or {} for none." } else { "$path.$i.$name: This is missing." } }
+        }
+    }
+}
+
+/// What's wrong with the first name in `patch` that `whole`, the document it led to, doesn't have or
+/// couldn't clear, or "".
+fn misfit(patch: std.json.Value, whole: std.json.Value, path: str) -> str {
+    match patch {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let here = if path.is_empty() { keys[i].clone() } else { "$path.${keys[i]}" }
+                let .Some(found) = whole.get_view(keys[i]) else { return "$here: There's no such field." }
+                if values[i].is_null() {
+                    if !is_blank(found) { return "$here: This can't be empty." }
+                    continue
+                }
+                // What's in there is nobody's business.
+                if keys[i] == "extensions" { continue }
+                let under = misfit(values[i], found, here)
+                if !under.is_empty() { return under }
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                let under = if whole.at_view(i) is .Some(found) { misfit(items[i], found, "$path.$i") } else { "" }
+                if !under.is_empty() { return under }
+            }
+        }
+        _ => {}
+    }
+    ""
+}
+
+fn is_blank(v: std.json.Value) -> bool {
+    match v {
+        .Null => true
+        .Bool { value } => !value
+        .Str { value } => value.is_empty()
+        .Number { .. } => false
+        .List { items } => items.len() == 0
+        .Object { values, .. } => {
+            for i in 0..values.len() { if !is_blank(values[i]) { return false } }
+            true
+        }
+    }
+}

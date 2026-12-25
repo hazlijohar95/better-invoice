@@ -87,6 +87,6 @@ test "the page for developers has its text, headings and this site's address" {
         let page = developers_page("https://x.test", post)
         let html = page.as_str()
         assert html.contains("curl https://x.test/api/invoices") && !html.contains("{origin}")
-        assert html.contains("<table>") && html.contains("href=\"/settings/keys\"") && html.contains("id=\"webhooks\"")
+        assert html.contains("<table>") && html.contains("href=\"/settings/keys\"") && html.contains("id=\"webhooks\"") && html.contains("https://x.test/api/mcp")
     }
 }

@@ -45,7 +45,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | --- | --- |
 | `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures. Also what the browser and the API send each other |
 | `paper` | Lays an invoice out on pages, and writes them as SVG or PDF. Reads and subsets the fonts |
-| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents, webhooks |
+| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents, webhooks, the MCP server for AI |
 | `edge` | Builds `server` to wasm, with Postgres, fetch, the clock and randomness supplied by the Worker |
 | `worker` | The TypeScript that Cloudflare runs. It passes requests to the wasm and carries out what it asks for |
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
@@ -133,6 +133,8 @@ The core knows no country's rules. An invoice, and each of its lines, has `exten
 Each change to an invoice is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. A new way to change an invoice has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
 
 A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
+
+An AI connects to `POST /api/mcp`, a Model Context Protocol server in `server/mcp.blood`, with the same keys. It keeps nothing between requests, and speaks version 2026-07-28 and the two before it. Its tools run the same functions as the API's routes, so every rule holds there too. `Tool.writes` says which ones a read key isn't offered. What a client may send is described twice, in the tool's schema and in the struct it's decoded to, so change both.
 
 What happens to an invoice is sent to `POST /api/invoices/{id}/events`:
 

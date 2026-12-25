@@ -663,7 +663,7 @@ test "a key that reads can't write, and no key can touch the account" {
         for e in ROUTES {
             let path = e.path.replace("{id}", "a").replace("{event}", "p")
             if !e.keys { assert http.call(e.method, path, writes).status == 403 }
-            if !(e.method is .Get) { assert http.call(e.method, path, reads).status == 403 }
+            if !(e.method is .Get) && !e.reads { assert http.call(e.method, path, reads).status == 403 }
         }
         assert sql"SELECT count(*) FROM users".scalar<i64>()? == 1 && my_keys(who)?.len() == 2
         assert http.call(.Get, "/api/invoices/a", reads).status == 200

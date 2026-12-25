@@ -7,6 +7,7 @@ const TRIP_SECONDS: u64 = 600
 
 const NOT_ALLOWED: str = "Not allowed to save data. Please allow saving data in your account settings."
 const NO_INVOICE: str = "Invoice not found! Please try again later."
+const UNREADABLE: str = "This invoice is stored, but it can't be read."
 const TOO_MANY_INVOICES: str = "You have reached the maximum number of invoices in your account! Try deleting some invoices."
 const TOO_MANY_EVENTS: str = "An invoice can have ${invoice.MAX_EVENTS} events at most."
 const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
@@ -51,13 +52,15 @@ enum Route {
     DocumentText
     SetText
     FindDocuments
+    Mcp
 }
 
 /// `keys` says whether an API key will do. Everything about the account itself takes a person who's
-/// logged in: a key that leaks mustn't be able to make another, or to delete everything.
-struct Entry { method: http.Method, path: str, route: Route, keys: bool = false }
+/// logged in: a key that leaks mustn't be able to make another, or to delete everything. `reads` is for
+/// a request that only reads, though it isn't a GET.
+struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false }
 
-const ROUTES: [Entry; 38] = [
+const ROUTES: [Entry; 39] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -96,6 +99,8 @@ const ROUTES: [Entry; 38] = [
     Entry { method: .Put, path: "/api/documents/{id}/thumb", route: .SetThumb, keys: true },
     Entry { method: .Get, path: "/api/documents/{id}/text", route: .DocumentText, keys: true },
     Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText, keys: true },
+    // Its tools say for themselves which of them a key that only reads may use.
+    Entry { method: .Post, path: "/api/mcp", route: .Mcp, keys: true, reads: true },
 ]
 
 pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -227,53 +232,14 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             for r in move list_invoices(caller(req)?)?.known()? { list.push(if move r is .Some(record) { .Some(Shown.new(record, today)) } else { .None }) }
             json(200, list)
         }
-        .AddInvoice => {
-            let who = caller(req)?
-            let body = req.json<invoice.NewInvoice>()?
-            need_valid(body.invoice_fields)?
-            if body.events is .Some(list) {
-                if list.len() > invoice.MAX_EVENTS { return refuse(422, TOO_MANY_EVENTS) }
-                for e in list { need_event(e, body.invoice_fields.invoice_details.kind)? }
-            }
-            let asked = try { add_invoice(who, body)? } catch {
-                sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
-                e => fail e
-            }
-            let found = asked.allowed()?
-            if found.record is .Some(row) { return saved(201, row, today) }
-            if found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
-        }
+        .AddInvoice => save_invoice(caller(req)?, req.json<invoice.NewInvoice>()?, today)?
         .Invoice => {
             let found = find_invoice(caller(req)?, id)?.known()?
             if found is .Some(row) { saved(200, row, today) } else { refuse(404, NO_INVOICE) }
         }
-        .EditInvoice => {
-            let who = caller(req)?
-            let body = req.json<invoice.Edited>()?
-            need_valid(body.invoice_fields)?
-            let asked = try { edit_invoice(who, id, body)? } catch {
-                sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
-                e => fail e
-            }
-            let found = asked.known()?
-            if found.record is .Some(row) { return saved(200, row, today) }
-            if found.exists { changed() } else { refuse(404, NO_INVOICE) }
-        }
-        .AddEvent => {
-            let who = caller(req)?
-            let event = req.json<invoice.Event>()?
-            let .Some(there) = find_invoice(who, id)?.known()? else { return refuse(404, NO_INVOICE) }
-            let .Some(record) = there.row.record(there.events) else { return saved(200, there, today) }
-            need_event(event, record.invoice_fields.invoice_details.kind)?
-            let found = add_event(who, id, event)?.known()?
-            let .Some(kept) = found else { return refuse(404, NO_INVOICE) }
-            if !std.slice.any(kept.events, { e => e.id == event.id }) { return refuse(403, TOO_MANY_EVENTS) }
-            saved(200, kept, today)
-        }
-        .RemoveEvent => {
-            let found = remove_event(caller(req)?, id, req.param(1) ?? "")?.known()?
-            if found is .Some(kept) { saved(200, kept, today) } else { refuse(404, NO_INVOICE) }
-        }
+        .EditInvoice => change_invoice(caller(req)?, id, req.json<invoice.Edited>()?, today)?
+        .AddEvent => note_event(caller(req)?, id, req.json<invoice.Event>()?, today)?
+        .RemoveEvent => take_back_event(caller(req)?, id, req.param(1) ?? "", today)?
         .DeleteInvoice => {
             let found = delete_invoice(caller(req)?, id)?.known()?
             if found { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
@@ -323,7 +289,47 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .DocumentText => give_text(req, id)?
         .SetText => take_text(req, id)?
         .FindDocuments => give_found(req)?
+        .Mcp => answer_mcp(req, today)?
     }
+}
+
+fn save_invoice(who: Caller, new: invoice.NewInvoice, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    need_valid(new.invoice_fields)?
+    if new.events is .Some(list) {
+        if list.len() > invoice.MAX_EVENTS { return refuse(422, TOO_MANY_EVENTS) }
+        for e in list { need_event(e, new.invoice_fields.invoice_details.kind)? }
+    }
+    let asked = try { add_invoice(who, new)? } catch {
+        sql.Error.UniqueViolation => return number_taken(new.invoice_fields)
+        e => fail e
+    }
+    let found = asked.allowed()?
+    if found.record is .Some(row) { return saved(201, row, today) }
+    if found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
+}
+
+fn change_invoice(who: Caller, id: str, edit: invoice.Edited, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    need_valid(edit.invoice_fields)?
+    let asked = try { edit_invoice(who, id, edit)? } catch {
+        sql.Error.UniqueViolation => return number_taken(edit.invoice_fields)
+        e => fail e
+    }
+    let found = asked.known()?
+    if found.record is .Some(row) { return saved(200, row, today) }
+    if found.exists { changed() } else { refuse(404, NO_INVOICE) }
+}
+
+fn note_event(who: Caller, id: str, event: invoice.Event, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let .Some(there) = find_invoice(who, id)?.known()? else { return refuse(404, NO_INVOICE) }
+    let .Some(record) = there.row.record(there.events) else { return saved(200, there, today) }
+    need_event(event, record.invoice_fields.invoice_details.kind)?
+    let .Some(kept) = add_event(who, id, event)?.known()? else { return refuse(404, NO_INVOICE) }
+    if !std.slice.any(kept.events, { e => e.id == event.id }) { return refuse(403, TOO_MANY_EVENTS) }
+    saved(200, kept, today)
+}
+
+fn take_back_event(who: Caller, id: str, event: str, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    if remove_event(who, id, event)?.known()? is .Some(kept) { saved(200, kept, today) } else { refuse(404, NO_INVOICE) }
 }
 
 fn signed_out(config: Config) -> http.Response {
@@ -346,7 +352,7 @@ fn Shown.new(move record: invoice.Record, today: str) -> Shown {
 
 /// The invoice as it's now stored.
 fn saved(status: u16, kept: Kept, today: str) -> http.Response needs { std.sys.Stdio } {
-    if move kept.row.record(kept.events) is .Some(record) { json(status, Shown.new(record, today)) } else { refuse(500, "This invoice is stored, but it can't be read.") }
+    if move kept.row.record(kept.events) is .Some(record) { json(status, Shown.new(record, today)) } else { refuse(500, UNREADABLE) }
 }
 
 fn changed() -> http.Response {
