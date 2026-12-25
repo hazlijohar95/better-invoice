@@ -483,6 +483,16 @@ tbody :is(td, th) { padding: 9px 12px; white-space: nowrap; }
 .setting p { max-width: 460px; color: var(--muted-foreground); font-size: 13px; }
 .setting > .button { flex: none; }
 
+/* API keys */
+
+.group > p a { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
+.key-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.key-form .field { flex: 1 1 200px; }
+.new-key { padding: 14px 16px; border-width: 1px; border-radius: var(--radius); background: color-mix(in oklab, var(--green) 9%, transparent); }
+.new-key p { color: var(--muted-foreground); font-size: 13px; }
+.new-key div { display: flex; gap: 8px; margin-top: 10px; }
+.new-key input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; }
+
 /* Pictures */
 
 .add-picture { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

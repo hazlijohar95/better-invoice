@@ -83,6 +83,7 @@ const commands = {
     return clear()
   },
   http: request,
+  clip: ({ value }) => navigator.clipboard.writeText(value).then(() => ""),
   image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
   fonts: loadFonts,
   later({ key, value }) {
@@ -151,6 +152,7 @@ async function request({ key, value }) {
     body: value || undefined,
   })
   const text = await (await checked(response)).text()
+  if (key === "GET /api/keys") return JSON.stringify(JSON.parse(text).map((k) => ({ ...k, createdDay: dayOf(k.createdAt), usedDay: k.usedAt ? dayOf(k.usedAt) : "" })))
   if (!text || !path.startsWith("/api/invoices")) return text
   const found = JSON.parse(text)
   return Array.isArray(found) ? lines(found) : JSON.stringify(withDays(found))

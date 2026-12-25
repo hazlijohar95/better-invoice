@@ -39,6 +39,7 @@ fn write_site(origin: str, posts: [Post]) needs { std.sys.Fs } fails { std.sys.I
     put("$OUT/blogs.html", blogs_page(origin, posts).as_str())?
     if !std.sys.Fs.exists("$OUT/blog")? { std.sys.Fs.create_dir("$OUT/blog")? }
     for p in posts { put("$OUT/blog/${p.slug}.html", blog_page(origin, p).as_str())? }
+    put("$OUT/developers.html", developers_page(origin, parse_post(std.sys.Fs.read_text("content/developers.md")?)).as_str())?
     put("$OUT/sitemap.xml", sitemap(origin, posts))?
     put("$OUT/robots.txt", "User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: $origin/sitemap.xml\n")?
 }

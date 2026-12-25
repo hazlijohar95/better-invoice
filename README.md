@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -45,7 +45,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | --- | --- |
 | `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures. Also what the browser and the API send each other |
 | `paper` | Lays an invoice out on pages, and writes them as SVG or PDF. Reads and subsets the fonts |
-| `server` | The JSON API: accounts, Google sign-in, invoices, images, documents |
+| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents |
 | `edge` | Builds `server` to wasm, with Postgres, fetch, the clock and randomness supplied by the Worker |
 | `worker` | The TypeScript that Cloudflare runs. It passes requests to the wasm and carries out what it asks for |
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
@@ -55,13 +55,13 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `web` | The browser app, built to wasm. Holds the state and writes the HTML |
 | `public/app` | The JavaScript a wasm app can't do without: DOM updates, IndexedDB, fetch, files, pointer input |
 | `tests` | Tests of the Worker, with a real Postgres, and of `documents.js` |
-| `content/blogs` | Blog posts in Markdown |
+| `content` | Blog posts, and how to use the API, in Markdown |
 
 The browser and the server run the same validation and totals from `core`. Each line, discount, fee and tax is rounded to what the currency can pay before it's added, so a printed invoice always adds up; taxes are on what's left after discounts and fees. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
 
 A save names itself with a random id. Sending it again, after an answer that got lost, stores it once; an edit made from an older copy is refused, and the app asks which version to keep. An invoice number can be used once per account.
 
-Each API request is one transaction, in one round trip to Neon: it checks the session and does the work. Logos and signatures are in their own table, stored once per account however many invoices show them.
+Each API request is one transaction, in one round trip to Neon: it checks the session or the API key and does the work. Logos and signatures are in their own table, stored once per account however many invoices show them.
 
 Only `/api/*` runs code. Each request gets a new wasm instance, which pauses while Neon or Google answers, so requests don't wait for each other.
 
@@ -123,6 +123,10 @@ Invoices, images and default details already saved in a browser by the original 
 The fonts in `public/fonts` are under the SIL Open Font License. OpenMono's files there are cut down to Latin, Greek, Cyrillic and common symbols, a third of their full size. Noto Sans KR's is cut down to Korean letters and converted from the project's OpenType file to TrueType outlines, the only kind `paper` reads. pdf.js is under Apache 2.0, and Extend's viewers are under MIT; the build puts their licenses beside them, in `public/app/pdf` and `public/app/office/licenses`.
 
 ## Build on it
+
+Other programs use the same API as the app, with a key from Settings instead of a session. `content/developers.md` says how, and the site shows it at `/developers`.
+
+A key is `bai_read_…` or `bai_write_…`. What it may do is part of its text, and only a hash of all of it is stored, so a request it isn't good for is refused without a query, and changing the text makes it no key at all. `ROUTES` in `server/api.blood` says which requests a key is good for: none that change the account or its keys. A key counts for more than a cookie that comes along with it. The Worker counts each key's requests and refuses more than 600 a minute; the number is in `cloudflare.config.ts`.
 
 The core knows no country's rules. An invoice, and each of its lines, has `extensions`: a JSON object that holds whatever another program needs, each under a name of its own, such as `{"com.example.peppol": {"id": "9"}}`. The app checks that it's an object of at most 64 KB, never reads it, and keeps it through every edit. A copy of an invoice starts without them, but its lines keep theirs.
 

@@ -22,6 +22,8 @@ export default defineConfig({
 			DATABASE_URL: bindings.secret(),
 			GOOGLE_CLIENT_ID: bindings.secret(),
 			GOOGLE_CLIENT_SECRET: bindings.secret(),
+			// How often one API key may be used: 600 times a minute, counted in each of Cloudflare's locations.
+			KEY_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 600, period: 60 } }),
 			// The vault's files. Nothing but this Worker reaches the bucket.
 			DOCUMENTS: bindings.r2({ name: "invoicely-documents" }),
 		},

@@ -12,6 +12,8 @@ import { build } from "vite"
 const ROOT = new URL("..", import.meta.url)
 const SITE = "https://vault.test"
 const DAY = 86_400_000
+/** How often one key may be used here in a minute. */
+const KEY_LIMIT = 40
 
 /** Invoices from before 0006, one with each status there was. */
 const OLD_STATUSES = `
@@ -100,6 +102,7 @@ before(async () => {
             GOOGLE_CLIENT_ID: text(""),
             GOOGLE_CLIENT_SECRET: text(""),
             DOCUMENTS: { type: "r2", name: "documents" },
+            KEY_LIMIT: { type: "rate-limit", namespace: "1001", simple: { limit: KEY_LIMIT, period: 60 } },
           },
         },
         dev: { outboundService: { type: "fetcher", handler: neon } },
@@ -250,4 +253,62 @@ test("payments are added once and taken back in Postgres", async () => {
   assert.equal((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid })).events.length, 1)
   assert.deepEqual((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid, events: [] })).events, [])
   assert.equal((await send("DELETE", "/a/events/p1")).events.length, 1)
+})
+
+/** An API key of this person, made as they would, and a way to use it. */
+async function withKey(who, access) {
+  const made = await worker.dispatchFetch(`${SITE}/api/keys`, { method: "POST", headers: { Cookie: `invoicely_session=${who}`, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Shop", access }) })
+  assert.equal(made.status, 201)
+  const { key, secret } = await made.json()
+  const use = (method, path, body, headers) =>
+    worker.dispatchFetch(`${SITE}/api${path}`, { method, headers: { Authorization: `Bearer ${secret}`, ...(body && { "Content-Type": "application/json" }), ...headers }, body: typeof body === "object" ? JSON.stringify(body) : body })
+  return { key, secret, use }
+}
+
+test("a program adds an invoice, notes a payment and uploads a file with only a key", async () => {
+  const { key, use } = await withKey("ada", "write")
+  loseAnswerTo = "INSERT INTO invoices"
+  const lost = await use("POST", "/invoices", { id: "order-1", revision: "1", invoiceFields: valid })
+  assert.equal(lost.status, 500)
+  await lost.text()
+  const made = await use("POST", "/invoices", { id: "order-1", revision: "1", invoiceFields: valid })
+  assert.equal(made.status, 201)
+  assert.deepEqual((await made.json()).standing, { state: "open", total: "1", paid: "0", refunded: "0", left: "1", day: "" })
+  const paid = await use("POST", "/invoices/order-1/events", { id: "bank-1", type: "paid", day: "2026-12-22" })
+  assert.equal((await paid.json()).standing.state, "paid")
+  const file = await use("POST", "/documents?id=one&name=one.csv", "a,b", { "Content-Type": "application/octet-stream" })
+  assert.equal(file.status, 201)
+  await file.text()
+  assert.deepEqual(await stored(), ["documents/ada/one"])
+  assert.equal((await (await use("GET", "/invoices")).json()).length, 1)
+
+  const kept = (await db.query("SELECT * FROM api_keys")).rows
+  assert.equal(kept.length, 1)
+  assert.ok(kept[0].used_at >= kept[0].created_at)
+  assert.equal(kept[0].id, key.id)
+
+  const eve = await withKey("eve", "write")
+  assert.deepEqual(await (await eve.use("GET", "/invoices")).json(), [])
+  assert.equal((await eve.use("DELETE", "/invoices/order-1")).status, 404)
+})
+
+test("a key can only read, is counted by itself, and stops at once when it's deleted", async () => {
+  const { key, use } = await withKey("ada", "read")
+  const other = await withKey("ada", "read")
+  assert.equal((await use("POST", "/invoices", { invoiceFields: valid })).status, 403)
+  assert.equal((await use("DELETE", "/me")).status, 403)
+  const statuses = []
+  for (let i = 0; i < KEY_LIMIT + 5; i++) {
+    const answer = await use("GET", "/health")
+    await answer.text()
+    statuses.push(answer.status)
+  }
+  assert.equal(statuses.at(-1), 429)
+  assert.equal((await other.use("GET", "/invoices")).status, 200)
+  const headers = { Cookie: "invoicely_session=ada" }
+  assert.equal((await worker.dispatchFetch(`${SITE}/api/invoices`, { headers })).status, 200)
+
+  assert.equal((await worker.dispatchFetch(`${SITE}/api/keys/${other.key.id}`, { method: "DELETE", headers })).status, 204)
+  assert.equal((await other.use("GET", "/invoices")).status, 401)
+  assert.equal((await db.query("SELECT id FROM api_keys")).rows[0].id, key.id)
 })

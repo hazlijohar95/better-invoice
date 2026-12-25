@@ -2,7 +2,7 @@
 /// SQLite's too, which the tests use.
 ///
 /// Every query on a person's data takes the `Caller`, so one person can't reach another's rows.
-/// The session is checked in the same batch as the query it's for: Neon runs a batch as one
+/// The session or key is checked in the same batch as the query it's for: Neon runs a batch as one
 /// transaction in one round trip.
 namespace server
 
@@ -54,27 +54,46 @@ fn end_session(token: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM sessions WHERE token_hash = ${hash_token(token)}".exec()?
 }
 
-/// Whoever holds a session's token.
-struct Caller { hash: str, now: i64 }
+/// What a caller shows to say who they are.
+@derive(Copy, Eq)
+enum Proof { Session, Key }
 
-fn Caller.new(token: str) -> Caller needs { std.sys.Clock } { Caller { hash: hash_token(token), now: now_ms() } }
+/// Whoever holds a session's token or an API key.
+struct Caller { proof: Proof, hash: str, now: i64 }
 
-/// The person's id inside another query, or NULL when the session has ended.
+fn Caller.new(proof: Proof, token: str) -> Caller needs { std.sys.Clock } { Caller { proof, hash: hash_token(token), now: now_ms() } }
+
+/// The person's id inside another query, or NULL when the session has ended or the key is gone.
 fn Caller.id(who: Caller) -> sql.Query {
-    sql"(SELECT user_id FROM sessions WHERE token_hash = ${who.hash} AND expires_at > ${who.now})"
+    match who.proof {
+        .Session => sql"(SELECT user_id FROM sessions WHERE token_hash = ${who.hash} AND expires_at > ${who.now})"
+        .Key => sql"(SELECT user_id FROM api_keys WHERE hash = ${who.hash})"
+    }
 }
 
 fn Caller.user(who: Caller) -> sql.Query { sql"SELECT id, email, name, syncs FROM users WHERE id = ${who.id()}" }
 
-/// What a query found, and who asked. With no user the session has ended, and nothing was changed.
+/// Queues finding out who asks, which goes with every query on their data.
+fn Caller.ask(who: Caller, mut b: sql.Batch) -> sql.OptSlot<User> {
+    if who.proof is .Key { let _ = b.exec(who.used()) }
+    b.query_opt<User>(who.user())
+}
+
+/// What a query found, and who asked. With no user the session or key doesn't count any more, and
+/// nothing was changed.
 struct Asked<T> { user: Option<User>, found: T }
 
-fn session_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } { who.user().query_opt<User>()? }
+fn find_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let out = b.run()?
+    out.opt(user)?
+}
 
 fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let value: i64 = if syncs { 1 } else { 0 }
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let set = b.exec(sql"UPDATE users SET syncs = $value WHERE id = ${who.id()}")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.exec(set)? > 0 }
@@ -100,7 +119,7 @@ struct Everything {
 
 fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.query_all<InvoiceRow>(sql"SELECT id, document, created_at, updated_at, revision, logo, signature
         FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let pictures = b.query_all<Picture>(sql"SELECT hash AS id FROM pictures WHERE user_id = ${who.id()} ORDER BY hash")
@@ -129,7 +148,7 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
 /// that belongs to someone. Gives the ids of the documents, whose files the tables don't reach.
 fn delete_account(who: Caller) -> Asked<Vec<str>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let documents = b.query_all<Id>(sql"SELECT id FROM documents WHERE user_id = ${who.id()}")
     // These go first: a picture can't go while an invoice shows it.
     let _ = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()}")
@@ -209,7 +228,7 @@ fn InvoiceRow.record(row: InvoiceRow, events: [EventRow]) -> Option<invoice.Reco
 /// so that its owner is told about it.
 fn list_invoices(who: Caller) -> Asked<Vec<Option<invoice.Record>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let events = b.query_all<EventRow>(who.events())
     let out = b.run()?
@@ -236,7 +255,7 @@ struct Kept { row: InvoiceRow, events: Vec<EventRow> }
 
 fn find_invoice(who: Caller, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<InvoiceRow>(sql"SELECT i.id, i.document, i.created_at, i.updated_at, i.revision,
             (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.logo) AS logo,
             (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.signature) AS signature
@@ -297,7 +316,7 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
     let number = new.invoice_fields.number()
 
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let parts = store_pictures(mut b, who, new.invoice_fields)
     let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
         SELECT $id, id, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now} FROM users
@@ -340,7 +359,7 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
         .None => sql.frag("")
     }
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let parts = store_pictures(mut b, who, edit.invoice_fields)
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
@@ -368,7 +387,7 @@ fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<
 
 /// Queues what follows a change to the events: the invoice as it is then.
 fn finish_event(who: Caller, move b: sql.Batch, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     let events = b.query_all<EventRow>(who.events_of(id))
     let out = b.run()?
@@ -391,7 +410,7 @@ fn remove_event(who: Caller, id: str, event: str) -> Asked<Option<Kept>> needs {
 
 fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let gone = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     drop_pictures(mut b, who)
     let out = b.run()?
@@ -405,7 +424,7 @@ const MAX_IMAGES: i64 = 25
 
 fn list_images(who: Caller) -> Asked<Vec<ImageInfo>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let rows = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.rows(rows)? }
@@ -416,7 +435,7 @@ fn list_images(who: Caller) -> Asked<Vec<ImageInfo>> needs { sql.Db } fails { sq
 fn add_image(who: Caller, kind: str, url: str) -> Asked<Option<str>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let added = b.exec(sql"INSERT INTO images(id, user_id, kind, url, created_at)
         SELECT $id, id, $kind, $url, ${who.now} FROM users
         WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES")
@@ -430,7 +449,7 @@ struct Url { url: str }
 /// A logo or signature that an invoice shows.
 fn find_picture(who: Caller, hash: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<Url>(sql"SELECT url FROM pictures WHERE user_id = ${who.id()} AND hash = $hash")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.opt(row)? }
@@ -438,7 +457,7 @@ fn find_picture(who: Caller, hash: str) -> Asked<Option<Url>> needs { sql.Db } f
 
 fn find_image(who: Caller, id: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let row = b.query_opt<Url>(sql"SELECT url FROM images WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.opt(row)? }
@@ -446,7 +465,7 @@ fn find_image(who: Caller, id: str) -> Asked<Option<Url>> needs { sql.Db } fails
 
 fn delete_image(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
-    let user = b.query_opt<User>(who.user())
+    let user = who.ask(mut b)
     let gone = b.exec(sql"DELETE FROM images WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
     Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }

@@ -190,8 +190,24 @@ fn blog_page(origin: str, post: Post) -> http.SafeHtml {
     let b = begin(origin, post.title, post.summary, "/blog/${post.slug}", banner, STYLE)
     b.raw("<div class=\"page\">")
     push_blog_head(mut b, "/blogs", "All Blogs")
+    push_article(mut b, post, ["blog", post.slug.clone()])
+    b.finish()
+}
+
+/// How to use the API. `{origin}` in the text is this site's address.
+fn developers_page(origin: str, move post: Post) -> http.SafeHtml {
+    post.body = post.body.replace("{origin}", origin)
+    let b = begin(origin, "${post.title} - $NAME", post.summary, "/developers", BANNER, STYLE)
+    b.raw("<div class=\"page\">")
+    push_blog_head(mut b, "/", "Home")
+    push_article(mut b, post, ["developers"])
+    b.finish()
+}
+
+/// A post under its title, with its headings beside it, to the end of the page.
+fn push_article(mut b: http.HtmlBuf, post: Post, trail: [str]) {
     b.raw("<main>")
-    push_blog_hero(mut b, post.title, post.summary, post.thumbnail, ["blog", post.slug.clone()])
+    push_blog_hero(mut b, post.title, post.summary, post.thumbnail, trail)
     b.raw("<div class=\"blog-body\"><article class=\"prose\">")
     b.raw(post.body)
     b.raw("</article><nav class=\"toc\" data-toc aria-label=\"On this page\"><p>${icon("blog")} On this page</p>")
@@ -204,7 +220,6 @@ fn blog_page(origin: str, post: Post) -> http.SafeHtml {
         b.raw("</a>")
     }
     b.raw("</nav></div></main></div>$SITE_SCRIPT</body></html>")
-    b.finish()
 }
 
 fn missing_page(origin: str) -> http.SafeHtml {
@@ -224,7 +239,7 @@ fn redirects() -> str {
 
 fn sitemap(origin: str, posts: [Post]) -> str {
     let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
-    for path in ["/", "/blogs", "/create/invoice", "/invoices"] {
+    for path in ["/", "/blogs", "/developers", "/create/invoice", "/invoices"] {
         out.push("<url><loc>${origin}$path</loc></url>\n")
     }
     for p in posts { out.push("<url><loc>${origin}/blog/${p.slug}</loc></url>\n") }

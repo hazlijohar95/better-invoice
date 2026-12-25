@@ -1297,3 +1297,52 @@ test "logging out asks first when the open invoice can't be kept" {
     tell(mut app, "confirm", "", "")
     assert (asked(app, "http") ?? { return assert false }).key == "POST /api/auth/sign-out"
 }
+
+fn key_json(id: str, name: str, used: str) -> str { "{\"id\":\"$id\",\"name\":\"$name\",\"access\":\"write\",\"hint\":\"9f2c\",\"createdAt\":5,\"createdDay\":\"2026-12-20\",\"usedDay\":\"$used\"}" }
+
+test "an API key is made, shown until its owner leaves, and deleted" {
+    let app = started("/settings/keys", true)
+    assert app.view().contains("Loading your keys")
+    tell(mut app, "keys.load", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/keys"
+    tell(mut app, "keys", "", "[]")
+    tell(mut app, "key.make", "", "")
+    assert asked(app, "http") is .None
+    tell(mut app, "key.name", "", " Shop ")
+    tell(mut app, "key.access", "", "write")
+    tell(mut app, "key.make", "", "")
+    let make = asked(app, "http") ?? { return assert false }
+    assert make.key == "POST /api/keys" && make.value == r#"{"name":"Shop","access":"write"}"#
+    tell(mut app, "key.make", "", "")
+    assert app.commands.is_empty()
+
+    tell(mut app, "key.made", "", "{\"key\":${key_json("k", "Shop", "")},\"secret\":\"bai_write_12\"}")
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/keys" && app.view().contains("value=\"bai_write_12\"")
+    tell(mut app, "key.copy", "", "")
+    assert (asked(app, "clip") ?? { return assert false }).value == "bai_write_12"
+    tell(mut app, "keys", "", "[${key_json("k", "<Shop>", "")},${key_json("l", "Bank", "2026-12-24")}]")
+    let page = app.view()
+    assert page.contains("&lt;Shop&gt;") && page.contains("never used") && page.contains("last used Dec 24, 2026")
+    tell(mut app, "go", "/settings", "")
+    tell(mut app, "go", "/settings/keys", "")
+    assert !app.view().contains("bai_write_12")
+
+    tell(mut app, "key.delete", "k", "")
+    assert app.view().contains("Delete API key")
+    tell(mut app, "confirm", "", "")
+    let gone = asked(app, "http") ?? { return assert false }
+    assert gone.key == "DELETE /api/keys/k"
+    refuse(mut app, gone.then, gone.tag, "Down")
+    assert app.prompt.dialog is .DropKey(_) && !app.prompt.busy
+    tell(mut app, gone.then, gone.tag, "")
+    assert app.prompt.dialog is .None
+}
+
+test "API keys need an account, and go with it" {
+    let app = started("/settings/keys", false)
+    assert app.view().contains("Continue with Google") && !app.view().contains("Make a key")
+    let mine = started("/settings/keys", true)
+    tell(mut mine, "keys", "", "[${key_json("k", "Shop", "")}]")
+    tell(mut mine, "signed-out", "", "")
+    assert mine.keys.list.is_empty() && !mine.view().contains("Shop")
+}

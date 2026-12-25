@@ -1,0 +1,99 @@
+/// The API keys of the account, under Settings.
+namespace web
+
+pub struct Keys {
+    list: Vec<invoice.Key> = []
+    state: Load = .Waiting
+    /// What the next one will be.
+    name: str = ""
+    access: invoice.Access = .Read
+    busy: bool = false
+    /// The key that was just made. It can't be had again, so it's shown until its owner leaves the screen.
+    secret: str = ""
+}
+
+const ACCESS: [(str, str); 2] = [("read", "Read only"), ("write", "Read and write")]
+
+/// Asks for the keys, on the screen that shows them.
+fn App.load_keys(mut app: App) {
+    if app.route == Route.Settings(.Keys) && app.library.user is .Some(_) { app.commands.push(http("GET /api/keys", "").then("keys", "")) }
+}
+
+fn App.on_keys(mut app: App, e: Event) -> bool {
+    match e.name {
+        "keys" => {
+            let list = e.read<Vec<invoice.Key>>()
+            app.keys.state = load_of(list.is_some())
+            if move list is .Some(rows) { app.keys.list = move rows }
+        }
+        "keys.load" => app.load_keys()
+        "key.name" => { app.keys.name = e.value.clone() }
+        "key.access" => { app.keys.access = invoice.Access.parse(e.value) ?? .Read }
+        "key.make" => {
+            if app.keys.busy { return true }
+            let wrong = invoice.key_name_problem(app.keys.name)
+            if !wrong.is_empty() {
+                app.bad("This key needs a name", wrong)
+                return true
+            }
+            app.keys.busy = true
+            app.commands.push(http("POST /api/keys", std.json.encode(invoice.NewKey { name: app.keys.name.trim(), access: app.keys.access })).then("key.made", ""))
+        }
+        "key.made" => {
+            app.keys.busy = false
+            if e.read<invoice.MadeKey>() is .Some(made) {
+                app.keys.name = ""
+                // Its owner may have gone to another screen, where it wouldn't be seen.
+                if app.route == Route.Settings(.Keys) { app.keys.secret = made.secret.clone() }
+            } else {
+                app.bad("Could not make the key", e.value)
+            }
+            // Also after a failure: it may be there, with only the answer lost.
+            app.load_keys()
+        }
+        "key.copy" => app.commands.push(Command { name: "clip", value: app.keys.secret.clone(), then: "key.copied" })
+        "key.copied" => { if e.ok { app.good("Key copied", "") } else { app.bad("Could not copy the key", "Select it and copy it yourself.") } }
+        "key.delete" => { app.prompt.dialog = .DropKey(e.key.clone()) }
+        "key.deleted" => {
+            app.prompt.busy = false
+            if e.ok {
+                app.prompt.dialog = .None
+                app.good("API key deleted", "What used it can't reach your account any more.")
+            } else {
+                app.bad("Could not delete the key", e.value)
+            }
+            app.load_keys()
+        }
+        _ => return false
+    }
+    true
+}
+
+fn delete_key(id: str) -> Command { http("DELETE /api/keys/$id", "").then("key.deleted", id) }
+
+fn App.keys_settings(app: App) -> str {
+    let about = "Let another program, or an AI, work with the invoices in your account. <a href=\"/developers\" target=\"_blank\">How to use the API</a>"
+    if app.library.user is .None { return group("API Keys", about, app.account_settings()) }
+    let out = ""
+    if !app.library.syncs() { out.push(alert("warn", "Sync is off", "A key can read what's in your account, but nothing new can be saved to it until you allow data sync.")) }
+    if !app.keys.secret.is_empty() {
+        out.push("<div class=\"new-key\"><strong>Copy this key now</strong><p>It isn't shown again. Whoever has it can use your account, so keep it like a password.</p><div><input readonly aria-label=\"Your new API key\" value=\"${esc(app.keys.secret)}\">${button("", "key.copy", "", "Copy")}</div></div>")
+    }
+    out.push("<div class=\"key-form\">${Input { label: "Name", path: "", value: app.keys.name.clone(), placeholder: "The program it's for", event: "key.name" }.view([])}${segments("key.access", "What it may do", ACCESS, app.keys.access.name())}<button type=\"button\" class=\"button\" data-on=\"key.make\" data-key=\"\"${when(app.keys.busy, " disabled")}>${icon(if app.keys.busy { "loader-circle" } else { "plus" })}Make a key</button></div>")
+    let rows = match app.keys.state {
+        .Waiting => bones("Loading your keys")
+        .Failed => setting("Your keys couldn't be loaded", "The server didn't answer.", button("outline", "keys.load", "", "Retry"))
+        .Ready => std.text.join([key_view(k) for k in app.keys.list], "")
+    }
+    "${group("API Keys", about, out)}${when(!rows.is_empty(), group("Your keys", "", rows))}"
+}
+
+fn key_view(k: invoice.Key) -> str {
+    let used = if k.used_day.is_empty() { "never used" } else { "last used ${day_text(k.used_day)}" }
+    setting("${esc(k.name)} ${badge(if k.access is .Write { "blue" } else { "gray" }, if k.access is .Write { "Read and write" } else { "Read only" })}", "Ends in ${esc(k.hint)} · made ${day_text(k.created_day)} · $used", button("outline", "key.delete", k.id, "Delete"))
+}
+
+fn App.drop_key_dialog(app: App, id: str) -> str {
+    let name = if app.keys.list.find_index({ k => k.id == id }) is .Some(i) { app.keys.list[i].name.clone() } else { "this key" }
+    app.modal("trash", "Delete API key", "This action cannot be undone.", alert("bad", "It stops working at once", "Whatever uses ${esc(name)} can't reach your account any more. Your invoices stay."), app.actions("danger", "Delete", true))
+}

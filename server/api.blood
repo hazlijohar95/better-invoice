@@ -21,6 +21,9 @@ enum Route {
     SetSyncs
     DeleteAccount
     Everything
+    Keys
+    AddKey
+    DeleteKey
     Invoices
     AddInvoice
     Invoice
@@ -45,39 +48,44 @@ enum Route {
     FindDocuments
 }
 
-struct Entry { method: http.Method, path: str, route: Route }
+/// `keys` says whether an API key will do. Everything about the account itself takes a person who's
+/// logged in: a key that leaks mustn't be able to make another, or to delete everything.
+struct Entry { method: http.Method, path: str, route: Route, keys: bool = false }
 
-const ROUTES: [Entry; 30] = [
-    Entry { method: .Get, path: "/api/health", route: .Health },
+const ROUTES: [Entry; 33] = [
+    Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
     Entry { method: .Post, path: "/api/auth/sign-out", route: .SignOut },
-    Entry { method: .Get, path: "/api/me", route: .Me },
+    Entry { method: .Get, path: "/api/me", route: .Me, keys: true },
     Entry { method: .Put, path: "/api/me", route: .SetSyncs },
     Entry { method: .Delete, path: "/api/me", route: .DeleteAccount },
-    Entry { method: .Get, path: "/api/me/data", route: .Everything },
-    Entry { method: .Get, path: "/api/invoices", route: .Invoices },
-    Entry { method: .Post, path: "/api/invoices", route: .AddInvoice },
-    Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice },
-    Entry { method: .Put, path: "/api/invoices/{id}", route: .EditInvoice },
-    Entry { method: .Post, path: "/api/invoices/{id}/events", route: .AddEvent },
-    Entry { method: .Delete, path: "/api/invoices/{id}/events/{event}", route: .RemoveEvent },
-    Entry { method: .Delete, path: "/api/invoices/{id}", route: .DeleteInvoice },
-    Entry { method: .Get, path: "/api/images", route: .Images },
-    Entry { method: .Post, path: "/api/images", route: .AddImage },
-    Entry { method: .Get, path: "/api/images/{id}", route: .Image },
-    Entry { method: .Delete, path: "/api/images/{id}", route: .DeleteImage },
-    Entry { method: .Get, path: "/api/pictures/{id}", route: .Picture },
-    Entry { method: .Get, path: "/api/documents", route: .Documents },
-    Entry { method: .Post, path: "/api/documents", route: .AddDocument },
-    Entry { method: .Post, path: "/api/documents/delete", route: .DeleteDocuments },
-    Entry { method: .Put, path: "/api/documents", route: .EditDocuments },
-    Entry { method: .Get, path: "/api/documents/search", route: .FindDocuments },
-    Entry { method: .Get, path: "/api/documents/{id}/file", route: .DocumentFile },
-    Entry { method: .Get, path: "/api/documents/{id}/thumb", route: .DocumentThumb },
-    Entry { method: .Put, path: "/api/documents/{id}/thumb", route: .SetThumb },
-    Entry { method: .Get, path: "/api/documents/{id}/text", route: .DocumentText },
-    Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText },
+    Entry { method: .Get, path: "/api/me/data", route: .Everything, keys: true },
+    Entry { method: .Get, path: "/api/keys", route: .Keys },
+    Entry { method: .Post, path: "/api/keys", route: .AddKey },
+    Entry { method: .Delete, path: "/api/keys/{id}", route: .DeleteKey },
+    Entry { method: .Get, path: "/api/invoices", route: .Invoices, keys: true },
+    Entry { method: .Post, path: "/api/invoices", route: .AddInvoice, keys: true },
+    Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice, keys: true },
+    Entry { method: .Put, path: "/api/invoices/{id}", route: .EditInvoice, keys: true },
+    Entry { method: .Post, path: "/api/invoices/{id}/events", route: .AddEvent, keys: true },
+    Entry { method: .Delete, path: "/api/invoices/{id}/events/{event}", route: .RemoveEvent, keys: true },
+    Entry { method: .Delete, path: "/api/invoices/{id}", route: .DeleteInvoice, keys: true },
+    Entry { method: .Get, path: "/api/images", route: .Images, keys: true },
+    Entry { method: .Post, path: "/api/images", route: .AddImage, keys: true },
+    Entry { method: .Get, path: "/api/images/{id}", route: .Image, keys: true },
+    Entry { method: .Delete, path: "/api/images/{id}", route: .DeleteImage, keys: true },
+    Entry { method: .Get, path: "/api/pictures/{id}", route: .Picture, keys: true },
+    Entry { method: .Get, path: "/api/documents", route: .Documents, keys: true },
+    Entry { method: .Post, path: "/api/documents", route: .AddDocument, keys: true },
+    Entry { method: .Post, path: "/api/documents/delete", route: .DeleteDocuments, keys: true },
+    Entry { method: .Put, path: "/api/documents", route: .EditDocuments, keys: true },
+    Entry { method: .Get, path: "/api/documents/search", route: .FindDocuments, keys: true },
+    Entry { method: .Get, path: "/api/documents/{id}/file", route: .DocumentFile, keys: true },
+    Entry { method: .Get, path: "/api/documents/{id}/thumb", route: .DocumentThumb, keys: true },
+    Entry { method: .Put, path: "/api/documents/{id}/thumb", route: .SetThumb, keys: true },
+    Entry { method: .Get, path: "/api/documents/{id}/text", route: .DocumentText, keys: true },
+    Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText, keys: true },
 ]
 
 pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -87,6 +95,10 @@ pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.
 
     fn handle(mut req: http.Request) -> http.Response {
         let out = if http.unmatched_response(req) is .Some(refusal) { refusal } else { answer(config, req) }
+        if out.status == 401 {
+            if req.bearer() is .Some(_) { out = refuse(401, BAD_KEY) }
+            out = out.with_header("WWW-Authenticate", "Bearer")
+        }
         out.with_header("X-Content-Type-Options", "nosniff")
             .with_header("Referrer-Policy", "strict-origin-when-cross-origin")
     }
@@ -96,7 +108,7 @@ pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, std.
 /// to the browser.
 fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
-        run(config, req, ROUTES[req.route_id.to_u64()].route)?
+        run(config, req, ROUTES[req.route_id.to_u64()])?
     } catch {
         http.Answered { answer } => answer
         std.os.Errno { .. } => {
@@ -112,10 +124,15 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Go
 
 fn refuse(status: u16, message: str) -> http.Response { http.Response.error_json(status, "$status", message) }
 
-fn run(config: Config, req: http.Request, route: Route) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
-    if !(req.method() is .Get) && !same_site(req) { return refuse(403, "This request came from another site.") }
+fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs { sql.Db, Google, Files, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if req.bearer() is .Some(key) {
+        if refuse_key(key, entry, req.method()) is .Some(refusal) { return refusal }
+    } else if !(req.method() is .Get) && !same_site(req) {
+        return refuse(403, "This request came from another site.")
+    }
     let id = req.param(0) ?? ""
-    match route {
+    let today = day_of(req)?
+    match entry.route {
         .Health => {
             let _ = sql"SELECT 1".scalar<i64>()?
             http.Response.text(200, "ok\n")
@@ -127,10 +144,12 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             signed_out(config)
         }
         .Me => {
-            let user: Option<User> = match cookie(req, SESSION_COOKIE) {
-                .Some(token) => session_user(Caller.new(token))?
+            let user: Option<User> = match proof(req) {
+                .Some(who) => find_user(who)?
                 .None => .None
             }
+            // Someone who isn't logged in is told so, but a key that finds nobody is wrong.
+            if req.bearer() is .Some(_) { need_user(user)? }
             let account: Option<invoice.Account> = match user {
                 .Some(u) => .Some(u.account())
                 .None => .None
@@ -153,9 +172,25 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             let found = everything(caller(req)?)?.known()?
             json(200, found)
         }
-        .Invoices => {
-            let found = list_invoices(caller(req)?)?.known()?
+        .Keys => {
+            let found = list_keys(caller(req)?)?.known()?
             json(200, found)
+        }
+        .AddKey => {
+            let who = caller(req)?
+            let body = req.json<invoice.NewKey>()?
+            let wrong = invoice.key_name_problem(body.name)
+            if !wrong.is_empty() { return refuse(422, wrong) }
+            if add_key(who, body)?.known()? is .Some(made) { json(201, made) } else { refuse(403, TOO_MANY_KEYS) }
+        }
+        .DeleteKey => {
+            let found = delete_key(caller(req)?, id)?.known()?
+            if found { http.Response.no_content() } else { refuse(404, "API key not found.") }
+        }
+        .Invoices => {
+            let list: Vec<Option<Shown>> = []
+            for r in move list_invoices(caller(req)?)?.known()? { list.push(if move r is .Some(record) { .Some(Shown.new(record, today)) } else { .None }) }
+            json(200, list)
         }
         .AddInvoice => {
             let who = caller(req)?
@@ -170,12 +205,12 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 e => fail e
             }
             let found = asked.allowed()?
-            if found.record is .Some(row) { return saved(201, row) }
+            if found.record is .Some(row) { return saved(201, row, today) }
             if found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
         }
         .Invoice => {
             let found = find_invoice(caller(req)?, id)?.known()?
-            if found is .Some(row) { saved(200, row) } else { refuse(404, NO_INVOICE) }
+            if found is .Some(row) { saved(200, row, today) } else { refuse(404, NO_INVOICE) }
         }
         .EditInvoice => {
             let who = caller(req)?
@@ -186,23 +221,23 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
                 e => fail e
             }
             let found = asked.known()?
-            if found.record is .Some(row) { return saved(200, row) }
+            if found.record is .Some(row) { return saved(200, row, today) }
             if found.exists { changed() } else { refuse(404, NO_INVOICE) }
         }
         .AddEvent => {
             let who = caller(req)?
             let event = req.json<invoice.Event>()?
             let .Some(there) = find_invoice(who, id)?.known()? else { return refuse(404, NO_INVOICE) }
-            let .Some(record) = there.row.record(there.events) else { return saved(200, there) }
+            let .Some(record) = there.row.record(there.events) else { return saved(200, there, today) }
             need_event(event, record.invoice_fields.invoice_details.kind)?
             let found = add_event(who, id, event)?.known()?
             let .Some(kept) = found else { return refuse(404, NO_INVOICE) }
             if !std.slice.any(kept.events, { e => e.id == event.id }) { return refuse(403, TOO_MANY_EVENTS) }
-            saved(200, kept)
+            saved(200, kept, today)
         }
         .RemoveEvent => {
             let found = remove_event(caller(req)?, id, req.param(1) ?? "")?.known()?
-            if found is .Some(kept) { saved(200, kept) } else { refuse(404, NO_INVOICE) }
+            if found is .Some(kept) { saved(200, kept, today) } else { refuse(404, NO_INVOICE) }
         }
         .DeleteInvoice => {
             let found = delete_invoice(caller(req)?, id)?.known()?
@@ -260,9 +295,23 @@ fn signed_out(config: Config) -> http.Response {
     http.Response.no_content().with_added_header("Set-Cookie", set_cookie(config, SESSION_COOKIE, "", 0))
 }
 
+/// An invoice with where it stands, so that nobody who asks has to add it up themselves. None when its
+/// total is too large to calculate.
+@derive(std.Json)
+struct Shown {
+    @std.Json(flatten: true)
+    record: invoice.Record
+    standing: Option<invoice.Standing>
+}
+
+fn Shown.new(move record: invoice.Record, today: str) -> Shown {
+    let standing = (try record.standing(today)).ok()
+    Shown { record: move record, standing: move standing }
+}
+
 /// The invoice as it's now stored.
-fn saved(status: u16, kept: Kept) -> http.Response needs { std.sys.Stdio } {
-    if kept.row.record(kept.events) is .Some(record) { json(status, record) } else { refuse(500, "This invoice is stored, but it can't be read.") }
+fn saved(status: u16, kept: Kept, today: str) -> http.Response needs { std.sys.Stdio } {
+    if move kept.row.record(kept.events) is .Some(record) { json(status, Shown.new(record, today)) } else { refuse(500, "This invoice is stored, but it can't be read.") }
 }
 
 fn changed() -> http.Response {
@@ -300,11 +349,25 @@ fn same_site(req: http.Request) -> bool {
     origin == "http://$host" || origin == "https://$host"
 }
 
+/// The day that decides whether something is overdue: `?today=`, since it isn't the same day
+/// everywhere, or else the day in UTC.
+fn day_of(req: http.Request) -> str needs { std.sys.Clock } fails { http.Answered } {
+    let day = query_value(req, "today")
+    if day.is_empty() { return std.time.format_date(std.time.utc(std.time.Timestamp { ns: std.time.wall_ns() }).date) }
+    if !invoice.is_day(day) { fail http.Answered { answer: refuse(422, "Write today as YYYY-MM-DD.") } }
+    day
+}
+
 const LOG_IN: str = "Please log in first."
 
+/// What a request shows for itself. With a key, a cookie that came along doesn't count.
+fn proof(req: http.Request) -> Option<Caller> needs { std.sys.Clock } {
+    if req.bearer() is .Some(key) { return .Some(Caller.new(.Key, key)) }
+    .Some(Caller.new(.Session, cookie(req, SESSION_COOKIE)?))
+}
+
 fn caller(req: http.Request) -> Caller needs { std.sys.Clock } fails { http.Answered } {
-    let token = cookie(req, SESSION_COOKIE) ?? fail http.Answered { answer: refuse(401, LOG_IN) }
-    Caller.new(token)
+    proof(req) ?? fail http.Answered { answer: refuse(401, LOG_IN) }
 }
 
 fn need_user(user: Option<User>) fails { http.Answered } {
