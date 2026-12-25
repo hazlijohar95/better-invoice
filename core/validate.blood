@@ -6,16 +6,23 @@ namespace invoice
 pub struct Issue {
     pub path: str
     pub message: str
+    /// Something that's still to fill in, and not a mistake.
+    pub missing: bool = false
 }
 
 fn require(mut out: Vec<Issue>, ok: bool, path: str, message: str) {
     if !ok { out.push(Issue { path: path.clone(), message: message.clone() }) }
 }
 
+/// Like `require`, for a field that's empty.
+fn need(mut out: Vec<Issue>, text: str, path: str, message: str) {
+    if text.is_empty() { out.push(Issue { path: path.clone(), message: message.clone(), missing: true }) }
+}
+
 fn check_fields(mut out: Vec<Issue>, fields: [Field], path: str) {
     for i in 0..fields.len() {
-        require(mut out, !fields[i].label.is_empty(), "$path.$i.label", "Label cannot be empty")
-        require(mut out, !fields[i].value.is_empty(), "$path.$i.value", "Value cannot be empty")
+        need(mut out, fields[i].label, "$path.$i.label", "Enter a label")
+        need(mut out, fields[i].value, "$path.$i.value", "Enter a value")
     }
 }
 
@@ -38,18 +45,30 @@ pub fn is_day(text: str) -> bool {
     text.len() == 10 && (try std.time.parse_date(text)).is_ok()
 }
 
+/// The most that others may keep with a document, or with one of its lines.
+const MAX_EXTENSIONS: u64 = 65_536
+
+fn check_extensions(mut out: Vec<Issue>, text: str, path: str) {
+    require(mut out, text.len() <= MAX_EXTENSIONS, path, "Extensions can't be over ${MAX_EXTENSIONS / 1024} KB")
+    let found = std.json.Value.parse(text) ?? {
+        out.push(Issue { path: path.clone(), message: "Extensions must be JSON" })
+        return
+    }
+    require(mut out, found.is_object(), path, "Extensions must be a JSON object, with each one under its name")
+}
+
 pub fn Item.issues(item: Item, path: str) -> Vec<Issue> {
     let out: Vec<Issue> = []
-    require(mut out, !item.name.is_empty(), "$path.name", "Item name cannot be empty")
-    require(mut out, item.quantity.is_positive(), "$path.quantity", "Quantity must be positive")
-    require(mut out, item.unit_price.is_positive(), "$path.unitPrice", "Unit price must be positive")
+    need(mut out, item.name, "$path.name", "Enter what this line is for")
+    require(mut out, !item.quantity.is_zero(), "$path.quantity", "The quantity can't be zero")
+    check_extensions(mut out, item.extensions, "$path.extensions")
     out
 }
 
 pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
     let out: Vec<Issue> = []
     let company = inv.company_details
-    require(mut out, !company.name.is_empty(), "companyDetails.name", "Company name cannot be empty")
+    need(mut out, company.name, "companyDetails.name", "Enter your name, or your business's")
     check_fields(mut out, company.metadata, "companyDetails.metadata")
     if company.logo is .Some(url) {
         require(mut out, is_image_url(url), "companyDetails.logo", "Logo must be a PNG or JPEG image")
@@ -59,27 +78,33 @@ pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
     }
 
     let client = inv.client_details
-    require(mut out, !client.name.is_empty(), "clientDetails.name", "Client name cannot be empty")
+    need(mut out, client.name, "clientDetails.name", "Enter who the invoice is for")
     check_fields(mut out, client.metadata, "clientDetails.metadata")
 
     let d = inv.invoice_details
     require(mut out, is_color(d.theme.base_color), "invoiceDetails.theme.baseColor", "Base color must be a hex color")
-    require(mut out, !d.currency.is_empty(), "invoiceDetails.currency", "Currency cannot be empty")
-    require(mut out, !d.serial_number.is_empty(), "invoiceDetails.serialNumber", "Serial number cannot be empty")
+    need(mut out, d.currency, "invoiceDetails.currency", "Choose a currency")
+    need(mut out, d.serial_number, "invoiceDetails.serialNumber", "Enter a serial number")
     require(mut out, is_day(d.date), "invoiceDetails.date", "Date must be a valid date")
     if d.due_date is .Some(day) {
         require(mut out, is_day(day), "invoiceDetails.dueDate", "Due date must be a valid date")
+        let early = is_day(day) && is_day(d.date) && std.text.cmp(day, d.date) is .Less
+        require(mut out, !early, "invoiceDetails.dueDate", "The due date is before the invoice date")
     }
+    check_fields(mut out, d.references, "invoiceDetails.references")
     for i in 0..d.billing_details.len() {
-        require(mut out, !d.billing_details[i].label.is_empty(), "invoiceDetails.billingDetails.$i.label", "Label cannot be empty")
+        need(mut out, d.billing_details[i].label, "invoiceDetails.billingDetails.$i.label", "Enter a label")
     }
 
+    if inv.items.is_empty() { out.push(Issue { path: "items", message: "Add at least one line", missing: true }) }
     for i in 0..inv.items.len() {
         for issue in inv.items[i].issues("items.$i") { out.push(issue.clone()) }
     }
     check_fields(mut out, inv.metadata.payment_information, "metadata.paymentInformation")
-    if (try inv.totals()).is_err() {
-        out.push(Issue { path: "items", message: "The total is too large to calculate" })
+    check_extensions(mut out, inv.extensions, "extensions")
+    match try inv.total() {
+        .Err(_) => out.push(Issue { path: "items", message: "The total is too large to calculate" })
+        .Ok(total) => require(mut out, !total.is_negative(), "items", if d.kind is .Credit { "The total is below zero. Write what you give back without a minus sign" } else { "The total is below zero. To give money back, write a credit note" })
     }
     out
 }

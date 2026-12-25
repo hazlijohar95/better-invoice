@@ -56,7 +56,7 @@ pub fn Document.pdf(doc: Document, lib: Library) -> Vec<u8> {
             }
         }
         let content = pdf.reserve()
-        pdf.set_stream(content, "", std.bytes.of_str(page_content(page, images)))
+        pdf.set_stream(content, "", std.bytes.of_str(page_content(page, images, fonts)))
         let id = pdf.reserve()
         pdf.set(id, "<</Type/Page/Parent $tree 0 R/MediaBox[0 0 $PAGE_WIDTH $PAGE_HEIGHT]/Resources $resources 0 R/Contents $content 0 R>>")
         kids.push("$id 0 R ")
@@ -117,7 +117,13 @@ fn text_string(text: str) -> str {
     out
 }
 
-fn page_content(page: Page, images: [UsedImage]) -> str {
+fn char_text(c: u32) -> str {
+    let out: str = ""
+    std.text.push_scalar(mut out, c)
+    out
+}
+
+fn page_content(page: Page, images: [UsedImage], fonts: [UsedFont]) -> str {
     let out: str = ""
     for m in page.marks {
         match m {
@@ -133,13 +139,23 @@ fn page_content(page: Page, images: [UsedImage]) -> str {
                 push_number(mut out, size)
                 out.push(" Tf\n")
                 for g in glyphs {
+                    // The font's table has one character for each glyph. Joined letters share glyphs, so
+                    // where that table is wrong the text itself says what's there.
+                    let said = std.slice.find_index(fonts, { f => f.font == font })
+                    let differs = said is .Some(at) && (g.char == 0 || (fonts[at].chars.lookup(g.id) ?? 0) != g.char)
+                    if differs {
+                        out.push("/Span<</ActualText")
+                        out.push(if g.char == 0 { "<feff>" } else { text_string(char_text(g.char)) })
+                        out.push(">>BDC ")
+                    }
                     out.push("1 0 0 1 ")
                     push_number(mut out, g.x)
                     out.push(" ")
-                    push_number(mut out, PAGE_HEIGHT - y)
+                    push_number(mut out, PAGE_HEIGHT - y + g.rise)
                     out.push(" Tm<")
                     push_hex(mut out, g.id.to_u32(), 4)
                     out.push(">Tj\n")
+                    if differs { out.push("EMC\n") }
                 }
                 out.push("ET\n")
             }
@@ -274,7 +290,9 @@ fn unicode_map(used: UsedFont, glyphs: [u64]) -> str {
             out.push("<")
             push_hex(mut out, glyphs[i].to_u32(), 4)
             out.push("><")
-            push_utf16(mut out, used.chars.lookup(glyphs[i]) ?? 0xfffd)
+            let c = used.chars.lookup(glyphs[i]) ?? 0xfffd
+            // Part of another character: a zero-width space, which readers that skip `ActualText` drop.
+            push_utf16(mut out, if c == 0 { 0x200b } else { c })
             out.push(">\n")
         }
         out.push("endbfchar\n")

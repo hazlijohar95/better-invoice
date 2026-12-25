@@ -1,0 +1,222 @@
+/// The order Hebrew and Arabic are drawn in beside Latin letters and numbers: the Unicode
+/// Bidirectional Algorithm (UAX 9), without the invisible marks that override it.
+namespace paper
+
+/// What a character does to the direction around it. `En` and `An` are European and Arabic digits,
+/// `Es`, `Et` and `Cs` what's written between or beside digits, and `Nsm` a mark on another letter.
+@derive(Copy, Eq)
+enum Way { L, R, Al, En, An, Es, Et, Cs, Nsm, Neutral }
+
+fn within(ranges: [(u32, u32)], c: u32) -> bool {
+    for r in ranges { if c >= r.0 && c <= r.1 { return true } }
+    false
+}
+
+/// Marks drawn on the letter before them, in the scripts that have a font here.
+const MARKS: [(u32, u32); 20] = [
+    (0x300, 0x36f), (0x591, 0x5bd), (0x5bf, 0x5bf), (0x5c1, 0x5c2), (0x5c4, 0x5c5), (0x5c7, 0x5c7),
+    (0x610, 0x61a), (0x64b, 0x65f), (0x670, 0x670), (0x6d6, 0x6dc), (0x6df, 0x6e4), (0x6e7, 0x6e8), (0x6ea, 0x6ed),
+    (0x8ca, 0x8e1), (0x8e3, 0x8ff), (0xe31, 0xe31), (0xe34, 0xe3a), (0xe47, 0xe4e), (0x20d0, 0x20f0), (0xfb1e, 0xfb1e),
+]
+
+const NEUTRALS: [(u32, u32); 21] = [
+    (0x20, 0x22), (0x26, 0x2a), (0x3b, 0x40), (0x5b, 0x60), (0x7b, 0x7e), (0xa1, 0xa1), (0xa6, 0xa9), (0xab, 0xaf), (0xb4, 0xb4),
+    (0xb6, 0xb8), (0xbb, 0xbf), (0xd7, 0xd7), (0xf7, 0xf7), (0x606, 0x607), (0x60e, 0x60f), (0x6de, 0x6de), (0x6e9, 0x6e9),
+    (0x2000, 0x205f), (0x2190, 0x2bff), (0x3000, 0x3004), (0x3008, 0x3020),
+]
+
+fn way_of(c: u32) -> Way {
+    if (c >= '0' && c <= '9') || (c >= 0x6f0 && c <= 0x6f9) || c == 0xb2 || c == 0xb3 || c == 0xb9 || (c >= 0xff10 && c <= 0xff19) { return .En }
+    if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { return .L }
+    if (c >= 0x600 && c <= 0x605) || (c >= 0x660 && c <= 0x669) || c == 0x66b || c == 0x66c || c == 0x6dd || c == 0x8e2 { return .An }
+    if c == '+' || c == '-' || c == 0x2212 { return .Es }
+    if (c >= '#' && c <= '%') || (c >= 0xa2 && c <= 0xa5) || c == 0xb0 || c == 0xb1 || c == 0x609 || c == 0x60a || c == 0x66a || c == 0xe3f || (c >= 0x2030 && c <= 0x2034) || (c >= 0x20a0 && c <= 0x20cf) { return .Et }
+    if c == ',' || c == '.' || c == '/' || c == ':' || c == 0xa0 || c == 0x60c || c == 0x202f || c == 0x2044 { return .Cs }
+    if within(MARKS, c) { return .Nsm }
+    if within(NEUTRALS, c) { return .Neutral }
+    if (c >= 0x600 && c <= 0x7bf) || (c >= 0x860 && c <= 0x8ff) || (c >= 0xfb50 && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefc) { return .Al }
+    if (c >= 0x590 && c <= 0x85f) || (c >= 0xfb1d && c <= 0xfb4f) { return .R }
+    .L
+}
+
+const PAIRS: [(u32, u32); 7] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), (0xab, 0xbb), (0x2039, 0x203a), (0x300c, 0x300d)]
+
+/// The character whose shape is drawn for `c` in text that runs from right to left: `)` for `(`.
+fn mirrored(c: u32) -> u32 {
+    for (open, shut) in PAIRS {
+        if c == open { return shut }
+        if c == shut { return open }
+    }
+    c
+}
+
+/// How deep each character of a paragraph is nested in text of the other direction: odd levels run from
+/// right to left. Empty when the whole paragraph runs from left to right.
+fn levels_of(text: [u32]) -> Vec<u8> {
+    let ways: Vec<Way> = []
+    let turns = false
+    let base: Option<Way> = .None
+    for c in text {
+        let way = way_of(c)
+        turns = turns || way is .R || way is .Al || way is .An
+        if base.is_none() {
+            if way is .L { base = .Some(.L) }
+            if way is .R || way is .Al { base = .Some(.R) }
+        }
+        ways.push(way)
+    }
+    if !turns { return [] }
+    let main: Way = base ?? .L
+    resolve_numbers(mut ways, main)
+    resolve_brackets(text, mut ways, main)
+    resolve_neutrals(mut ways, main)
+    let out: Vec<u8> = []
+    for way in ways {
+        out.push(if main is .R { if way is .R { 1 } else { 2 } } else { match way { .L => 0, .R => 1, _ => 2 } })
+    }
+    out
+}
+
+/// Rules W1 to W7: marks follow their letter, and what's written with a number belongs to it.
+fn resolve_numbers(mut ways: Vec<Way>, main: Way) {
+    let n = ways.len()
+    let last = main
+    let strong = main
+    for i in 0..n {
+        if ways[i] is .Nsm { ways[i] = last }
+        last = ways[i]
+        match ways[i] {
+            .L | .R | .Al => { strong = ways[i] }
+            .En if strong is .Al => { ways[i] = .An }
+            _ => {}
+        }
+    }
+    for i in 0..n { if ways[i] is .Al { ways[i] = .R } }
+    if n > 2 {
+        for i in 1..n - 1 {
+            let before = ways[i - 1]
+            let joins = before == ways[i + 1] && ((before is .En && (ways[i] is .Es || ways[i] is .Cs)) || (before is .An && ways[i] is .Cs))
+            if joins { ways[i] = before }
+        }
+    }
+    let i: u64 = 0
+    while i < n {
+        if !(ways[i] is .Et) {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < n && ways[end] is .Et { end += 1 }
+        let beside = (i > 0 && ways[i - 1] is .En) || (end < n && ways[end] is .En)
+        for k in i..end { ways[k] = if beside { .En } else { .Neutral } }
+        i = end
+    }
+    strong = main
+    for i in 0..n {
+        match ways[i] {
+            .Es | .Cs => { ways[i] = .Neutral }
+            .L | .R => { strong = ways[i] }
+            .En if strong is .L => { ways[i] = .L }
+            _ => {}
+        }
+    }
+}
+
+/// The direction a resolved character gives the neutral ones beside it. Digits count as right to left.
+fn pull(way: Way) -> Option<Way> {
+    match way {
+        .L => .Some(.L)
+        .R | .En | .An => .Some(.R)
+        _ => .None
+    }
+}
+
+struct Open { shut: u32, at: u64 }
+
+/// Rule N0: both brackets of a pair go the same way, or one of them would face wrong.
+fn resolve_brackets(text: [u32], mut ways: Vec<Way>, main: Way) {
+    let waiting: Vec<Open> = []
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..text.len() {
+        if !(ways[i] is .Neutral) { continue }
+        for p in 0..3 {
+            if text[i] == PAIRS[p].0 { waiting.push(Open { shut: PAIRS[p].1, at: i }) }
+            if text[i] != PAIRS[p].1 { continue }
+            let k = waiting.len()
+            while k > 0 {
+                k -= 1
+                if waiting[k].shut == text[i] {
+                    pairs.push((waiting[k].at, i))
+                    waiting.truncate(k)
+                    break
+                }
+            }
+        }
+    }
+    pairs.sort_by { a, b => a.0.cmp(b.0) }
+    for (open, shut) in pairs {
+        let same = false
+        let other = false
+        for k in open + 1..shut {
+            if pull(ways[k]) is .Some(way) { if way == main { same = true } else { other = true } }
+        }
+        if !same && !other { continue }
+        let way = main
+        if !same {
+            // Only the other direction is inside: it takes the brackets when it also comes before them.
+            let before = main
+            let k = open
+            while k > 0 {
+                k -= 1
+                if pull(ways[k]) is .Some(found) {
+                    before = found
+                    break
+                }
+            }
+            way = before
+        }
+        ways[open] = way
+        ways[shut] = way
+    }
+}
+
+/// Rules N1 and N2: what's between two stretches of one direction joins them, and the rest goes the
+/// paragraph's way.
+fn resolve_neutrals(mut ways: Vec<Way>, main: Way) {
+    let n = ways.len()
+    let i: u64 = 0
+    while i < n {
+        if !(ways[i] is .Neutral) {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < n && ways[end] is .Neutral { end += 1 }
+        let before = if i > 0 { pull(ways[i - 1]) ?? main } else { main }
+        let after = if end < n { pull(ways[end]) ?? main } else { main }
+        let way = if before == after { before } else { main }
+        for k in i..end { ways[k] = way }
+        i = end
+    }
+}
+
+/// Rule L2: where each character of a line goes, from left to right.
+fn visual_order(levels: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let top: u8 = 0
+    for i in 0..levels.len() {
+        out.push(i)
+        top = std.num.max(top, levels[i])
+    }
+    while top > 0 {
+        let i: u64 = 0
+        while i < out.len() {
+            let end = i
+            while end < out.len() && levels[out[end]] >= top { end += 1 }
+            for k in 0..(end - i) / 2 { out.swap(i + k, end - 1 - k) }
+            i = end + 1
+        }
+        top -= 1
+    }
+    out
+}

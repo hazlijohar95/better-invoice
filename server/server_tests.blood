@@ -7,6 +7,9 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0002_pictures.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0004_documents.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0005_document_details.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0006_events.sql")?)?
+    // As 0007 leaves it. What that fills in is written for Postgres, and tests/worker.test.js runs it.
+    sql.Db.exec_script("ALTER TABLE invoices DROP COLUMN status; ALTER TABLE invoices DROP COLUMN paid_at")?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY)")?
 }
 
@@ -84,28 +87,47 @@ fn numbered(serial: str) -> invoice.Invoice {
 
 fn keys() -> Config { Config { google_id: "id", google_secret: "secret" } }
 
-test "a status set from an older copy doesn't replace a payment" {
+test "an event is added once, and only by whoever has the invoice" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
-        let path = "/api/invoices/a/status"
-        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", invoice_fields: valid_invoice() })).status == 201
-        let paid = r#"{"status":"success","paidAt":86400000,"from":{"status":"pending","paidAt":null}}"#
-        assert http.call(.Put, path, who, paid).status == 200
-        // Its answer may have been lost, so the same change can be sent again.
-        assert http.call(.Put, path, who, paid).status == 200
-        for late in [
-            r#"{"status":"success","paidAt":172800000,"from":{"status":"pending","paidAt":null}}"#
-            r#"{"status":"success","paidAt":172800000,"from":{"status":"success","paidAt":5}}"#
-            r#"{"status":"error","from":{"status":"pending"}}"#
-        ] {
-            let refused = http.call(.Put, path, who, late)
-            assert refused.status == 409 && body_text(refused).contains("\"code\":\"changed\"")
+        let eve = signed_in(true, "eve")?
+        let path = "/api/invoices/a/events"
+        let new = invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice(), events: .Some([invoice.Event { id: "s", act: .Sent, day: "2026-12-01" }]) }
+        // Its answer may have been lost, so it's sent again.
+        for _ in 0..2 { assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(new)))?.events.len() == 1 }
+        let paid = r#"{"id":"p1","type":"paid","day":"2026-12-20","amount":0.40,"note":"Cash"}"#
+        for _ in 0..2 { assert record_in(http.call(.Post, path, who, paid))?.events.len() == 2 }
+        // Sent again with something corrected, it's still one.
+        assert record_in(http.call(.Post, path, who, r#"{"id":"p1","type":"paid","day":"2026-12-20","amount":0.30,"note":"Cash"}"#))?.standing("2026-12-24")?.paid.to_str() == "0.30"
+        assert record_in(http.call(.Post, path, who, paid))?.events.len() == 2
+        // Two devices that each note a payment both keep it.
+        let both = record_in(http.call(.Post, path, who, r#"{"id":"p2","type":"paid","day":"2026-12-21","amount":0.25}"#))?
+        assert both.events.len() == 3 && both.events[1].note == "Cash"
+        assert both.standing("2026-12-24")?.left.to_str() == "0.35" && both.standing("2026-12-24")?.state is .PartPaid
+
+        for wrong in [r#"{"id":"x","type":"paid","amount":-1}"#, r#"{"id":"x","type":"sent","amount":1}"#, r#"{"id":"x","type":"paid","day":"soon"}"#, r#"{"id":"a/b","type":"sent"}"#, r#"{"id":"x","type":"lost"}"#, r#"{"id":"x","type":"accepted"}"#] {
+            assert http.call(.Post, path, who, wrong).status == 422
         }
-        assert record_in(http.call(.Get, "/api/invoices/a", who))?.paid_at == .Some(86400000)
-        let moved = http.call(.Put, path, who, r#"{"status":"success","paidAt":172800000,"from":{"status":"success","paidAt":86400000}}"#)
-        assert moved.status == 200 && record_in(moved)?.paid_at == .Some(172800000)
-        assert http.call(.Put, "/api/invoices/none/status", who, paid).status == 404
+        assert http.call(.Post, path, eve, paid).status == 404 && http.call(.Delete, "$path/p1", eve).status == 404
+        assert http.call(.Post, "/api/invoices/none/events", who, paid).status == 404
+        assert std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", who)))?[0].events.len() == 3
+        for _ in 0..2 { assert record_in(http.call(.Delete, "$path/p1", who))?.events.len() == 2 }
+        // Moved again after its events were taken back in the browser, or saved again without naming any.
+        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .None, ..new.clone() })))?.events.len() == 2
+        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .Some([]), ..new.clone() })))?.events.is_empty()
+        let quote = invoice.NewInvoice { id: "q", ..new.clone() }
+        quote.invoice_fields.invoice_details.kind = .Quote
+        quote.invoice_fields.invoice_details.serial_number = "Q1"
+        quote.events = .Some([invoice.Event { id: "p", act: .Paid }])
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(quote)).status == 422
+        quote.events = .None
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(quote)).status == 201
+        assert http.call(.Post, "/api/invoices/q/events", who, paid).status == 422
+        assert record_in(http.call(.Post, "/api/invoices/q/events", who, r#"{"id":"y","type":"accepted"}"#))?.events.len() == 1
+        assert http.call(.Delete, "/api/invoices/q", who).status == 204
+        assert http.call(.Delete, "/api/invoices/a", who).status == 204
+        assert sql"SELECT count(*) AS n FROM events".query_one<Count>()?.n == 0
     }
 }
 
@@ -124,24 +146,13 @@ test "an invoice is added, listed, read, edited, marked paid and deleted" {
         assert list[0].invoice_fields.company_details.logo.is_none()
         assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.invoice_fields == inv
 
-        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#).status == 200
-        let again = http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success"}"#)
-        assert again.status == 400
-        assert body_text(again).contains("Try updating")
+        assert http.call(.Post, "/api/invoices/$id/events", who, r#"{"id":"p","type":"paid"}"#).status == 200
         inv.client_details.name = "Grace"
         assert http.call(.Put, "/api/invoices/$id", who, edit(inv, .None, "r2")).status == 200
-        // Editing keeps the status and the day it was paid.
+        // Editing keeps what happened to it.
         let after = std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?
-        assert after.status is .Success
-        assert after.paid_at.is_some()
+        assert after.events.len() == 1
         assert after.invoice_fields.client_details.name == "Grace"
-        // The day of the payment can still be put right.
-        let moved = http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success","paidAt":86400000}"#)
-        assert moved.status == 200 && record_in(moved)?.paid_at == .Some(86400000)
-        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"success","paidAt":86400000}"#).status == 400
-        assert http.call(.Put, "/api/invoices/$id/status", who, r#"{"status":"pending"}"#).status == 200
-        assert std.json.decode<invoice.Record>(body_text(http.call(.Get, "/api/invoices/$id", who)))?.paid_at.is_none()
-
         assert http.call(.Delete, "/api/invoices/$id", who).status == 204
         assert http.call(.Delete, "/api/invoices/$id", who).status == 404
     }
@@ -155,7 +166,6 @@ test "one person can't see or change another's invoices" {
         let id = record_in(http.call(.Post, "/api/invoices", ada, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() })))?.id
         assert http.call(.Get, "/api/invoices/$id", eve).status == 404
         assert http.call(.Put, "/api/invoices/$id", eve, edit(valid_invoice(), .None, "r2")).status == 404
-        assert http.call(.Put, "/api/invoices/$id/status", eve, r#"{"status":"error"}"#).status == 404
         assert http.call(.Delete, "/api/invoices/$id", eve).status == 404
         assert body_text(http.call(.Get, "/api/invoices", eve)) == "[]"
     }
@@ -343,9 +353,9 @@ test "an account holds a limited number of invoices" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, App(Config {}) } {
         migrate()?
         let who = signed_in(true, "ada")?
-        let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at) SELECT 'x', id, 'pending', '{}', 1, 1 FROM users".exec()?
+        let _ = sql"INSERT INTO invoices(id, user_id, document, created_at, updated_at) SELECT 'x', id, '{}', 1, 1 FROM users".exec()?
         while sql"SELECT count(*) FROM invoices".scalar<i64>()? < MAX_INVOICES {
-            let _ = sql"INSERT INTO invoices(id, user_id, status, document, created_at, updated_at) SELECT id || ${new_id()?}, user_id, status, document, 1, 1 FROM invoices".exec()?
+            let _ = sql"INSERT INTO invoices(id, user_id, document, created_at, updated_at) SELECT id || ${new_id()?}, user_id, document, 1, 1 FROM invoices".exec()?
         }
         let full = http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: valid_invoice() }))
         assert full.status == 403 && body_text(full).contains("maximum number")
@@ -390,15 +400,15 @@ test "a copy of an account has everything in it, and nothing of anyone else's" {
             inv.company_details.logo = .Some(logo.clone())
             assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: id.clone(), invoice_fields: inv })).status == 201
         }
-        assert http.call(.Put, "/api/invoices/3/status", who, r#"{"status":"success"}"#).status == 200
+        assert http.call(.Post, "/api/invoices/3/events", who, r#"{"id":"p","type":"paid"}"#).status == 200
         let _ = sql"UPDATE invoices SET document = '{\"odd\":1}' WHERE id = '3'".exec()?
         assert http.call(.Post, "/api/images", who, std.json.encode(invoice.NewImage { kind: "signature", url: picture(120) })).status == 201
 
         let copy = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", who)))?
         assert (copy.account.clone() ?? { return assert false }).email == "ada@example.com"
-        assert copy.invoices.len() == 2 && copy.unreadable.len() == 1 && copy.unreadable[0].document.contains("odd")
-        assert copy.unreadable[0].id == "3" && copy.unreadable[0].status == "success" && copy.unreadable[0].paid_at.is_some()
-        assert copy.pictures.len() == 1 && copy.unreadable[0].logo == .Some(copy.pictures[0].id.clone())
+        assert copy.invoices.len() == 2 && copy.unreadable.len() == 1 && copy.unreadable[0].row.document.contains("odd")
+        assert copy.unreadable[0].row.id == "3" && copy.unreadable[0].events[0].act == "paid"
+        assert copy.pictures.len() == 1 && copy.unreadable[0].row.logo == .Some(copy.pictures[0].id.clone())
         let shown = "/api/pictures/${copy.pictures[0].id}"
         assert std.json.decode<Url>(body_text(http.call(.Get, shown, who)))?.url == logo
         for r in copy.invoices { assert r.invoice_fields.company_details.logo == .Some(copy.pictures[0].id.clone()) }

@@ -4,7 +4,7 @@
 import { describe, documentCommands, dropped, pasted, saveBundle, showThumbs } from "./documents.js"
 import { morphChildren } from "./morph.js"
 import { checked, reach, saveFile } from "./net.js"
-import { all, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
+import { all, changeEvents, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
 import { syncViewer } from "./viewer.js"
 
 const root = document.getElementById("app")
@@ -43,9 +43,12 @@ const decoder = new TextDecoder()
 
 let unsaved = false
 
+// Tells the app how to read `1,500`, which is one and a half in half the world.
+const point = new Intl.NumberFormat().format(1.5).includes(",") ? "," : "."
+
 function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   const now = Date.now()
-  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, noon: new Date(now).setHours(12, 0, 0, 0), today: dayOf(now), id: crypto.randomUUID() }))
+  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, noon: new Date(now).setHours(12, 0, 0, 0), today: dayOf(now), point, id: crypto.randomUUID() }))
   const size = withBytes([event], (at, length) => wasm.inv_send(app, at, length)) >>> 0
   if (!size) throw new Error(`The app could not read the event ${name}`)
   const reply = JSON.parse(decoder.decode(read(REPLY, size)))
@@ -70,10 +73,15 @@ const commands = {
   ...documentCommands,
   "db.all": async ({ key }) => JSON.stringify(await all(key)),
   "db.invoices": async ({ key }) => lines(await all(key)),
+  "db.lines": async ({ key }) => (await all(key)).map((r) => JSON.stringify(r)).join("\n"),
   "db.save": async ({ key, value }) => JSON.stringify(withDays(await save(key, JSON.parse(value)))),
+  "db.event": async ({ key, value }) => JSON.stringify(withDays(await changeEvents(key, JSON.parse(value)))),
   "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
-  "db.clear": clear,
+  async "db.clear"() {
+    commands.forget({ key: "sample" })
+    return clear()
+  },
   http: request,
   image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
   fonts: loadFonts,
@@ -98,6 +106,11 @@ const commands = {
   recall({ key }) {
     try {
       return localStorage.getItem(key)
+    } catch {}
+  },
+  forget({ key }) {
+    try {
+      localStorage.removeItem(key)
     } catch {}
   },
   // From theme.js, which runs before this.
@@ -264,6 +277,17 @@ document.addEventListener("click", (e) => {
   if (!button) return
   button.closest("[popover]")?.hidePopover()
   send(button.dataset.on, { key: button.dataset.key })
+  // The new line is there now, to be written on.
+  if ("addLine" in button.dataset) root.querySelector("[data-sort-list] > :last-child input")?.focus()
+})
+
+// Enter goes to the next line of the invoice, and adds one after the last.
+root.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("[data-sort-list] input")) return
+  e.preventDefault()
+  const next = e.target.closest("[data-row]").nextElementSibling
+  if (next) next.querySelector("input").focus()
+  else root.querySelector("[data-add-line]").click()
 })
 
 // Text that's saved while it's being written: shortly after a pause, or on leaving the field.

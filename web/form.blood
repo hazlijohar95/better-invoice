@@ -2,13 +2,22 @@
 /// invoice's JSON: `companyDetails.name`, `invoiceDetails.billingDetails.2.value`.
 namespace web
 
+/// The numbers of a line as typed, which may not be numbers yet.
+@derive(Eq, std.Json)
+pub struct Typed {
+    pub quantity: str = "1"
+    pub price: str = ""
+    /// The known item that filled in the rest of the line, until that's changed.
+    pub filled: str = ""
+}
+
 pub struct Form {
     /// Tells this form from any other, so that an answer meant for one never lands on the next.
     pub key: str = ""
     /// Where the invoice is already saved, if it is.
     pub saved: Option<Place> = .None
-    /// Whether the stored invoice is paid.
-    pub standing: invoice.Standing = .Owed
+    /// What has happened to the stored invoice.
+    pub events: Vec<invoice.Event> = []
     /// The stored revision these edits are made to, or none to replace whatever is stored.
     pub from: Option<str> = .None
     /// The name of the next save. A save that's tried again keeps it, so it's stored once.
@@ -18,43 +27,113 @@ pub struct Form {
     pub edits: u64 = 0
     pub sent: u64 = 0
     pub kept: u64 = 0
+    /// How many of them are in a draft in this browser.
+    pub drafted: u64 = 0
+    /// It went on with edits that weren't saved the last time.
+    pub resumed: bool = false
     pub invoice: invoice.Invoice
     /// The value of each billing row as typed, which may not be a number yet.
     pub rates: Vec<str> = []
+    /// The same for each line.
+    pub lines: Vec<Typed> = []
+    /// The known client that filled in the address, until that's changed.
+    pub filled: str = ""
+    /// The decimal mark the numbers are written with.
+    pub point: str = "."
     pub issues: Vec<invoice.Issue> = []
     /// Saving or downloading was tried, so what's still to fill in counts as wrong.
     pub tried: bool = false
     pub saving: bool = false
+    /// The logo and signature of the last invoice are on their way.
+    pub wants_pictures: bool = false
 }
 
 @derive(Eq)
 pub struct Place { pub storage: invoice.Storage, pub id: str }
 
-fn rates_of(inv: invoice.Invoice) -> Vec<str> {
+fn rates_of(inv: invoice.Invoice, point: str) -> Vec<str> {
     let rates: Vec<str> = []
-    for r in inv.invoice_details.billing_details { rates.push(r.value.to_str()) }
+    for r in inv.invoice_details.billing_details { rates.push(invoice.write_number(r.value, point)) }
     rates
 }
 
+fn lines_of(inv: invoice.Invoice, point: str) -> Vec<Typed> {
+    let lines: Vec<Typed> = []
+    for item in inv.items { lines.push(Typed { quantity: invoice.write_number(item.quantity, point), price: invoice.write_number(item.unit_price, point) }) }
+    lines
+}
+
 /// A form for a new invoice, or for the stored one `saved` names. `key` is a fresh random id.
-pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>, revision: str, key: str) -> Form {
+pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>, revision: str, key: str, point: str) -> Form {
     let from: Option<str> = if saved is .Some(_) { .Some(revision.clone()) } else { .None }
-    let rates = rates_of(inv)
-    let form = Form { key: key.clone(), saved: saved.clone(), from: move from, revision: key.clone(), invoice: move inv, rates: move rates }
+    let rates = rates_of(inv, point)
+    let lines = lines_of(inv, point)
+    let form = Form { key: key.clone(), saved: saved.clone(), from: move from, revision: key.clone(), invoice: move inv, rates: move rates, lines: move lines, point: point.clone() }
+    // There's always a line to write on.
+    if form.lines.is_empty() { form.add_line() }
+    form.name_rates()
     form.check()
     form
 }
 
-/// Whether leaving now would lose something.
+/// Gives each tax, discount and fee an id for the lines to call it by, if it has none.
+fn Form.name_rates(mut form: Form) {
+    for i in 0..form.invoice.invoice_details.billing_details.len() {
+        if form.invoice.invoice_details.billing_details[i].id.is_empty() { form.invoice.invoice_details.billing_details[i].id = form.free_id() }
+    }
+}
+
+fn Form.free_id(form: Form) -> str {
+    let n: u64 = 1
+    while std.slice.any(form.invoice.invoice_details.billing_details, { r => r.id == "t$n" }) { n += 1 }
+    "t$n"
+}
+
+/// Charges a tax on a line, or no longer does. `key` is like `2.t1`.
+fn Form.toggle_tax(mut form: Form, key: str) {
+    let (i, id) = row_of(key) ?? { return }
+    if i >= form.invoice.items.len() { return }
+    let off = form.invoice.items[i].untaxed.clone()
+    if std.slice.any(off, { x => x == id }) { off.retain({ x => x != id }) } else { off.push(id.clone()) }
+    form.invoice.items[i].untaxed = move off
+    form.changed()
+}
+
+/// Whether a line can go without the tax: only a percentage is of some lines and not of others.
+fn is_line_tax(r: invoice.Rate) -> bool { r.role is .Tax && r.kind is .Percentage }
+
+/// Whether the saved invoice lacks something that's here.
 pub fn Form.unsaved(form: Form) -> bool { form.saving || form.edits != form.kept }
 
-/// Takes over another invoice, but not its number: each number is used once.
+/// Whether closing the page now would lose something: it's neither saved nor in a draft.
+pub fn Form.loose(form: Form) -> bool { form.unsaved() && form.edits != form.drafted }
+
+/// Takes over another document, but not its number, which is used once, its dates, of which only how
+/// long there was to pay stays, or what others keep with it: those stay this one's own. When it was of another kind, this one
+/// refers to it.
 pub fn Form.fill(mut form: Form, from: invoice.Invoice) {
     let inv = from.clone()
+    let kind = form.invoice.invoice_details.kind
+    let same = from.invoice_details.kind == kind
+    inv.extensions = form.invoice.extensions.clone()
+    form.wants_pictures = false
+    inv.invoice_details.kind = kind
+    if same {
+        inv.invoice_details.references = []
+    } else {
+        inv.invoice_details.references.push(invoice.Field { label: from.invoice_details.kind.title(), value: from.short_number() })
+        if kind is .Credit { inv.invoice_details.payment_terms = "" }
+    }
     inv.invoice_details.prefix = form.invoice.invoice_details.prefix.clone()
     inv.invoice_details.serial_number = form.invoice.invoice_details.serial_number.clone()
-    form.rates = rates_of(inv)
+    inv.invoice_details.date = form.invoice.invoice_details.date.clone()
+    inv.invoice_details.due_date = if same { from.invoice_details.due_after(inv.invoice_details.date) } else { form.invoice.invoice_details.due_date.clone() }
+    form.rates = rates_of(inv, form.point)
+    form.lines = lines_of(inv, form.point)
+    form.filled = ""
     form.invoice = move inv
+    if form.lines.is_empty() { form.add_line() }
+    form.name_rates()
     form.changed()
 }
 
@@ -64,24 +143,81 @@ fn Form.changed(mut form: Form) {
     form.check()
 }
 
+/// Whether nothing was written on a line yet.
+fn Form.is_blank(form: Form, i: u64) -> bool {
+    form.invoice.items[i].name.is_empty() && form.invoice.items[i].description.is_empty() && form.lines[i].price.trim().is_empty()
+}
+
+fn whole_rows(rows: [invoice.Field]) -> Vec<invoice.Field> {
+    let out: Vec<invoice.Field> = []
+    for r in rows { if !r.label.is_empty() || !r.value.is_empty() { out.push(r.clone()) } }
+    out
+}
+
+/// The invoice without the lines and rows that nothing was written on: what's drawn and saved.
+pub fn Form.whole(form: Form) -> invoice.Invoice {
+    let inv = form.invoice.clone()
+    inv.items = []
+    for i in 0..form.invoice.items.len() { if !form.is_blank(i) { inv.items.push(form.invoice.items[i].clone()) } }
+    inv.company_details.metadata = whole_rows(form.invoice.company_details.metadata)
+    inv.client_details.metadata = whole_rows(form.invoice.client_details.metadata)
+    inv.metadata.payment_information = whole_rows(form.invoice.metadata.payment_information)
+    inv.invoice_details.references = whole_rows(form.invoice.invoice_details.references)
+    inv
+}
+
+fn push_blank(mut out: Vec<str>, rows: [invoice.Field], path: str) {
+    for i in 0..rows.len() { if rows[i].label.is_empty() && rows[i].value.is_empty() { out.push("$path.$i.") } }
+}
+
 fn Form.check(mut form: Form) {
-    form.issues = form.invoice.issues()
+    // Lines and rows that nothing was written on aren't part of the invoice, so nothing is wrong with them.
+    let blank: Vec<str> = []
+    for i in 0..form.lines.len() { if form.is_blank(i) { blank.push("items.$i.") } }
+    push_blank(mut blank, form.invoice.company_details.metadata, "companyDetails.metadata")
+    push_blank(mut blank, form.invoice.client_details.metadata, "clientDetails.metadata")
+    push_blank(mut blank, form.invoice.metadata.payment_information, "metadata.paymentInformation")
+    push_blank(mut blank, form.invoice.invoice_details.references, "invoiceDetails.references")
+    form.issues = []
+    for i in form.invoice.issues() {
+        if !std.slice.any(blank, { b => i.path.starts_with(b) }) { form.issues.push(i.clone()) }
+    }
+    let written: u64 = 0
+    for i in 0..form.lines.len() {
+        if form.is_blank(i) { continue }
+        written += 1
+        // One that can't be read is zero in the invoice, which may well be a price.
+        for (path, typed) in [("items.$i.quantity", form.lines[i].quantity.clone()), ("items.$i.unitPrice", form.lines[i].price.clone())] {
+            if invoice.read_number(typed, form.point) is .Some(_) { continue }
+            let empty = typed.trim().is_empty()
+            form.issues.retain({ x => x.path != path })
+            form.issues.push(invoice.Issue {
+                path: path.clone()
+                message: if !empty { not_a_number(form.point) } else if path.ends_with("quantity") { "Enter a quantity" } else { "Enter a price, or 0 if it's free" }
+                missing: empty
+            })
+        }
+    }
+    if written == 0 && !form.invoice.items.is_empty() { form.issues.push(invoice.Issue { path: "items", message: "Add at least one line", missing: true }) }
     for i in 0..form.rates.len() {
-        let value: Option<decimal.Decimal> = try decimal.Decimal.parse(form.rates[i].trim())
-        if value is .None {
-            form.issues.push(invoice.Issue { path: "invoiceDetails.billingDetails.$i.value", message: "Value must be a number" })
+        if read_rate(form.rates[i], form.point) is .None {
+            form.issues.push(invoice.Issue { path: "invoiceDetails.billingDetails.$i.value", message: not_a_number(form.point) })
         }
     }
 }
 
-/// The issues that are mistakes, and not just a name that's still to fill in.
+/// A rate as it's typed, which may end in the `%` that goes without saying.
+fn read_rate(text: str, point: str) -> Option<decimal.Decimal> {
+    let plain = text.trim()
+    invoice.read_number(if plain.ends_with("%") { plain[..plain.len() - 1].clone() } else { plain }, point)
+}
+
+fn not_a_number(point: str) -> str { if point == "," { "Enter a number, like 1500 or 1.500,50" } else { "Enter a number, like 1500 or 1,500.50" } }
+
+/// The issues that are mistakes, and not just something that's still to fill in.
 fn Form.mistakes(form: Form) -> Vec<invoice.Issue> {
-    let inv = form.invoice
     let out: Vec<invoice.Issue> = []
-    for i in form.issues {
-        let blank = (i.path == "companyDetails.name" && inv.company_details.name.is_empty()) || (i.path == "clientDetails.name" && inv.client_details.name.is_empty())
-        if !blank { out.push(i.clone()) }
-    }
+    for i in form.issues { if !i.missing { out.push(i.clone()) } }
     out
 }
 
@@ -145,6 +281,22 @@ const TEMPLATES: [(invoice.Template, str, str); 3] = [
     (.Vercel, "vercel", "Minimal"),
 ]
 
+const ROLES: [(invoice.Role, str, str); 3] = [(.Tax, "tax", "Tax"), (.Discount, "discount", "Discount"), (.Fee, "fee", "Fee")]
+
+fn role_of(id: str) -> invoice.Role {
+    for (role, each, _) in ROLES {
+        if each == id { return role }
+    }
+    .Tax
+}
+
+fn role_name(role: invoice.Role) -> str {
+    for (each, _, name) in ROLES {
+        if each == role { return name.clone() }
+    }
+    ""
+}
+
 fn template_of(name: str) -> invoice.Template {
     for (template, id, _) in TEMPLATES {
         if id == name { return template }
@@ -159,6 +311,7 @@ pub fn Form.set(mut form: Form, path: str, value: str) {
         "invoiceDetails.serialNumber" => { form.invoice.invoice_details.serial_number = value.clone() }
         "invoiceDetails.date" => { form.invoice.invoice_details.date = value.clone() }
         "invoiceDetails.dueDate" => { form.invoice.invoice_details.due_date = filled(value) }
+        "invoiceDetails.pricesIncludeTax" => { form.invoice.invoice_details.prices_include_tax = value == "yes" }
         "invoiceDetails.paymentTerms" => { form.invoice.invoice_details.payment_terms = value.clone() }
         "invoiceDetails.theme.baseColor" => { form.invoice.invoice_details.theme.base_color = value.clone() }
         "invoiceDetails.theme.mode" => { form.invoice.invoice_details.theme.mode = if value == "dark" { .Dark } else { .Light } }
@@ -171,6 +324,10 @@ pub fn Form.set(mut form: Form, path: str, value: str) {
                 set_row(mut form.invoice.metadata.payment_information, rest, value)
             } else if after(path, "invoiceDetails.billingDetails.") is .Some(rest) {
                 form.set_rate(rest, value)
+            } else if after(path, "invoiceDetails.references.") is .Some(rest) {
+                set_row(mut form.invoice.invoice_details.references, rest, value)
+            } else if after(path, "items.") is .Some(rest) {
+                form.set_line(rest, value)
             } else {
                 set_party(mut form.invoice.company_details, mut form.invoice.client_details, path, value)
             }
@@ -184,13 +341,43 @@ fn Form.set_rate(mut form: Form, rest: str, value: str) {
     if i >= form.rates.len() { return }
     match name {
         "label" => { form.invoice.invoice_details.billing_details[i].label = value.clone() }
+        "role" => {
+            // The name follows along, until someone has written their own.
+            let row = form.invoice.invoice_details.billing_details[i].clone()
+            row.role = role_of(value)
+            for (_, _, name) in ROLES { if row.label == name { row.label = role_name(row.role) } }
+            form.invoice.invoice_details.billing_details[i] = move row
+        }
         "type" => { form.invoice.invoice_details.billing_details[i].kind = if value == "percentage" { .Percentage } else { .Fixed } }
         "value" => {
             form.rates[i] = value.clone()
-            form.invoice.invoice_details.billing_details[i].value = decimal.Decimal.parse(value.trim()) ?? decimal.Decimal.ZERO
+            form.invoice.invoice_details.billing_details[i].value = read_rate(value, form.point) ?? decimal.Decimal.ZERO
         }
         _ => {}
     }
+}
+
+fn Form.set_line(mut form: Form, rest: str, value: str) {
+    let (i, name) = row_of(rest) ?? { return }
+    if i >= form.lines.len() { return }
+    match name {
+        "name" => { form.invoice.items[i].name = value.clone() }
+        "description" => { form.invoice.items[i].description = value.clone() }
+        "quantity" => {
+            form.lines[i].quantity = value.clone()
+            form.invoice.items[i].quantity = invoice.read_number(value, form.point) ?? decimal.Decimal.ZERO
+        }
+        "unitPrice" => {
+            form.lines[i].price = value.clone()
+            form.invoice.items[i].unit_price = invoice.read_number(value, form.point) ?? decimal.Decimal.ZERO
+        }
+        _ => {}
+    }
+}
+
+fn Form.add_line(mut form: Form) {
+    form.invoice.items.push(invoice.Item { unit_price: decimal.Decimal.ZERO })
+    form.lines.push(Typed {})
 }
 
 fn add_party_row(mut company: invoice.Company, mut client: invoice.Client, list: str) {
@@ -210,10 +397,12 @@ fn remove_party_row(mut company: invoice.Company, mut client: invoice.Client, pa
 pub fn Form.add_row(mut form: Form, list: str) {
     match list {
         "invoiceDetails.billingDetails" => {
-            form.invoice.invoice_details.billing_details.push(invoice.Rate { kind: .Fixed })
+            form.invoice.invoice_details.billing_details.push(invoice.Rate { id: form.free_id(), label: role_name(.Tax) })
             form.rates.push("0")
         }
         "metadata.paymentInformation" => { form.invoice.metadata.payment_information.push(invoice.Field {}) }
+        "invoiceDetails.references" => { form.invoice.invoice_details.references.push(invoice.Field {}) }
+        "items" => form.add_line()
         _ => add_party_row(mut form.invoice.company_details, mut form.invoice.client_details, list)
     }
     form.changed()
@@ -222,22 +411,24 @@ pub fn Form.add_row(mut form: Form, list: str) {
 pub fn Form.remove_row(mut form: Form, path: str) {
     if after(path, "invoiceDetails.billingDetails.") is .Some(rest) {
         if row_of(rest) is .Some((i, _)) && i < form.rates.len() {
+            let gone = form.invoice.invoice_details.billing_details[i].id.clone()
+            // The next one may get the same id.
+            for item in mut form.invoice.items { item.untaxed.retain({ x => x != gone }) }
             let _ = form.invoice.invoice_details.billing_details.try_remove(i)
             let _ = form.rates.try_remove(i)
         }
+    } else if after(path, "invoiceDetails.references.") is .Some(rest) {
+        if row_of(rest) is .Some((i, _)) { drop_row(mut form.invoice.invoice_details.references, i) }
     } else if after(path, "metadata.paymentInformation.") is .Some(rest) {
         if row_of(rest) is .Some((i, _)) { drop_row(mut form.invoice.metadata.payment_information, i) }
     } else if after(path, "items.") is .Some(rest) {
-        if row_of(rest) is .Some((i, _)) && i < form.invoice.items.len() { let _ = form.invoice.items.try_remove(i) }
+        if row_of(rest) is .Some((i, _)) && i < form.lines.len() {
+            let _ = form.invoice.items.try_remove(i)
+            let _ = form.lines.try_remove(i)
+        }
     } else {
         remove_party_row(mut form.invoice.company_details, mut form.invoice.client_details, path)
     }
-    form.changed()
-}
-
-/// Replaces the item at `row`, or adds one when there's no such row.
-pub fn Form.set_item(mut form: Form, row: Option<u64>, item: invoice.Item) {
-    if row is .Some(i) && i < form.invoice.items.len() { form.invoice.items[i] = item.clone() } else { form.invoice.items.push(item.clone()) }
     form.changed()
 }
 
@@ -245,38 +436,36 @@ pub fn Form.move_item(mut form: Form, from: u64, to: u64) {
     if from >= form.invoice.items.len() || to >= form.invoice.items.len() { return }
     let item = form.invoice.items.try_remove(from) ?? { return }
     form.invoice.items.insert(to, move item) ?? ()
+    let line = form.lines.try_remove(from) ?? { return }
+    form.lines.insert(to, move line) ?? ()
     form.changed()
 }
 
-/// An item in its dialog. The numbers stay as typed until it's added.
-pub struct ItemDraft {
-    /// The row being edited, or none for a new item.
-    pub row: Option<u64> = .None
-    pub name: str = ""
-    pub description: str = ""
-    pub quantity: str = "1"
-    pub price: str = "1"
-    pub issues: Vec<invoice.Issue> = []
+/// `1.5 × $$33.33 = $$50.00`: how the numbers of a line were read, or "" while there's one that can't be.
+fn Form.line_sum(form: Form, i: u64) -> str {
+    let item = form.invoice.items[i]
+    if item.quantity.is_zero() || invoice.read_number(form.lines[i].price, form.point) is .None { return "" }
+    let code = form.invoice.invoice_details.currency
+    let total = item.total(code) ?? { return "" }
+    "${invoice.write_number(item.quantity.normalize(), form.point)} × ${invoice.format_price(code, item.unit_price)} = ${invoice.format_money(code, total)}"
 }
 
-pub fn ItemDraft.edit(item: invoice.Item, row: u64) -> ItemDraft {
-    ItemDraft {
-        row: .Some(row)
-        name: item.name.clone()
-        description: item.description.clone()
-        quantity: item.quantity.to_str()
-        price: item.unit_price.to_str()
+/// What a field is called on the screen, for a list of what's wrong.
+fn place_name(path: str) -> str {
+    for (start, name) in [("items.", "Line"), ("invoiceDetails.billingDetails.", "Tax, discount or fee"), ("invoiceDetails.references.", "Reference"), ("companyDetails.metadata.", "Your extra field"), ("clientDetails.metadata.", "Client's extra field"), ("metadata.paymentInformation.", "Payment information")] {
+        if after(path, start) is .Some(rest) && row_of(rest) is .Some((i, _)) { return "$name ${i + 1}" }
     }
-}
-
-/// The item, or none with `issues` saying why. A number that can't be read is no positive number.
-pub fn ItemDraft.finish(mut d: ItemDraft) -> Option<invoice.Item> {
-    let item = invoice.Item {
-        name: d.name.clone()
-        description: d.description.clone()
-        quantity: decimal.Decimal.parse(d.quantity.trim()) ?? decimal.Decimal.ZERO
-        unit_price: decimal.Decimal.parse(d.price.trim()) ?? decimal.Decimal.ZERO
+    match path {
+        "companyDetails.name" => "From"
+        "clientDetails.name" => "Bill to"
+        "companyDetails.logo" => "Logo"
+        "companyDetails.signature" => "Signature"
+        "invoiceDetails.serialNumber" => "Serial number"
+        "invoiceDetails.date" => "Invoice date"
+        "invoiceDetails.dueDate" => "Due date"
+        "invoiceDetails.currency" => "Currency"
+        "invoiceDetails.theme.baseColor" => "Theme color"
+        "items" => "Lines"
+        _ => ""
     }
-    d.issues = item.issues("item")
-    if d.issues.is_empty() { .Some(move item) } else { .None }
 }

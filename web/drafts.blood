@@ -1,0 +1,213 @@
+/// Work that isn't saved: a new invoice that was left, or edits to a saved one. It's kept in this
+/// browser while it's typed, so a closed page loses nothing.
+namespace web
+
+const DRAFTS: str = "inv_drafts"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Draft {
+    /// The key of a new invoice's form, or where the saved one is: `local/9f2c`.
+    pub id: str
+    /// Whose account it goes to, by email. Only they see it, and it goes when they log out.
+    pub owner: str = ""
+    /// The stored revision the edits were made to. None for a new invoice.
+    pub from: Option<str> = .None
+    pub invoice: invoice.Invoice
+    pub rates: Vec<str> = []
+    pub lines: Vec<Typed> = []
+    /// The decimal mark its numbers were typed with.
+    pub point: str = "."
+    /// How many changes it holds, to tell it from an earlier one of the same form.
+    pub edits: u64 = 0
+    pub updated_at: i64 = 0
+    pub day: str = ""
+}
+
+fn Draft.is_new(d: Draft) -> bool { place_of(d.id).is_none() }
+
+/// Where it's opened.
+fn Draft.address(d: Draft) -> str { if d.is_new() { "/create/invoice?draft=${d.id}" } else { "/edit/${d.id}" } }
+
+/// The name of this form's draft.
+fn Form.draft_id(form: Form) -> str { if form.saved is .Some(place) { place.key() } else { form.key.clone() } }
+
+/// What a new invoice starts from.
+pub enum Start {
+    Blank
+    /// Going on with one that wasn't saved.
+    Draft(str)
+    /// A copy of a saved one, as the same kind of document or as another.
+    Copy(Place, Option<invoice.Kind>)
+    /// What was written on the form of the landing page, once it's been looked up.
+    Sample(Option<str>)
+}
+
+fn Start.read(query: str) -> Start {
+    let id = std.url.query_param(query, "draft") ?? ""
+    if !id.is_empty() { return .Draft(id) }
+    if place_of(std.url.query_param(query, "copy") ?? "") is .Some(place) { return .Copy(place.clone(), invoice.Kind.parse(std.url.query_param(query, "as") ?? "")) }
+    if (std.url.query_param(query, "from") ?? "") == "sample" { .Sample(.None) } else { .Blank }
+}
+
+/// The form on the landing page. Its prices are in ringgit and its numbers have a decimal point.
+@derive(std.Json)
+struct Sample { client: str = "", tax: str = "", lines: Vec<SampleLine> = [] }
+
+@derive(std.Json)
+struct SampleLine { name: str = "", quantity: str = "", price: str = "" }
+
+fn Sample.put_on(s: Sample, mut inv: invoice.Invoice) {
+    inv.client_details.name = s.client.clone()
+    inv.invoice_details.currency = "MYR"
+    for line in s.lines {
+        let price = invoice.read_number(line.price, ".") ?? decimal.Decimal.ZERO
+        if line.name.is_empty() && !price.is_positive() { continue }
+        inv.items.push(invoice.Item { name: line.name.clone(), quantity: invoice.read_number(line.quantity, ".") ?? decimal.Decimal.ONE, unit_price: price })
+    }
+    let tax = invoice.read_number(s.tax, ".") ?? decimal.Decimal.ZERO
+    if tax.is_positive() { inv.invoice_details.billing_details = [invoice.Rate { id: "t1", label: "Tax", kind: .Percentage, value: tax }] }
+}
+
+fn Library.email(lib: Library) -> str { if lib.user is .Some(u) { u.email.clone() } else { "" } }
+
+/// The drafts that whoever is here may see, the last one first.
+fn Library.my_drafts(lib: Library) -> Vec<view Draft> {
+    let email = lib.email()
+    let out: Vec<view Draft> = []
+    for d in lib.drafts {
+        let one: view Draft = d
+        if d.owner.is_empty() || d.owner == email { out.push(one) }
+    }
+    out.sort_by { a, b => in_order(b.updated_at, a.updated_at) }
+    out
+}
+
+fn Library.draft(lib: Library, id: str) -> Option<view Draft> {
+    for d in lib.my_drafts() { if d.id == id { return .Some(d) } }
+    .None
+}
+
+/// The drafts that belong to the account, which go when it does.
+fn Library.owned_drafts(lib: Library) -> Vec<str> { [d.id.clone() for d in lib.my_drafts() if !d.owner.is_empty()] }
+
+fn Library.drop_draft(mut lib: Library, id: str, mut out: Vec<Command>) {
+    if lib.drafts.find_index({ d => d.id == id }) is .None { return }
+    lib.drafts.retain({ d => d.id != id })
+    out.push(drop_from(DRAFTS, id))
+}
+
+/// Whose the draft of the open form is: "" for anyone's here. None for the account's while it isn't known whose
+/// that is, since the draft would then show to anyone.
+fn App.draft_owner(app: App) -> Option<str> {
+    let form = app.editor.form?
+    let to_account = if form.saved is .Some(place) { place.storage is .Server } else { app.library.syncs() }
+    if !to_account { return .Some("") }
+    let email = app.library.email()
+    if email.is_empty() { .None } else { .Some(move email) }
+}
+
+/// Keeps what's in the open form, unless that's saved or kept already.
+fn App.keep_draft(mut app: App, e: Event) {
+    let .Some(form) = app.editor.form else { return }
+    if !form.loose() { return }
+    let owner = app.draft_owner() ?? { return }
+    let d = Draft {
+        id: form.draft_id()
+        owner: move owner
+        from: form.from.clone()
+        invoice: form.invoice.clone()
+        rates: form.rates.clone()
+        lines: form.lines.clone()
+        point: form.point.clone()
+        edits: form.edits
+        updated_at: e.now
+        day: e.today.clone()
+    }
+    app.commands.push(Command { name: "db.put", key: DRAFTS, value: std.json.encode(d) }.then("drafted", "${d.edits} ${d.id}"))
+    app.library.drafts.retain({ x => x.id != d.id })
+    app.library.drafts.push(move d)
+}
+
+/// The answer to `keep_draft`.
+fn App.on_drafted(mut app: App, e: Event) {
+    let parts = e.key.splitn(" ", 2)
+    let form = std.mem.take(mut app.editor.form) ?? {
+        if !e.ok { app.bad("Your draft couldn't be kept", e.value) }
+        return
+    }
+    if parts.len() == 2 && form.draft_id() == parts[1] {
+        if e.ok {
+            form.drafted = std.num.parse_u64(parts[0]) ?? 0
+            // So that loading the page again goes on with it.
+            if form.saved is .None && !(app.start is .Draft(_)) {
+                app.start = .Draft(form.key.clone())
+                app.commands.push(Command { name: "replace", key: app.address() })
+            }
+        } else if !app.library.drafts_failed {
+            app.library.drafts_failed = true
+            app.bad("This browser can't keep drafts", "Save the invoice before you leave, or what you typed is lost.")
+        }
+    }
+    app.editor.form = .Some(move form)
+}
+
+/// Puts the unsaved work of a draft in the open form.
+fn Form.resume(mut form: Form, d: Draft) {
+    form.invoice = d.invoice.clone()
+    form.rates = if d.rates.len() == d.invoice.invoice_details.billing_details.len() && d.point == form.point { d.rates.clone() } else { rates_of(d.invoice, form.point) }
+    form.lines = if d.lines.len() == d.invoice.items.len() && d.point == form.point { d.lines.clone() } else { lines_of(d.invoice, form.point) }
+    if form.lines.is_empty() { form.add_line() }
+    form.name_rates()
+    form.from = d.from.clone()
+    form.edits = std.num.max(d.edits, 1)
+    form.kept = 0
+    form.drafted = form.edits
+    form.resumed = true
+    form.check()
+}
+
+/// Goes on with edits to the open saved invoice, if there are any that weren't saved.
+fn App.resume_edits(mut app: App) {
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    if form.saved is .Some(place) && form.edits == 0 && app.library.draft(place.key()) is .Some(d) {
+        form.resume(d)
+        app.commands.push(redraw("0"))
+    }
+    app.editor.form = .Some(move form)
+}
+
+/// Forgets a draft for good. Its form starts over from what's saved.
+fn App.discard(mut app: App, id: str) {
+    app.library.drop_draft(id, mut app.commands)
+    let open = if app.editor.form is .Some(form) { form.draft_id() == id } else { false }
+    if !open { return }
+    app.editor.form = .None
+    if app.route is .Create { app.go("/create/invoice") } else { app.open(app.route.clone()) }
+}
+
+/// Edits to an invoice that has moved to the account go with it.
+fn App.move_draft(mut app: App, id: str) {
+    let here = Place { storage: .Local, id: id.clone() }.key()
+    let found: Option<Draft> = if app.library.draft(here) is .Some(d) { .Some(d.to_owned()) } else { .None }
+    let d = found ?? { return }
+    d.id = Place { storage: .Server, id: id.clone() }.key()
+    d.owner = app.library.email()
+    app.commands.push(Command { name: "db.put", key: DRAFTS, value: std.json.encode(d) })
+    app.library.drop_draft(here, mut app.commands)
+    app.library.drafts.push(move d)
+}
+
+/// The drafts above the table of invoices.
+fn App.drafts_view(app: App) -> str {
+    let drafts = app.library.my_drafts()
+    if drafts.is_empty() { return "" }
+    let out = "<section class=\"drafts\" aria-labelledby=\"drafts\"><h2 id=\"drafts\">Not saved yet</h2><ul>"
+    for d in drafts {
+        let inv = d.invoice
+        let client: str = if inv.client_details.name.is_empty() { "No client yet" } else { inv.client_details.name.clone() }
+        out.push("<li data-id=\"${esc(d.id)}\"><a href=\"${esc(d.address())}\"><strong>${esc(client)}</strong><small>${if d.is_new() { "New ${std.text.lower(inv.invoice_details.kind.title())}" } else { "Changes to ${esc(inv.number())}" }} · ${day_text(d.day)}</small></a><span class=\"number\">${money(inv.invoice_details.currency, try inv.total())}</span>${icon_button("ghost", "draft.delete", d.id, "trash", "Delete this draft")}</li>")
+    }
+    out.push("</ul></section>")
+    out
+}

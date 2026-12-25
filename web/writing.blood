@@ -8,9 +8,13 @@ pub struct Editor {
     pub form: Option<Form> = .None
     /// The invoice in the address couldn't be found or loaded.
     pub lost: Option<str> = .None
+    /// The account's invoice, until it's known whether there's a draft of it.
+    pub arrived: Option<invoice.Record> = .None
     pub view: View = .Both
     /// Some of the invoice doesn't fit on its page.
     pub clipped: bool = false
+    /// The kinds of writing on it that can't be drawn properly.
+    pub undrawn: Vec<str> = []
     pub fonts: paper.Library = paper.Library.new()
 }
 
@@ -18,7 +22,13 @@ pub struct Editor {
 fn Editor.close(mut ed: Editor) {
     ed.form = .None
     ed.lost = .None
+    ed.arrived = .None
     ed.clipped = false
+    ed.undrawn = []
+}
+
+fn Editor.undrawn_text(ed: Editor) -> str {
+    "This invoice has ${std.text.join(ed.undrawn, ", ")}. Those letters show as boxes or come out wrong in the file."
 }
 
 /// Whether `key` names the open form, for an answer to something a form asked for.
@@ -33,6 +43,7 @@ fn App.change_form(mut app: App, delay: str, act: |mut Form| -> ()) {
     act(mut form)
     app.editor.form = .Some(move form)
     app.commands.push(redraw(delay))
+    app.commands.push(Command { name: "later", key: "draft", value: "600" })
 }
 
 /// The invoice's own events. `false` when `e` isn't one.
@@ -43,15 +54,23 @@ fn App.on_editor(mut app: App, e: Event) -> bool {
             let here = if app.route is .Edit(p) { p.storage is .Server && p.id == e.key } else { false }
             if !here || app.editor.form is .Some(_) { return true }
             if e.read<invoice.Record>() is .Some(r) {
-                app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision, r.standing())
+                app.editor.arrived = .Some(r.clone())
             } else {
                 app.editor.lost = .Some(if e.ok { "This invoice could not be read." } else { e.value.clone() })
             }
         }
         "view" => { app.editor.view = match e.value { "form" => .Form, "preview" => .Preview, _ => .Both } }
-        "field" => app.change_form("300") { form => form.set(e.key, e.value) }
+        "field" => {
+            if e.key == "invoiceDetails.kind" { return app.change_kind(e.value) }
+            app.change_form("300") { form => form.set(e.key, e.value) }
+            app.fill_known(e.key)
+        }
+        "draft" => app.keep_draft(e)
+        "drafted" => app.on_drafted(e)
+        "carried" => app.take_pictures(e)
         "add" => app.change_form("300") { form => form.add_row(e.key) }
         "remove" => app.change_form("300") { form => form.remove_row(e.key) }
+        "untax" => app.change_form("300") { form => form.toggle_tax(e.key) }
         "move" => app.change_form("300") { form => form.move_item(std.num.parse_u64(e.key) ?? 0, std.num.parse_u64(e.value) ?? 0) }
         "preview" => app.draw(e.name)
         "view-pdf" | "download-pdf" | "download-png" | "download-bundle" => {
@@ -92,37 +111,146 @@ fn whole_fields(fields: [invoice.Field]) -> Vec<invoice.Field> {
 fn App.settle(mut app: App) {
     if app.editor.form is .Some(_) || app.editor.lost is .Some(_) { return }
     if app.route is .Create {
-        if !app.library.records_settled() || app.library.defaults_state is .Waiting { return }
-        let inv = invoice.Invoice.starter(app.today)
+        if !app.library.records_settled() || app.library.defaults_state is .Waiting || app.library.drafts_state is .Waiting { return }
+        if app.start is .Sample(.None) { return }
+        if app.start is .Draft(id) {
+            let id = id.clone()
+            app.open_draft(id)
+            return
+        }
+        let kind: invoice.Kind = .Invoice
+        if app.start is .Copy(place, other) {
+            if app.library.find(place) is .Some(r) { kind = r.invoice_fields.invoice_details.kind }
+            if other is .Some(k) { kind = k }
+        }
+        let inv = app.numbered(invoice.Invoice.starter(app.today), kind)
+        // The account's list leaves the pictures out, so they're fetched with the whole invoice.
+        let pictures: Option<Command> = .None
+        if invoice.newest(app.library.records(), .None) is .Some(last) {
+            inv = inv.following(last.invoice_fields)
+            if last.storage is .Server && !(app.start is .Copy(_, _)) { pictures = fetch_invoice(Place { storage: .Server, id: last.id.clone() }) }
+        }
         let company = app.library.defaults.company_details
         let client = app.library.defaults.client_details
-        inv.company_details = invoice.Company { name: company.name.clone(), address: company.address.clone(), metadata: whole_fields(company.metadata) }
+        if !company.name.is_empty() {
+            inv.company_details.name = company.name.clone()
+            inv.company_details.address = company.address.clone()
+            inv.company_details.metadata = whole_fields(company.metadata)
+        }
         inv.client_details = invoice.Client { name: client.name.clone(), address: client.address.clone(), metadata: whole_fields(client.metadata) }
-        let numbered = inv.numbered_after(app.library.records())
         if app.library.records_missing() {
-            numbered.invoice_details.serial_number = ""
             app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
         }
-        app.edit(move numbered, .None, "", .Owed)
+        let sampled = false
+        if app.start is .Sample(.Some(text)) && (try std.json.decode<Sample>(text)).ok() is .Some(s) {
+            s.put_on(mut inv)
+            sampled = true
+        }
+        app.edit(move inv, .None, "", [])
+        if sampled { app.change_form("0") { form => form.changed() } }
+        if pictures is .Some(ask) {
+            if std.mem.take(mut app.editor.form) is .Some(form) { app.editor.form = .Some(Form { wants_pictures: true, ..form }) }
+            app.commands.push(ask.clone().then("carried", app.fresh))
+        }
+        if app.start is .Copy(place, _) {
+            let from = place.clone()
+            app.copy_from(from)
+        }
+    }
+    // Drafts of the account's invoices show only once it's known whose account it is.
+    if app.library.drafts_state is .Waiting { return }
+    if !(app.library.me is .Waiting) && std.mem.take(mut app.editor.arrived) is .Some(r) {
+        app.edit(r.invoice_fields.clone(), .Some(Place { storage: .Server, id: r.id.clone() }), r.revision, r.events.clone())
+        return
     }
     let here: Option<Place> = if app.route is .Edit(place) && place.storage is .Local { .Some(place.clone()) } else { .None }
     if here is .Some(place) && !(app.library.local.state is .Waiting) {
         if app.library.find(place) is .Some(r) {
             let inv = r.invoice_fields.clone()
             let revision = r.revision.clone()
-            let standing = r.standing()
-            app.edit(move inv, here, revision, move standing)
+            let events = r.events.clone()
+            app.edit(move inv, here, revision, move events)
         } else {
             app.editor.lost = .Some("Invoice not found! Please try again later.")
         }
     }
 }
 
-fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str, move standing: invoice.Standing) {
-    let form = Form.open(move inv, saved, revision, app.fresh)
-    form.standing = move standing
+/// Makes a new document a `kind`, with the next number of that kind that's free. The number stays empty
+/// while the last one used isn't known.
+fn App.numbered(app: App, move inv: invoice.Invoice, kind: invoice.Kind) -> invoice.Invoice {
+    inv = inv.numbered(kind, invoice.newest(app.library.records(), .Some(kind)))
+    if kind is .Credit { inv.invoice_details.due_date = .None }
+    if app.library.records_missing() {
+        inv.invoice_details.serial_number = ""
+    } else {
+        while app.library.number_taken(inv.number()) { inv.invoice_details.serial_number = invoice.next_serial(inv.invoice_details.serial_number) }
+    }
+    inv
+}
+
+/// Each kind has numbers of its own, so another kind means another number.
+fn App.change_kind(mut app: App, name: str) -> bool {
+    let kind = invoice.Kind.parse(name) ?? { return true }
+    let form = std.mem.take(mut app.editor.form) ?? { return true }
+    if form.saved is .None && form.invoice.invoice_details.kind != kind {
+        form.invoice = app.numbered(form.invoice.clone(), kind)
+        form.changed()
+    }
+    app.editor.form = .Some(move form)
+    app.change_form("0") { _ => {} }
+    true
+}
+
+/// Goes on with a new invoice that wasn't saved.
+fn App.open_draft(mut app: App, id: str) {
+    let found: Option<Draft> = if app.library.draft(id) is .Some(d) { .Some(d.to_owned()) } else { .None }
+    if found is .Some(d) {
+        app.edit(invoice.Invoice.starter(app.today), .None, "", [])
+        let form = std.mem.take(mut app.editor.form) ?? { return }
+        // The same key names the same invoice, so one whose save was never answered isn't stored twice.
+        form.key = d.id.clone()
+        form.revision = d.id.clone()
+        form.resume(d)
+        app.editor.form = .Some(move form)
+        return
+    }
+    // It was saved since, under the draft's own name.
+    for storage in [invoice.Storage.Local, invoice.Storage.Server] {
+        let place = Place { storage, id: id.clone() }
+        if app.library.find(place) is .Some(_) {
+            app.commands.push(Command { name: "replace", key: "/edit/${place.key()}" })
+            app.open(.Edit(move place))
+            return
+        }
+    }
+    app.editor.lost = .Some("This draft isn't in this browser any more, or belongs to an account you're not logged in to.")
+}
+
+/// The logo and signature of the invoice that a new one carries on from.
+fn App.take_pictures(mut app: App, e: Event) {
+    let r = e.read<invoice.Record>() ?? { return }
+    if !app.editor.holds(e.key) { return }
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    if !form.wants_pictures {
+        app.editor.form = .Some(move form)
+        return
+    }
+    form.wants_pictures = false
+    let from = r.invoice_fields.company_details
+    if form.invoice.company_details.logo is .None { form.invoice.company_details.logo = from.logo.clone() }
+    if form.invoice.company_details.signature is .None { form.invoice.company_details.signature = from.signature.clone() }
+    form.check()
     app.editor.form = .Some(move form)
     app.commands.push(redraw("0"))
+}
+
+fn App.edit(mut app: App, move inv: invoice.Invoice, saved: Option<Place>, revision: str, move events: Vec<invoice.Event>) {
+    let form = Form.open(move inv, saved, revision, app.fresh, app.point)
+    form.events = move events
+    app.editor.form = .Some(move form)
+    app.commands.push(redraw("0"))
+    app.resume_edits()
 }
 
 /// The answer to a save. The form it came from may be closed by now, or another one may be open.
@@ -130,19 +258,37 @@ fn App.on_saved(mut app: App, e: Event) {
     let stored = e.read<invoice.Record>()
     if stored is .Some(r) { app.library.show(r, mut app.commands) }
     let was_new = false
-    let mine = app.editor.holds(e.key)
+    // The form's key, and which of its changes were sent.
+    let parts = e.key.splitn(" ", 2)
+    let key = parts[0].clone()
+    let sent = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { std.u64.MAX }
+    if stored is .Some(r) {
+        for id in [key.clone(), Place { storage: r.storage, id: r.id.clone() }.key()] {
+            // One that was changed after the save was sent still holds something.
+            if app.library.draft(id) is .Some(d) && d.edits > sent { continue }
+            app.library.drop_draft(id, mut app.commands)
+        }
+    }
+    let mine = app.editor.holds(key)
     if mine {
         let form = std.mem.take(mut app.editor.form) ?? { return }
         form.saving = false
         if stored is .Some(r) {
-            was_new = form.saved is .None
+            was_new = form.saved is .None || app.route is .Create
             form.saved = .Some(Place { storage: r.storage, id: r.id.clone() })
             form.from = .Some(r.revision.clone())
             form.revision = app.fresh.clone()
             form.kept = form.sent
-            // It may have been marked as paid or refunded somewhere else in the meantime.
-            if form.standing != r.standing() {
-                form.standing = r.standing()
+            form.resumed = false
+            // What was typed since goes in a draft of the saved invoice, not of the new one.
+            form.drafted = form.kept
+            if form.edits != form.kept {
+                app.library.drop_draft(key, mut app.commands)
+                app.commands.push(Command { name: "later", key: "draft", value: "0" })
+            }
+            // It may have been paid somewhere else in the meantime.
+            if form.events != r.events {
+                form.events = r.events.clone()
                 app.commands.push(redraw("0"))
             }
         }
@@ -157,13 +303,14 @@ fn App.on_saved(mut app: App, e: Event) {
         }
         return
     }
+    let name = r.invoice_fields.invoice_details.kind.title()
     if !mine {
-        app.good("Invoice saved successfully", r.invoice_fields.number())
+        app.good("$name saved successfully", r.invoice_fields.number())
     } else if was_new {
-        app.good("Invoice saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
+        app.good("$name saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
         app.go("/edit/${Place { storage: r.storage, id: r.id.clone() }.key()}")
     } else {
-        app.good("Invoice edited successfully", "Your changes are saved.")
+        app.good("$name edited successfully", "Your changes are saved.")
     }
 }
 
@@ -195,7 +342,7 @@ fn App.store(mut app: App, form: Form, e: Event) -> bool {
         app.bad("Failed to save invoice", "It's no longer in this browser.")
         return false
     }
-    app.commands.push(command.then("saved", form.key))
+    app.commands.push(command.then("saved", "${form.key} ${form.edits}"))
     true
 }
 
@@ -210,12 +357,14 @@ fn App.draw(mut app: App, what: str) {
         app.prompt.dialog = .Errors
         return
     }
-    let doc = paper.render(form.invoice, form.standing, mut app.editor.fonts)
+    let doc = paper.render(form.whole(), form.events, mut app.editor.fonts)
     if !app.editor.fonts.wanted.is_empty() {
         app.commands.push(Command { name: "fonts", key: std.text.join(app.editor.fonts.wanted, "\n"), then: what.clone(), tag: "again" })
         return
     }
     app.editor.clipped = doc.clipped
+    app.editor.undrawn = doc.undrawn.clone()
+    if what != "preview" && !doc.undrawn.is_empty() { app.bad("Some text can't be printed", app.editor.undrawn_text()) }
     match what {
         "view-pdf" | "download-pdf" => {
             app.file = doc.pdf(app.editor.fonts)

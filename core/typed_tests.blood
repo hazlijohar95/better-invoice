@@ -1,0 +1,33 @@
+namespace invoice
+
+fn typed(text: str, point: str) -> str { if read_number(text, point) is .Some(n) { n.to_str() } else { "no" } }
+
+test "a number that can only be read one way is read that way everywhere" {
+    for point in [".", ","] {
+        for (text, want) in [
+            ("1500", "1500"), ("1,500.50", "1500.50"), ("1.500,50", "1500.50"), ("1 500,50", "1500.50"), ("1\u{a0}500", "1500"),
+            ("1'500.50", "1500.50"), ("12,34,567", "1234567"), ("1.234.567", "1234567"), ("1,5", "1.5"), ("1.5", "1.5"), ("0,125", "0.125"),
+            ("1500,125", "1500.125"), ("-50", "-50"), ("\u{2212}50", "-50"), ("$$1500", "1500"), ("€ 9,99", "9.99"), (".5", "0.5"), ("5.", "5"),
+            ("١٥٠٠", "1500"), ("١٬٥٠٠٫٢٥", "1500.25"), ("१५००", "1500"), ("１５００", "1500"), (" 7 ", "7"),
+        ] {
+            assert typed(text, point) == want
+        }
+    }
+}
+
+test "one that can be read two ways goes by the reader's own decimal mark" {
+    assert typed("1,500", ".") == "1500" && typed("1,500", ",") == "1.500"
+    assert typed("1.500", ",") == "1500" && typed("1.500", ".") == "1.500"
+}
+
+test "what isn't a number isn't guessed at" {
+    for text in ["", "-", "8x", "1,50,0", "1.2.3", "1,234.5.6", "1.500,5,0", "12,3456.7", "1-2", "--1", ".", "1e5", "99999999999999999999999999999999999999999"] {
+        assert typed(text, ".") == "no"
+    }
+}
+
+test "a number is read back the way it was written" {
+    for point in [".", ","] {
+        for text in ["1.500", "12.345", "-0.5", "1500", "1234567.891"] { assert typed(write_number(dec(text), point), point) == text }
+    }
+}

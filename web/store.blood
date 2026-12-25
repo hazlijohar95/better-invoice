@@ -58,7 +58,7 @@ fn fetch_picture(p: Picture) -> Option<Command> {
 
 /// Stores the invoice in `form` as a new one.
 fn save_new(storage: invoice.Storage, form: Form, now: i64) -> Command {
-    let (id, revision, fields) = (form.key.clone(), form.revision.clone(), form.invoice.clone())
+    let (id, revision, fields) = (form.key.clone(), form.revision.clone(), form.whole())
     match storage {
         .Local => keep(LocalSave { from: .None, record: invoice.Record { id: move id, storage: .Local, invoice_fields: move fields, created_at: now, updated_at: now, revision: move revision } })
         .Server => http("POST /api/invoices", std.json.encode(invoice.NewInvoice { id: move id, revision: move revision, invoice_fields: move fields }))
@@ -68,7 +68,7 @@ fn save_new(storage: invoice.Storage, form: Form, now: i64) -> Command {
 /// Stores the invoice in `form` over the one at `place`, which is `old` as far as it's known. None
 /// when it's no longer there.
 fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i64) -> Option<Command> {
-    let (from, revision, fields) = (form.from.clone(), form.revision.clone(), form.invoice.clone())
+    let (from, revision, fields) = (form.from.clone(), form.revision.clone(), form.whole())
     match place.storage {
         .Local => {
             let r = old ?? { return .None }
@@ -81,31 +81,22 @@ fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i6
     }
 }
 
-/// When a payment on `day` was: now if that's today, or else the middle of the day, which a change of
-/// the clocks can't move into another one.
-fn Event.instant_on(e: Event, day: str) -> i64 {
-    if day == e.today { return e.now }
-    let then = std.time.parse_date(day) ?? { return e.now }
-    let today = std.time.parse_date(e.today) ?? { return e.now }
-    e.noon + (std.time.days_from_civil(then) - std.time.days_from_civil(today)) * 86400000
+/// Adds or takes back one event. The rest of the invoice isn't sent, so this can't undo an edit made
+/// somewhere else, nor another event.
+@derive(std.Json)
+struct LocalEvent { id: str, add: Option<invoice.Event> = .None, remove: str = "" }
+
+fn save_event(place: Place, event: invoice.Event) -> Command {
+    match place.storage {
+        .Local => Command { name: "db.event", key: INVOICES, value: std.json.encode(LocalEvent { id: place.id.clone(), add: .Some(event.clone()) }) }
+        .Server => http("POST /api/invoices/${place.id}/events", std.json.encode(event))
+    }
 }
 
-/// `paid_at` counts for an invoice that's paid. `revision` is a fresh id that names this change.
-fn save_status(move r: invoice.Record, status: invoice.Status, paid_at: i64, now: i64, revision: str) -> Command {
-    match r.storage {
-        .Local => {
-            let from = r.revision.clone()
-            r.status = status
-            r.paid_at = if status is .Success { .Some(paid_at) } else { .None }
-            r.updated_at = now
-            r.revision = revision.clone()
-            keep(LocalSave { from: .Some(from), record: move r })
-        }
-        .Server => http("PUT /api/invoices/${r.id}/status", std.json.encode(invoice.NewStatus {
-            status
-            paid_at: if status is .Success { .Some(paid_at) } else { .None }
-            from: .Some(invoice.OldStatus { status: r.status, paid_at: r.paid_at })
-        }))
+fn delete_event(place: Place, id: str) -> Command {
+    match place.storage {
+        .Local => Command { name: "db.event", key: INVOICES, value: std.json.encode(LocalEvent { id: place.id.clone(), remove: id.clone() }) }
+        .Server => http("DELETE /api/invoices/${place.id}/events/$id", "")
     }
 }
 
@@ -116,9 +107,8 @@ fn copy_to_account(r: invoice.Record) -> Command {
         id: r.id.clone()
         revision: if r.revision.is_empty() { r.id.clone() } else { r.revision.clone() }
         invoice_fields: r.invoice_fields.clone()
-        status: r.status
         created_at: .Some(r.created_at)
-        paid_at: r.paid_at
+        events: .Some(r.events.clone())
     }))
 }
 
@@ -146,6 +136,8 @@ fn delete_picture(place: Place) -> Command {
 
 /// Default details are only ever kept in this browser.
 fn list_defaults() -> Command { Command { name: "db.all", key: DEFAULTS } }
+
+fn list_drafts() -> Command { Command { name: "db.lines", key: DRAFTS } }
 
 fn save_defaults(d: Defaults) -> Command { Command { name: "db.put", key: DEFAULTS, value: std.json.encode(d) } }
 

@@ -13,10 +13,27 @@ const ROOT = new URL("..", import.meta.url)
 const SITE = "https://vault.test"
 const DAY = 86_400_000
 
+/** Invoices from before 0006, one with each status there was. */
+const OLD_STATUSES = `
+  INSERT INTO users(id, google_id, email, name, syncs, created_at) VALUES('old', 'old', 'old', 'old', 1, 1);
+  INSERT INTO invoices(id, user_id, status, document, created_at, updated_at, paid_at) VALUES
+    ('1', 'old', 'pending', '{}', 1, 1, NULL), ('2', 'old', 'success', '{}', 1, 1, ${Date.UTC(2026, 10, 30, 23)}),
+    ('3', 'old', 'success', '{}', 1, 1, NULL), ('4', 'old', 'refunded', '{}', 1, 1, NULL), ('5', 'old', 'expired', '{}', 1, 1, NULL);`
+
 let db
 let worker
+/** The events that the migrations made of those. */
+let filled
 /** What becomes of the next transaction that contains this text: its answer gets lost. */
 let loseAnswerTo
+
+const valid = {
+  companyDetails: { name: "Acme" },
+  clientDetails: { name: "One" },
+  invoiceDetails: { serialNumber: "1", date: "2026-12-20" },
+  items: [{ name: "Work" }],
+  metadata: {},
+}
 
 const asSent = new Proxy({}, { get: () => (value) => value, has: () => true })
 
@@ -59,7 +76,11 @@ async function bundle() {
 before(async () => {
   db = new PGlite()
   const migrations = (await readdir(new URL("migrations", ROOT))).sort()
-  for (const name of migrations) await db.exec(await readFile(new URL(`migrations/${name}`, ROOT), "utf8"))
+  for (const name of migrations) {
+    if (name.startsWith("0006")) await db.exec(OLD_STATUSES)
+    await db.exec(await readFile(new URL(`migrations/${name}`, ROOT), "utf8"))
+  }
+  filled = (await db.query("SELECT invoice_id, act, day, amount FROM events ORDER BY invoice_id, created_at")).rows
   const text = (value) => ({ type: "text", value })
   worker = new Miniflare({
     workers: [
@@ -198,21 +219,35 @@ test("documents are changed together and found by their text in Postgres", async
   assert.equal((await db.query("SELECT * FROM document_texts")).rows.length, 0)
 })
 
-test("a status set from an older copy doesn't replace a payment", async () => {
-  await db.query("INSERT INTO invoices(id, user_id, status, document, revision, created_at, updated_at) VALUES('a', 'ada', 'pending', $1, 'r', 1, 1)", [
+test("a paid or refunded invoice from before events gets those", () => {
+  assert.deepEqual(filled.map((e) => [e.invoice_id, e.act, e.day, e.amount]), [
+    ["2", "paid", "2026-11-30", null],
+    ["3", "paid", "", null],
+    ["4", "paid", "", null],
+    ["4", "refunded", "", null],
+  ])
+})
+
+test("payments are added once and taken back in Postgres", async () => {
+  await db.query("INSERT INTO invoices(id, user_id, document, revision, created_at, updated_at) VALUES('a', 'ada', $1, 'r', 1, 1)", [
     JSON.stringify({ companyDetails: { name: "Acme" }, clientDetails: { name: "One" }, invoiceDetails: {}, items: [], metadata: {} }),
   ])
-  const set = async (status, paidAt, from) =>
-    (await worker.dispatchFetch(`${SITE}/api/invoices/a/status`, {
-      method: "PUT",
-      headers: { Cookie: "invoicely_session=ada", "Content-Type": "application/json" },
-      body: JSON.stringify({ status, paidAt, from }),
-    })).status
-  const pending = { status: "pending", paidAt: null }
-  assert.equal(await set("success", DAY, pending), 200)
-  assert.equal(await set("success", DAY, pending), 200)
-  assert.equal(await set("success", 2 * DAY, pending), 409)
-  const { rows } = await db.query("SELECT status, paid_at FROM invoices WHERE id = 'a'")
-  assert.deepEqual([rows[0].status, Number(rows[0].paid_at)], ["success", DAY])
-  assert.equal(await set("pending", null, { status: "success", paidAt: DAY }), 200)
+  const send = async (method, path, body) => {
+    const headers = { Cookie: "invoicely_session=ada", "Content-Type": "application/json" }
+    return (await worker.dispatchFetch(`${SITE}/api/invoices${path}`, { method, headers, body: body && JSON.stringify(body) })).json()
+  }
+  const first = { id: "p1", type: "paid", day: "2026-12-20", amount: "0.4", note: "Cash" }
+  loseAnswerTo = "INSERT INTO events"
+  await send("POST", "/a/events", first)
+  const again = await send("POST", "/a/events", first)
+  assert.deepEqual(again.events, [first])
+  assert.equal((await send("POST", "/a/events", { id: "s", type: "sent", day: "2026-12-21" })).events.length, 2)
+  const added = await send("POST", "", { id: "b", revision: "r", invoiceFields: valid, events: [first] })
+  assert.deepEqual(added.events, [first])
+  assert.deepEqual((await send("GET", "")).map((r) => r.events.length).sort(), [1, 2])
+  // The same id again replaces it, and moving an invoice again leaves only the events it has now.
+  assert.deepEqual((await send("POST", "/b/events", { ...first, amount: "0.5" })).events, [{ ...first, amount: "0.5" }])
+  assert.equal((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid })).events.length, 1)
+  assert.deepEqual((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid, events: [] })).events, [])
+  assert.equal((await send("DELETE", "/a/events/p1")).events.length, 1)
 })

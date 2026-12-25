@@ -19,10 +19,10 @@ pub struct NewInvoice {
     pub id: str = ""
     pub revision: str = ""
     pub invoice_fields: Invoice
-    pub status: Status = .Pending
-    /// When it was made, for one that was kept in the browser until now.
+    /// When it was made and what happened since, for one that was kept in the browser until now. The
+    /// events replace all that are stored; without any given, those stay as they are.
     pub created_at: Option<i64> = .None
-    pub paid_at: Option<i64> = .None
+    pub events: Option<Vec<Event>> = .None
 }
 
 /// An edit of a saved invoice.
@@ -48,23 +48,6 @@ pub fn is_id(text: str) -> bool {
     }
     true
 }
-
-@derive(Copy, std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct NewStatus {
-    pub status: Status
-    /// When it was paid, for an invoice that is. Now, when it's left out.
-    pub paid_at: Option<i64> = .None
-    /// What it's changed from, or none to change whatever is stored.
-    pub from: Option<OldStatus> = .None
-}
-
-/// The status and the time of payment that a browser last saw.
-@derive(Copy, std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct OldStatus { pub status: Status, pub paid_at: Option<i64> = .None }
-
-pub const SAME_STATUS: str = "Try updating to a different status. Current status is same as the new status."
 
 @derive(std.Json)
 pub struct NewImage { pub kind: str, pub url: str }

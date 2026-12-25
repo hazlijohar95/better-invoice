@@ -1,4 +1,4 @@
-/// The number a new invoice gets.
+/// What a new invoice takes over from the ones before it.
 namespace invoice
 
 /// Adds one to the last run of digits, keeping its padding and the text around it: `0099` becomes
@@ -22,17 +22,60 @@ pub fn next_serial(serial: str) -> str {
     "${serial[0..start]}$head${std.text.from_utf8_lossy(digits)}${serial[end..]}"
 }
 
-/// A new invoice that carries on from the one created last, wherever that one is stored.
-pub fn Invoice.numbered_after(move inv: Invoice, records: [view Record]) -> Invoice {
+/// The document created last, or the last one of a kind.
+pub fn newest(records: [view Record], kind: Option<Kind>) -> Option<view Record> {
     let last: Option<u64> = .None
     for i in 0..records.len() {
+        if kind is .Some(k) && records[i].invoice_fields.invoice_details.kind != k { continue }
         let newer = if last is .Some(l) { records[i].created_at > records[l].created_at } else { true }
         if newer { last = .Some(i) }
     }
-    if last is .Some(l) {
-        let from = records[l].invoice_fields.invoice_details
-        inv.invoice_details.prefix = from.prefix.clone()
-        inv.invoice_details.serial_number = next_serial(from.serial_number)
+    if last is .Some(l) { .Some(records[l]) } else { .None }
+}
+
+/// Makes a new document a `kind`, with the number after `last`, which is the last one of that kind.
+pub fn Invoice.numbered(move inv: Invoice, kind: Kind, last: Option<view Record>) -> Invoice {
+    inv.invoice_details.kind = kind
+    inv.invoice_details.prefix = kind.prefix()
+    inv.invoice_details.serial_number = "0001"
+    if last is .Some(r) {
+        inv.invoice_details.prefix = r.invoice_fields.invoice_details.prefix.clone()
+        inv.invoice_details.serial_number = next_serial(r.invoice_fields.invoice_details.serial_number)
+        // A quote may be open longer than an invoice.
+        inv.invoice_details.due_date = r.invoice_fields.invoice_details.due_after(inv.invoice_details.date)
     }
     inv
+}
+
+/// The number without what the document is: `INV-0001` of `Invoice INV-0001`.
+pub fn Invoice.short_number(inv: Invoice) -> str {
+    let whole = inv.number()
+    let title = "${std.text.lower(inv.invoice_details.kind.title())} "
+    if std.text.lower(whole).starts_with(title) && whole.len() > title.len() { whole[title.len()..].clone() } else { whole }
+}
+
+/// A new document that carries on from `last`, whatever kind that was: what a business has on every one.
+/// Who it's for, what for, and the notes, discounts and fees that go with that, start empty.
+pub fn Invoice.following(move inv: Invoice, last: Invoice) -> Invoice {
+    let from = last.invoice_details
+    inv.company_details = last.company_details.clone()
+    inv.invoice_details.theme = from.theme.clone()
+    inv.invoice_details.currency = from.currency.clone()
+    inv.invoice_details.payment_terms = from.payment_terms.clone()
+    inv.invoice_details.prices_include_tax = from.prices_include_tax
+    // Rates from before there were roles have no id. They all read as taxes, though some are discounts or fees.
+    for r in from.billing_details { if r.role is .Tax && r.kind is .Percentage && !r.value.is_negative() && !r.id.is_empty() { inv.invoice_details.billing_details.push(r.clone()) } }
+    inv.metadata.terms = last.metadata.terms.clone()
+    inv.metadata.payment_information = last.metadata.payment_information.clone()
+    inv
+}
+
+/// The due date of an invoice dated `day` that leaves as much time to pay as this one does.
+pub fn Details.due_after(d: Details, day: str) -> Option<str> {
+    let due = std.time.parse_date(d.due_date.clone()?) ?? { return .None }
+    let from = std.time.parse_date(d.date) ?? { return .None }
+    let start = std.time.parse_date(day) ?? { return .None }
+    let gap = std.time.days_from_civil(due) - std.time.days_from_civil(from)
+    if gap < 0 { return .None }
+    .Some(std.time.format_date(std.time.add_days_checked(start, gap)?))
 }

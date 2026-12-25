@@ -23,7 +23,6 @@ test "the landing page says what the app has" {
     assert html.contains("<b>${invoice.CURRENCIES.len()}</b><span>currencies</span>")
     // The page names these in words.
     assert invoice.CURRENCIES.len() == 187
-    assert invoice.STATUSES.len() == 5
 }
 
 test "the form in the hero adds up the way the app does" {
@@ -35,7 +34,7 @@ test "the form in the hero adds up the way the app does" {
         if name.is_empty() { continue }
         inv.items.push(invoice.Item { name: name.clone(), description: "", quantity: amount(quantity), unit_price: amount(price) })
     }
-    let total = inv.total_rounded()?
+    let total = inv.total()?
     assert html.contains("data-copy='total'>${invoice.format_money("MYR", total)[5..]}</b>")
     assert html.contains(">${invoice.amount_in_words(total, "MYR")}</p>")
 }
@@ -49,7 +48,7 @@ test "the sample invoice fits one page in every template and typeface" {
                 inv.invoice_details.theme.template = template
                 inv.invoice_details.theme.font = .Some(face)
                 assert draw(inv, mut lib)?.starts_with("<svg")
-                let doc = paper.render(inv, .Owed, mut lib)
+                let doc = paper.render(inv, [], mut lib)
                 assert doc.pages.len() == 1 && !doc.clipped
             }
         }
@@ -62,7 +61,7 @@ test "the page after dark bills its line the way the app does" {
     let inv = invoice.Invoice.starter("2026-03-02")
     inv.items = [invoice.Item { name: "", description: "", quantity: amount("3"), unit_price: amount("650") }]
     inv.invoice_details.billing_details = [invoice.Rate { label: "Tax", value: amount("8") }]
-    let total = inv.total_rounded()?
+    let total = inv.total()?
     assert html.contains("name='quantity' type='number' inputmode='decimal' min='0' max='99' step='any' value='3'")
     assert html.contains("max='9999' step='any' value='650'") && html.contains("max='100' step='any' value='8'")
     assert html.contains("<b data-total>${invoice.format_money("MYR", total).replace("\u{a0}", " ")}</b>")

@@ -13,9 +13,10 @@ fn named_day(day: str) -> str {
 }
 
 /// `Tax Invoice INV-0001` as what the document is and its number. The words before the first digit are
-/// a title only up to the word "invoice"; any others, like a company's name, stay with the number.
-fn title_and_number(whole: str) -> (str, str) {
-    let word = "invoice "
+/// a title only up to the word "invoice", or "quote" or "credit note"; any others, like a company's
+/// name, stay with the number.
+fn title_and_number(whole: str, kind: invoice.Kind) -> (str, str) {
+    let word = "${std.text.lower(kind.title())} "
     let at: u64 = 0
     while at + word.len() < whole.len() && !std.text.is_ascii_digit(whole.byte(at)) {
         let same: u64 = 0
@@ -23,7 +24,31 @@ fn title_and_number(whole: str) -> (str, str) {
         if same == word.len() { return (whole[0..at + same - 1].clone(), whole[at + same..].clone()) }
         at += 1
     }
-    ("Invoice", whole.clone())
+    (kind.title(), whole.clone())
+}
+
+/// What the money in a document comes to: a name for it, the amount, and all of it in one line.
+fn headline(inv: invoice.Invoice, at: invoice.Standing) -> (str, str, str) {
+    let d = inv.invoice_details
+    let total = money_with_code(d.currency, at.total)
+    let left = money_with_code(d.currency, at.left)
+    let refunded = money_with_code(d.currency, at.refunded)
+    let on: str = if at.day.is_empty() { "" } else { " on ${named_day(at.day)}" }
+    if at.state is .Void { return ("", "", "This ${std.text.lower(d.kind.title())} is void") }
+    match d.kind {
+        .Quote => ("", "", if d.due_date is .Some(day) { "$total, valid until ${named_day(day)}" } else { total })
+        .Credit => if at.state is .Refunded { ("Amount refunded", refunded, "$refunded refunded$on") } else { ("Credit", left, "$left credit") }
+        .Invoice => match at.state {
+            .Refunded => ("Amount refunded", refunded, "$refunded refunded")
+            .Paid => if at.paid.is_positive() {
+                let paid = money_with_code(d.currency, at.paid)
+                ("Amount paid", paid, "$paid paid$on")
+            } else {
+                ("Amount due", total, "Nothing to pay")
+            }
+            _ => ("Amount due", left, if d.due_date is .Some(day) { "$left due ${named_day(day)}" } else { "$left due" })
+        }
+    }
 }
 
 /// The amount with its currency's code, which a symbol like `$` leaves open.
@@ -32,7 +57,7 @@ fn money_with_code(code: str, amount: decimal.Decimal) -> str {
     if money.contains(code) { money } else { "$money $code" }
 }
 
-fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
+fn standard_sheet(inv: invoice.Invoice, at: invoice.Standing) -> Sheet {
     let d = inv.invoice_details
     let code = d.currency
     let family = body_family(inv, .Inter)
@@ -43,30 +68,19 @@ fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
     let figure = Ink { even_digits: true, ..body }
     let company = inv.company_details
     let client = inv.client_details
-    let zero = decimal.Decimal.ZERO
-    let sums = inv.totals() ?? invoice.Totals { subtotal: zero, total: zero }
-    let total = money_with_code(code, sums.total)
-    let (title, number) = title_and_number(inv.number())
+    let sums = totals_of(inv)
+    let (title, number) = title_and_number(inv.number(), d.kind)
 
     let facts: Vec<Box> = [
         fact(if title == "Invoice" { "Invoice number" } else { "Number" }, number, bold),
         fact("Date of issue", named_day(d.date), medium),
     ]
-    let (state, headline): (str, str) = match standing {
-        .Owed => if d.due_date is .Some(day) {
-            facts.push(fact("Date due", named_day(day), medium))
-            ("Amount due", "$total due ${named_day(day)}")
-        } else {
-            ("Amount due", "$total due")
-        }
-        .Paid(day) => if day.is_empty() {
-            ("Amount paid", "$total paid")
-        } else {
-            facts.push(fact("Date paid", named_day(day), medium))
-            ("Amount paid", "$total paid on ${named_day(day)}")
-        }
-        .Refunded => ("Amount refunded", "$total refunded")
+    let (state, amount, said) = headline(inv, at)
+    if d.due_date is .Some(day) {
+        if d.kind is .Quote { facts.push(fact("Valid until", named_day(day), medium)) } else if at.left.is_positive() { facts.push(fact("Date due", named_day(day), medium)) }
     }
+    if at.state is .Paid && !at.day.is_empty() { facts.push(fact("Date paid", named_day(at.day), medium)) }
+    for r in d.references { facts.push(fact(r.label, r.value, medium)) }
     if !d.payment_terms.is_empty() { facts.push(fact("Payment terms", d.payment_terms, medium)) }
 
     let about = column([text(title, Ink { size: 18.0, tracking: -0.01, ..bold }), column(move facts, 0.0)], 12.0)
@@ -81,11 +95,11 @@ fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
 
     let parties = row([
         party(company.name, bold, "", company.address, company.metadata, body),
-        party("Bill to", bold, client.name, client.address, client.metadata, body),
+        party(if d.kind is .Quote { "For" } else { "Bill to" }, bold, client.name, client.address, client.metadata, body),
     ], 24.0)
     parties.margin.top = 18.0
 
-    let owed = text(headline, Ink { size: 13.5, ..bold })
+    let owed = text(said, Ink { size: 13.5, ..bold })
     owed.margin.top = 22.0
 
     let table_head = standard_line(text("Description", small), "Qty", "Unit price", "Amount", small)
@@ -98,8 +112,9 @@ fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
     for i in 0..inv.items.len() {
         let item = inv.items[i]
         let lines: Vec<Box> = [text(item.name, body)]
-        if !item.description.is_empty() { lines.push(text(item.description, body)) }
-        let r = standard_line(column(move lines, 0.0), plain(item.quantity), invoice.format_money(code, item.unit_price), line_total(item, code), figure)
+        let about = about_line(inv, item)
+        if !about.is_empty() { lines.push(text(about, body)) }
+        let r = standard_line(column(move lines, 0.0), plain(item.quantity), invoice.format_price(code, item.unit_price), line_total(item, code), figure)
         r.pad = Edges { top: 6.0, bottom: 10.0 }
         // The totals start with a line of their own.
         if i + 1 < inv.items.len() { r.border.bottom = 0.5 }
@@ -108,14 +123,19 @@ fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
     }
 
     let sum: Vec<Box> = []
-    if !d.billing_details.is_empty() { sum.push(sum_line("Subtotal", invoice.format_money(code, sums.subtotal), body)) }
-    for r in d.billing_details {
-        let name = if r.kind is .Percentage { "${r.label} (${plain(r.value)}% on ${invoice.format_money(code, sums.subtotal)})" } else { r.label.clone() }
-        sum.push(sum_line(name, invoice.format_money(code, r.amount(sums.subtotal) ?? zero), body))
+    if std.slice.any(sums.charges, { c => !c.included }) { sum.push(sum_line("Subtotal", invoice.format_money(code, sums.subtotal), body)) }
+    let inside: Vec<Box> = []
+    for c in sums.charges {
+        let name = if c.percent is .Some(p) { "${c.label} (${plain(p)}% on ${invoice.format_money(code, c.base)})" } else { c.label.clone() }
+        if c.included { inside.push(sum_line("Includes $name", invoice.format_money(code, c.amount), body)) } else { sum.push(sum_line(name, invoice.format_money(code, c.amount), body)) }
     }
-    sum.push(sum_line("Total", invoice.format_money(code, sums.total), body))
-    sum.push(sum_line(state, total, bold))
-    let words = text(invoice.amount_in_words(sums.total, code), Ink { color: N600, ..small })
+    sum.push(sum_line("Total", invoice.format_money(code, sums.total), if state.is_empty() { bold } else { body }))
+    for line in move inside { sum.push(move line) }
+    // The last line says it when it's all there is to say.
+    if at.paid.is_positive() && at.left.is_positive() { sum.push(sum_line("Paid", invoice.format_money(code, at.paid), body)) }
+    if at.refunded.is_positive() && !(at.state is .Refunded) { sum.push(sum_line("Refunded", invoice.format_money(code, at.refunded), body)) }
+    if !state.is_empty() { sum.push(sum_line(state, amount, bold)) }
+    let words = text(invoice.amount_in_words(if at.left.is_positive() { at.left } else { sums.total }, code), Ink { color: N600, ..small })
     words.margin.top = 3.0
     sum.push(move words)
     let sum_side = column(move sum, 0.0)
@@ -141,7 +161,7 @@ fn standard_sheet(inv: invoice.Invoice, standing: invoice.Standing) -> Sheet {
         pad: 36.0
         background: WHITE
         bar: .Some(parse_color(d.theme.base_color))
-        foot: .Some(Foot { words: "$number · $headline", ink: small })
+        foot: .Some(Foot { words: "$number · $said", ink: small })
         sinks: false
         head: [row(move top, 0.0), move parties, move owed]
         table_head: move table_head

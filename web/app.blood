@@ -18,6 +18,8 @@ pub enum Route {
 /// The invoices table's filters and order.
 pub struct Filter {
     pub storage: str = ""
+    pub kind: str = ""
+    /// The name of a `State`.
     pub status: str = ""
     pub text: str = ""
     /// Which date the range is on: `invoice`, `created` or `paid`.
@@ -33,7 +35,10 @@ const PAGE: u64 = 50
 
 pub struct App {
     route: Route = .Missing
+    /// What the new invoice at `Route.Create` starts from.
+    start: Start = .Blank
     today: str = ""
+    point: str = "."
     /// A random id that came with the event being handled.
     fresh: str = ""
     /// One of `THEMES`. The page keeps it, since it's needed before the app has loaded.
@@ -98,9 +103,24 @@ fn Place.key(p: Place) -> str { "${p.storage.name()}/${p.id}" }
 
 fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
-/// Goes to an address, unless that would lose something: then it asks first.
-fn App.visit(mut app: App, address: str) {
-    if app.unsaved() { app.prompt.dialog = .Leave(address.clone()) } else { app.go(address) }
+/// Whether the open invoice can be left: it's saved, or its draft can be kept.
+fn App.may_leave(app: App) -> bool { !app.loose() || (!app.library.drafts_failed && app.draft_owner() is .Some(_)) }
+
+/// Goes to an address. What isn't saved stays behind as a draft, or it asks first where that can't be.
+fn App.visit(mut app: App, address: str, e: Event) {
+    if !app.may_leave() {
+        app.prompt.dialog = .Leave(address.clone())
+        return
+    }
+    app.leave(e)
+    app.go(address)
+}
+
+/// Keeps the draft of the open invoice, and says so.
+fn App.leave(mut app: App, e: Event) {
+    if !app.unsaved() { return }
+    app.keep_draft(e)
+    app.good("Kept as a draft", "Go on with it from Invoices.")
 }
 
 fn good(title: str, text: str) -> Command { Command { name: "toast", key: "good", value: title.clone(), tag: text.clone() } }
@@ -117,8 +137,11 @@ fn App.load_local(mut app: App) { app.commands.push(list_invoices(.Local).then("
 
 fn App.unsaved(app: App) -> bool { if app.editor.form is .Some(form) { form.unsaved() } else { false } }
 
+fn App.loose(app: App) -> bool { if app.editor.form is .Some(form) { form.loose() } else { false } }
+
 fn App.handle(mut app: App, e: Event) {
     app.today = e.today.clone()
+    app.point = e.point.clone()
     app.fresh = e.id.clone()
     match e.name {
         "start" => {
@@ -127,6 +150,7 @@ fn App.handle(mut app: App, e: Event) {
             app.load_local()
             app.commands.push(list_pictures(.Local).then("images", ""))
             app.commands.push(list_defaults().then("defaults", ""))
+            app.commands.push(list_drafts().then("drafts", ""))
             app.library.papers.load(.Local, mut app.commands)
             app.commands.push(Command { name: "recall", key: "vault-view", then: "vault.recalled" })
             app.commands.push(Command { name: "recall", key: "starred", then: "star.recalled" })
@@ -139,14 +163,20 @@ fn App.handle(mut app: App, e: Event) {
         }
         "go" => app.arrive(e.key)
         // A link was followed.
-        "visit" => app.visit(e.key)
+        "visit" => app.visit(e.key, e)
+        "sample.recalled" => {
+            if app.start is .Sample(_) { app.start = .Sample(.Some(e.value.clone())) }
+            // It names a client, and is in a draft from here on.
+            app.commands.push(Command { name: "forget", key: "sample" })
+        }
         // The browser went back or forward, and shows the new address already.
         "back" => {
-            if app.unsaved() {
+            if app.may_leave() {
+                app.leave(e)
+                app.arrive(e.key)
+            } else {
                 app.commands.push(Command { name: "address", key: app.address() })
                 app.prompt.dialog = .Leave(e.key.clone())
-            } else {
-                app.arrive(e.key)
             }
         }
         "page" => { app.page = std.num.parse_u64(e.key) ?? 0 }
@@ -180,11 +210,8 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(http("PUT /api/me", std.json.encode(invoice.Syncs { syncs: on })).then("synced", if on { "on" } else { "off" }))
         }
         "sign-out" => {
-            if app.unsaved() {
-                app.bad("This invoice isn't saved", "Save it or leave it before you log out.")
-            } else {
-                app.commands.push(http("POST /api/auth/sign-out", "").then("signed-out", ""))
-            }
+            app.keep_draft(e)
+            if app.library.owned_drafts().is_empty() && app.may_leave() { app.sign_out() } else { app.prompt.dialog = .SignOut }
         }
         "signed-out" => {
             if e.ok {
@@ -211,11 +238,14 @@ fn App.handle(mut app: App, e: Event) {
     app.settle()
 }
 
+fn App.sign_out(mut app: App) { app.commands.push(http("POST /api/auth/sign-out", "").then("signed-out", "")) }
+
 fn App.filter_by(mut app: App, key: str, value: str) {
     app.page = 0
     match key {
         "storage" => { app.filter.storage = value.clone() }
         "status" => { app.filter.status = value.clone() }
+        "kind" => { app.filter.kind = value.clone() }
         "text" => { app.filter.text = value.clone() }
         "date" => { app.filter.date = value.clone() }
         "from" => { app.filter.from = value.clone() }
@@ -227,6 +257,7 @@ fn App.filter_by(mut app: App, key: str, value: str) {
 
 /// Drops everything that came from one place, files on their way there included.
 fn App.forget(mut app: App, storage: invoice.Storage) {
+    if storage is .Server { for id in app.library.owned_drafts() { app.library.drop_draft(id, mut app.commands) } }
     app.library.forget(storage)
     app.vault.sending.retain({ s => s.paper.storage != storage })
     app.vault.chosen = []
@@ -242,6 +273,10 @@ fn App.arrive(mut app: App, address: str) {
         app.vault.chosen = []
         app.vault.page = 0
         app.seek()
+    }
+    if route is .Create {
+        app.start = Start.read(query)
+        if app.start is .Sample(_) { app.commands.push(Command { name: "recall", key: "sample", then: "sample.recalled" }) }
     }
     app.open(route)
 }

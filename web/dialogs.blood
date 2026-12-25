@@ -7,17 +7,19 @@ pub enum Dialog {
     /// Looking for anything. `find` is what's typed and `page` the result that's picked out.
     Search
     Import
-    /// Adding or editing the item in `draft`.
-    Item
     /// Choosing the picture for a field of the invoice.
     Pick(invoice.ImageKind)
     /// Drawing a signature; it's then added to the pictures.
     Draw
-    /// The new status and day of payment chosen so far, and why they were refused.
-    Status { place: Place, status: invoice.Status, day: str, refused: str }
+    /// What happened to a document, and the next thing to add to that.
+    Events(Entry)
     Move(Place)
     Delete(Place)
     DropPicture(Place)
+    /// Deleting the draft with this name.
+    DropDraft(str)
+    /// Logging out, which deletes the account's drafts.
+    SignOut
     /// Deleting documents, each named like `server/9f2c`.
     DropPapers(Vec<str>)
     /// Choosing documents to go with the invoice at this place.
@@ -28,14 +30,13 @@ pub enum Dialog {
     Erase(invoice.Storage, str)
     /// The open invoice was changed somewhere else since it was opened here.
     Conflict
-    /// Leaving the open invoice, with changes that aren't saved, for this address.
+    /// Leaving the open invoice for this address, with changes that can be neither saved nor kept.
     Leave(str)
 }
 
 /// The open dialog, and what's typed in it.
 pub struct Prompt {
     pub dialog: Dialog = .None
-    pub draft: ItemDraft = ItemDraft {}
     /// It waits for the answer to what it asked for, and can't be closed.
     pub busy: bool = false
     /// Which page of the list of invoices shows, and what's typed to narrow that or the documents.
@@ -57,22 +58,7 @@ fn App.on_prompt(mut app: App, e: Event) {
             app.prompt.find = e.value.clone()
             app.prompt.page = 0
         }
-        "item" => {
-            app.prompt.dialog = .Item
-            app.prompt.draft = ItemDraft {}
-            if app.editor.form is .Some(form) && (try std.num.parse_u64(e.key)).ok() is .Some(row) && row < form.invoice.items.len() {
-                app.prompt.draft = ItemDraft.edit(form.invoice.items[row], row)
-            }
-        }
-        "item.field" => {
-            match e.key {
-                "name" => { app.prompt.draft.name = e.value.clone() }
-                "description" => { app.prompt.draft.description = e.value.clone() }
-                "quantity" => { app.prompt.draft.quantity = e.value.clone() }
-                _ => { app.prompt.draft.price = e.value.clone() }
-            }
-        }
-        "item.done" => app.finish_item()
+        "draft.delete" => { app.prompt.dialog = .DropDraft(e.key.clone()) }
         "pick" => { if invoice.ImageKind.parse(e.key) is .Some(kind) { app.prompt.dialog = .Pick(kind) } }
         "draw" => { app.prompt.dialog = .Draw }
         "picked" => app.pick(e)
@@ -98,25 +84,17 @@ fn App.on_prompt(mut app: App, e: Event) {
                 app.bad("Failed to upload image", e.value)
             }
         }
-        "status" | "transfer" | "delete" | "picture" => {
+        "events" | "transfer" | "delete" | "picture" => {
             let place = place_of(e.key) ?? { return }
             match e.name {
-                "status" => { if app.library.find(place) is .Some(r) { app.prompt.dialog = .Status { place: place.clone(), status: r.status, day: r.paid_day.clone() ?? app.today, refused: "" } } }
+                "events" => app.open_events(place)
                 "transfer" => { app.prompt.dialog = .Move(place.clone()) }
                 "delete" => { app.prompt.dialog = .Delete(place.clone()) }
                 _ => { app.prompt.dialog = .DropPicture(place.clone()) }
             }
         }
-        "status.field" => {
-            if app.prompt.dialog is .Status { place, day, .. } && invoice.Status.parse(e.value) is .Some(s) {
-                app.prompt.dialog = .Status { place: place.clone(), status: s, day: day.clone(), refused: "" }
-            }
-        }
-        "status.day" => {
-            if app.prompt.dialog is .Status { place, status, .. } {
-                app.prompt.dialog = .Status { place: place.clone(), status, day: e.value.clone(), refused: "" }
-            }
-        }
+        "event" => app.set_entry(e.key, e.value)
+        "event.remove" => app.remove_event(e.key)
         "copy" => {
             if app.copying { return }
             app.copying = true
@@ -136,6 +114,7 @@ fn App.on_prompt(mut app: App, e: Event) {
             app.prompt.dialog = .None
             if e.ok {
                 app.library.show_deleted(Place { storage: .Local, id: e.key.clone() }, mut app.commands)
+                app.move_draft(e.key)
                 app.good("Invoice moved to server", "The invoice is saved to your account and its local copy has been removed.")
             } else {
                 app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. It shows again when you log out, and you can delete it then.")
@@ -143,20 +122,17 @@ fn App.on_prompt(mut app: App, e: Event) {
         }
         "reopen" => {
             app.prompt.dialog = .None
-            app.editor.form = .None
+            let form = std.mem.take(mut app.editor.form) ?? { return }
+            // What was typed goes, or it would come back as a draft.
+            app.library.drop_draft(form.draft_id(), mut app.commands)
+            let place = form.saved.clone() ?? Place { storage: app.library.target(), id: form.key.clone() }
+            app.commands.push(Command { name: "replace", key: "/edit/${place.key()}" })
             app.load_local()
             app.library.local.state = .Waiting
-            app.open(app.route.clone())
+            app.open(.Edit(move place))
         }
         _ => {}
     }
-}
-
-fn App.finish_item(mut app: App) {
-    let item = app.prompt.draft.finish() ?? { return }
-    app.prompt.dialog = .None
-    let row = app.prompt.draft.row
-    app.change_form("0") { form => form.set_item(row, item) }
 }
 
 /// Puts a picture in the invoice as a data URL. One from the server is fetched first.
@@ -180,7 +156,11 @@ fn App.pick(mut app: App, e: Event) {
 }
 
 fn App.import(mut app: App, e: Event) {
-    let place = place_of(e.key) ?? { return }
+    if place_of(e.key) is .Some(place) { app.copy_from(place) }
+}
+
+/// Fills the form with what's on another invoice.
+fn App.copy_from(mut app: App, place: Place) {
     if app.prompt.busy { return }
     if fetch_invoice(place) is .Some(ask) {
         app.prompt.busy = true
@@ -217,28 +197,13 @@ fn App.upload(mut app: App, e: Event) {
     app.commands.push(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
 }
 
-/// What's wrong with a day of payment.
-fn day_problem(day: str, today: str) -> str {
-    if !invoice.is_day(day) { return "Choose the day it was paid" }
-    if std.text.cmp(day, today) is .Greater { "The payment can't be after today" } else { "" }
-}
-
 /// The main button of the open dialog.
 fn App.confirm(mut app: App, e: Event) {
     if app.prompt.busy { return }
     match app.prompt.dialog {
-        .Status { place, status, day, .. } => {
-            let r = (app.library.find(place) ?? { return }).to_owned()
-            let at = place.clone()
-            let new = status
-            let paid = day.clone()
-            if new is .Success && !day_problem(paid, app.today).is_empty() { return }
-            if r.status == new && (!(new is .Success) || r.paid_day == .Some(paid.clone())) {
-                app.prompt.dialog = .Status { place: move at, status: new, day: move paid, refused: invoice.SAME_STATUS }
-                return
-            }
-            app.prompt.busy = true
-            app.commands.push(save_status(move r, new, e.instant_on(paid), e.now, e.id).then("confirmed", "status"))
+        .Events(entry) => {
+            let entry = entry.clone()
+            app.add_event(entry)
         }
         .Move(place) => {
             let r = (app.library.find(place) ?? { return }).to_owned()
@@ -269,8 +234,19 @@ fn App.confirm(mut app: App, e: Event) {
             app.prompt.dialog = .None
             let form = std.mem.take(mut app.editor.form) ?? { return }
             form.from = .None
+            // A new one is stored already, so now it's an edit of that.
+            if form.saved is .None { form.saved = .Some(Place { storage: app.library.target(), id: form.key.clone() }) }
             app.editor.form = .Some(move form)
             app.save(e)
+        }
+        .DropDraft(id) => {
+            let gone = id.clone()
+            app.prompt.dialog = .None
+            app.discard(gone)
+        }
+        .SignOut => {
+            app.prompt.dialog = .None
+            app.sign_out()
         }
         .Leave(path) => {
             let to = path.clone()
@@ -284,25 +260,25 @@ fn App.confirm(mut app: App, e: Event) {
 fn App.on_confirmed(mut app: App, e: Event) {
     app.prompt.busy = false
     let parts = e.key.splitn(" ", 2)
-    let failure: str = match parts[0] { "status" => "Failed to update status!", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
+    let failure: str = match parts[0] { "event" => "Couldn't add this", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
-        // Trying again starts from what was stored somewhere else, so the dialog closes until that shows.
-        if e.code == invoice.CHANGED {
-            app.prompt.dialog = .None
-            app.load_local()
-            app.library.load_server(mut app.commands)
-        }
+        // It may be stored all the same, with only the answer lost.
+        if parts[0] == "event" || parts[0] == "unevent" { app.library.load_server(mut app.commands) }
         return
     }
     app.prompt.dialog = .None
     match parts[0] {
-        "status" => {
-            if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }
-            app.good("Status updated successfully!", "The status of the invoice has been updated successfully.")
+        "event" | "unevent" => {
+            if e.read<invoice.Record>() is .Some(r) {
+                app.library.show(r, mut app.commands)
+                app.good(if parts[0] == "event" { "Added" } else { "Taken back" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
+            }
+            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(place) }
         }
         "delete" => {
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.library.show_deleted(place, mut app.commands) }
+            if parts.len() == 2 { app.library.drop_draft(parts[1], mut app.commands) }
             app.good("Invoice deleted successfully!", "")
         }
         "erase" => app.on_erased(if parts[1] == "server" { .Server } else { .Local })

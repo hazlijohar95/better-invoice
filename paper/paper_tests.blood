@@ -1,10 +1,10 @@
 namespace paper
 
 fn fonts_for(inv: invoice.Invoice, mut lib: Library) -> Document needs { std.sys.Fs } fails { std.sys.IoError, BadFont } {
-    let doc = render(inv, .Owed, mut lib)
+    let doc = render(inv, [], mut lib)
     while !lib.wanted.is_empty() {
         for file in lib.wanted.clone() { lib.add(file, std.sys.Fs.read("public/fonts/$file")?)? }
-        doc = render(inv, .Owed, mut lib)
+        doc = render(inv, [], mut lib)
     }
     doc
 }
@@ -103,7 +103,7 @@ test "the title is what the number calls the document" {
         ("2026 Invoice 7", "Invoice", "2026 Invoice 7"),
         ("Invoice ", "Invoice", "Invoice "),
     ] {
-        let found = title_and_number(whole)
+        let found = title_and_number(whole, .Invoice)
         assert found.0 == title && found.1 == number
     }
 }
@@ -139,12 +139,49 @@ test "a paid or refunded invoice doesn't say it's due" {
         inv.invoice_details.due_date = .Some("2027-01-24")
         let owed = words(fonts_for(inv, mut lib)?)
         assert owed.contains("Amount due\n") && owed.contains(" due 24 January 2027\n") && !owed.contains("paid")
-        let paid = words(render(inv, .Paid("2026-12-30"), mut lib))
+        let paid = words(render(inv, [invoice.Event { id: "a", act: .Paid, day: "2026-12-30" }], mut lib))
         assert paid.contains("Amount paid\n") && paid.contains(" paid on 30 December 2026\n") && !paid.contains("24 January 2027")
-        let undated = words(render(inv, .Paid(""), mut lib))
+        // A part that's refunded later doesn't change when it was paid.
+        let less = words(render(inv, [invoice.Event { id: "a", act: .Paid, day: "2026-12-30" }, invoice.Event { id: "b", act: .Refunded, day: "2027-02-01", amount: .Some(dec("0.01")) }], mut lib))
+        assert less.contains(" paid on 30 December 2026\n") && !less.contains("February")
+        let undated = words(render(inv, [invoice.Event { id: "a", act: .Paid }], mut lib))
         assert undated.contains("Amount paid\n") && !undated.contains("paid on") && !undated.contains("due")
-        let refunded = words(render(inv, .Refunded, mut lib))
+        let refunded = words(render(inv, [invoice.Event { id: "a", act: .Paid }, invoice.Event { id: "b", act: .Refunded }], mut lib))
         assert refunded.contains("Amount refunded\n") && !refunded.contains("24 January 2027") && !refunded.contains("due")
+    }
+}
+
+fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
+
+test "every design says what's paid and what's left, and names quotes, references and lines without tax" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        for template in [invoice.Template.Standard, invoice.Template.Default, invoice.Template.Vercel] {
+            let inv = sample(1)
+            inv.invoice_details.theme.template = template
+            inv.invoice_details.currency = "USD"
+            inv.invoice_details.references = [invoice.Field { label: "PO number", value: "4500017" }]
+            inv.invoice_details.billing_details = [invoice.Rate { id: "t1", label: "VAT", kind: .Percentage, value: dec("20") }]
+            inv.invoice_details.prices_include_tax = true
+            inv.items = [
+                invoice.Item { name: "Taxed", unit_price: dec("120") },
+                invoice.Item { name: "Untaxed", unit_price: dec("30"), untaxed: ["t1"] },
+            ]
+            let _ = fonts_for(inv, mut lib)?
+            let part = words(render(inv, [invoice.Event { id: "a", act: .Paid, day: "2026-12-30", amount: .Some(dec("50")) }], mut lib))
+            for said in ["PO number", "4500017", "No tax", "VAT 20%", "Includes VAT", "150.00", "50.00", "Amount due", "100.00"] { assert part.contains(said) }
+            // The words under what's due are of that.
+            if template is .Standard { assert part.contains("One Hundred US Dollars") }
+            assert words(render(inv, [invoice.Event { id: "a", act: .Voided }], mut lib)).contains("oid")
+
+            inv.invoice_details.kind = .Quote
+            inv.invoice_details.prefix = "Quote QUO-"
+            inv.invoice_details.due_date = .Some("2027-01-24")
+            let quote = render(inv, [], mut lib)
+            let said = words(quote)
+            assert said.contains("QUO-") && std.text.lower(said).contains("valid until") && !said.contains("due") && !said.contains("Due")
+            assert quote.title.starts_with("Quote-")
+        }
     }
 }
 
@@ -168,4 +205,19 @@ test "numbers are written short" {
         out.push(" ")
     }
     assert out == "1 -.5 12.35 0 3.05 " || out == "1 -0.5 12.35 0 3.05 "
+}
+
+test "writing that can't be drawn is named, and marks that aren't seen are left out" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.client_details.name = "\u{200e}Łukasz 株式会社\u{202c}"
+        assert fonts_for(inv, mut lib)?.undrawn.is_empty()
+        inv.client_details.name = "شركة 한국 שלום ไทย"
+        assert fonts_for(inv, mut lib)?.undrawn.is_empty()
+        inv.client_details.address = "नमस्ते ქართული"
+        assert std.text.join(fonts_for(inv, mut lib)?.undrawn, ", ") == "Indian scripts, Georgian"
+        inv.client_details = invoice.Client { name: "B" }
+        assert fonts_for(inv, mut lib)?.undrawn.is_empty()
+    }
 }

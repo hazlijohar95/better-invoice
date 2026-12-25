@@ -26,6 +26,7 @@ fn asked(app: App, name: str) -> Option<Command> {
 
 fn new_invoice(day: str) -> invoice.Invoice {
     let inv = invoice.Invoice.starter(day)
+    inv.items = [invoice.Item { name: "Work" }]
     inv.company_details.name = "Acme"
     inv.client_details.name = "John Doe"
     inv
@@ -37,6 +38,7 @@ fn started(path: str, account: bool) -> App {
     tell(mut app, "start", path, "")
     tell(mut app, "local", "", "")
     tell(mut app, "images", "", "[]")
+    tell(mut app, "drafts", "", "")
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Acme\"},\"clientDetails\":{\"name\":\"John Doe\"},\"updatedAt\":0}]")
     tell(mut app, "papers", "local", "[]")
     if account {
@@ -50,12 +52,24 @@ fn started(path: str, account: bool) -> App {
     app
 }
 
+/// Writes a line below the ones that are there.
 fn add_item(mut app: App, name: str, quantity: str, price: str) {
-    tell(mut app, "item", "new", "")
-    tell(mut app, "item.field", "name", name)
-    tell(mut app, "item.field", "quantity", quantity)
-    tell(mut app, "item.field", "price", price)
-    tell(mut app, "item.done", "", "")
+    let last = if app.editor.form is .Some(form) { form.lines.len() - 1 } else { return }
+    let blank = if app.editor.form is .Some(form) { form.is_blank(last) } else { false }
+    if !blank {
+        tell(mut app, "add", "items", "")
+        last += 1
+    }
+    tell(mut app, "field", "items.$last.name", name)
+    tell(mut app, "field", "items.$last.quantity", quantity)
+    tell(mut app, "field", "items.$last.unitPrice", price)
+}
+
+/// A new invoice with a line on it, which can be saved.
+fn billable(account: bool) -> App {
+    let app = started("/create/invoice", account)
+    add_item(mut app, "Work", "1", "100")
+    app
 }
 
 test "a new invoice waits for its data, then carries on the numbering" {
@@ -68,6 +82,7 @@ test "a new invoice waits for its data, then carries on the numbering" {
     old.invoice_details.serial_number = "0041"
     let record = invoice.Record { id: "x", storage: .Local, invoice_fields: move old, created_at: 5 }
     tell(mut app, "local", "", std.json.encode(record))
+    tell(mut app, "drafts", "", "")
     let form = app.editor.form.clone() ?? { return assert false }
     assert form.invoice.invoice_details.serial_number == "0042"
     assert form.invoice.company_details.name == "Mine"
@@ -80,17 +95,17 @@ test "a blank invoice is drawn, and its missing names are pointed out once it's 
     tell(mut app, "field", "clientDetails.name", "")
     tell(mut app, "preview", "", "")
     assert asked(app, "fonts") is .Some(_)
-    assert !app.view().contains("Client name cannot be empty")
+    assert !app.view().contains("Enter who the invoice is for")
     tell(mut app, "download-pdf", "", "")
     assert app.prompt.dialog is .Errors && asked(app, "fonts") is .None
     tell(mut app, "close", "", "")
-    assert app.view().contains("Client name cannot be empty")
+    assert app.view().contains("Enter who the invoice is for")
     tell(mut app, "field", "clientDetails.name", "One")
-    assert !app.view().contains("Client name cannot be empty")
+    assert !app.view().contains("Enter who the invoice is for")
 }
 
 test "typing keeps text that isn't a number and reports it" {
-    let app = started("/create/invoice", false)
+    let app = billable(false)
     tell(mut app, "add", "invoiceDetails.billingDetails", "")
     tell(mut app, "field", "invoiceDetails.billingDetails.0.label", "Tax")
     tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "8x")
@@ -104,27 +119,232 @@ test "typing keeps text that isn't a number and reports it" {
     assert form.invoice.invoice_details.billing_details[0].value.to_str() == "8.25"
 }
 
-test "items are checked, edited, moved and removed" {
+test "a new charge is a tax, and its name follows what it is until it's renamed" {
     let app = started("/create/invoice", false)
-    add_item(mut app, "", "x", "1")
-    assert app.prompt.dialog is .Item
-    assert app.prompt.draft.issues.len() == 2
-    tell(mut app, "item.field", "name", "One")
-    tell(mut app, "item.field", "quantity", "2")
-    tell(mut app, "item.done", "", "")
-    assert app.prompt.dialog is .None
+    tell(mut app, "add", "invoiceDetails.billingDetails", "")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.role", "discount")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "10 %")
+    tell(mut app, "add", "invoiceDetails.billingDetails", "")
+    tell(mut app, "field", "invoiceDetails.billingDetails.1.label", "VAT")
+    tell(mut app, "field", "invoiceDetails.billingDetails.1.value", "20")
+    add_item(mut app, "Logo", "1", "1,500")
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert form.issues.is_empty()
+    assert form.invoice.invoice_details.billing_details[0].label == "Discount"
+    assert form.invoice.total()?.normalize().to_str() == "1620"
+    tell(mut app, "field", "invoiceDetails.billingDetails.1.role", "fee")
+    let renamed = app.editor.form.clone() ?? { return assert false }
+    assert renamed.invoice.invoice_details.billing_details[1].label == "VAT"
+}
+
+/// The same as `tell`, from a browser that writes one and a half as `1,5`.
+fn tell_with_comma(mut app: App, name: str, key: str, value: str) {
+    app.commands = []
+    app.handle(Event { name: name.clone(), key: key.clone(), value: value.clone(), now: 1000, today: "2026-12-24", point: ",", id: "new-id" })
+}
+
+test "numbers are read and shown the way the reader writes them" {
+    let app = App.new()
+    for (name, key, value) in [("start", "/create/invoice", ""), ("local", "", ""), ("drafts", "", ""), ("defaults", "", "[]"), ("me", "", "{\"user\":null,\"canSignIn\":false}"), ("field", "items.0.name", "Arbeit"), ("field", "items.0.quantity", "1,500"), ("field", "items.0.unitPrice", "1.500,50")] {
+        tell_with_comma(mut app, name, key, value)
+    }
+    assert app.view().contains("1,5 × $$1,500.50 = $$2,250.75")
+    assert app.view().contains("value=\"1,500\"") && app.view().contains("value=\"1.500,50\"")
+    tell_with_comma(mut app, "field", "items.0.unitPrice", "viel")
+    assert app.view().contains("Enter a number, like 1500 or 1.500,50")
+    tell_with_comma(mut app, "field", "items.0.unitPrice", "0")
+    // Something can be free, which a line with no price isn't yet.
+    assert !app.view().contains("Enter a number")
+    tell_with_comma(mut app, "save", "", "")
+    tell_with_comma(mut app, "close", "", "")
+    assert !app.view().contains("Enter a price")
+    tell_with_comma(mut app, "field", "items.0.unitPrice", "")
+    assert app.view().contains("Enter a price")
+}
+
+test "lines are written in the form, checked, moved and removed" {
+    let app = started("/create/invoice", false)
+    // The first one is there to write on, and isn't wrong or part of the invoice while it's blank.
+    assert (app.editor.form.clone() ?? { return assert false }).lines.len() == 1
+    assert !app.view().contains("aria-invalid")
+    tell(mut app, "save", "", "")
+    assert app.prompt.dialog is .Errors && app.view().contains("Add at least one line")
+    tell(mut app, "close", "", "")
+    add_item(mut app, "One", "2", "")
+    assert app.view().contains("Enter a price")
+    tell(mut app, "field", "items.0.unitPrice", "1")
     add_item(mut app, "Two", "1", "9.99")
     tell(mut app, "move", "1", "0")
     tell(mut app, "move", "0", "7")
-    tell(mut app, "item", "0", "")
-    assert app.prompt.draft.price == "9.99"
-    tell(mut app, "item.field", "price", "10")
-    tell(mut app, "item.done", "", "")
+    tell(mut app, "field", "items.0.unitPrice", "10")
     tell(mut app, "remove", "items.1", "")
+    tell(mut app, "add", "items", "")
     let form = app.editor.form.clone() ?? { return assert false }
-    assert form.invoice.items.len() == 1
-    assert form.invoice.items[0].name == "Two"
-    assert form.invoice.items[0].unit_price.to_str() == "10"
+    assert form.lines.len() == 2 && form.issues.is_empty()
+    let inv = form.whole()
+    assert inv.items.len() == 1 && inv.items[0].name == "Two" && inv.items[0].unit_price.to_str() == "10"
+    tell(mut app, "save", "", "")
+    assert save_in(app)?.record.invoice_fields.items.len() == 1
+}
+
+test "a row nobody wrote on isn't wrong, and isn't saved" {
+    let app = billable(false)
+    tell(mut app, "add", "metadata.paymentInformation", "")
+    tell(mut app, "add", "clientDetails.metadata", "")
+    assert (app.editor.form.clone() ?? { return assert false }).issues.is_empty()
+    tell(mut app, "field", "clientDetails.metadata.0.label", "VAT")
+    assert !(app.editor.form.clone() ?? { return assert false }).issues.is_empty()
+    tell(mut app, "field", "clientDetails.metadata.0.value", "7")
+    tell(mut app, "save", "", "")
+    let saved = save_in(app)?.record.invoice_fields
+    assert saved.metadata.payment_information.is_empty() && saved.client_details.metadata.len() == 1
+}
+
+/// A browser with one saved invoice, on the screen at `path`.
+fn after_one(path: str) -> App {
+    let app = started("/invoices", false)
+    let inv = new_invoice("2026-12-01")
+    inv.invoice_details.currency = "EUR"
+    inv.invoice_details.due_date = .Some("2026-12-15")
+    inv.client_details = invoice.Client { name: "Zoë", address: "Rue 1" }
+    inv.metadata.payment_information = [invoice.Field { label: "IBAN", value: "FR1" }]
+    inv.items = [invoice.Item { name: "Design", description: "Per hour", quantity: decimal.Decimal.ONE_HUNDRED, unit_price: decimal.Decimal.parse("85.5") ?? decimal.Decimal.ZERO }]
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "old", storage: .Local, invoice_fields: move inv, created_at: 5 }))
+    tell(mut app, "go", path, "")
+    app
+}
+
+test "the next invoice remembers the last one, and starts with nobody else's details" {
+    let app = after_one("/create/invoice")
+    let inv = (app.editor.form.clone() ?? { return assert false }).invoice
+    assert inv.invoice_details.currency == "EUR" && inv.invoice_details.due_date == .Some("2027-01-07")
+    assert inv.metadata.payment_information[0].value == "FR1"
+    assert inv.client_details.name == "John Doe" && inv.client_details.address.is_empty()
+}
+
+test "a known client or item fills in the rest, until the name goes on" {
+    let app = after_one("/create/invoice")
+    assert app.view().contains("<option value=\"Zoë\">Rue 1</option>")
+    tell(mut app, "field", "clientDetails.name", "Zoë")
+    assert (app.editor.form.clone() ?? { return assert false }).invoice.client_details.address == "Rue 1"
+    tell(mut app, "field", "clientDetails.name", "Zoë B")
+    assert (app.editor.form.clone() ?? { return assert false }).invoice.client_details.address.is_empty()
+    tell(mut app, "field", "clientDetails.address", "My own")
+    tell(mut app, "field", "clientDetails.name", "Zoë")
+    assert (app.editor.form.clone() ?? { return assert false }).invoice.client_details.address == "My own"
+    tell(mut app, "field", "items.0.name", "Design")
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert form.lines[0].price == "85.5" && form.invoice.items[0].description == "Per hour" && form.lines[0].quantity == "1"
+    tell(mut app, "field", "items.0.name", "Designs")
+    assert (app.editor.form.clone() ?? { return assert false }).lines[0].price.is_empty()
+    // A price in euros says nothing about one in yen.
+    tell(mut app, "field", "invoiceDetails.currency", "JPY")
+    tell(mut app, "field", "items.0.name", "Design")
+    assert (app.editor.form.clone() ?? { return assert false }).lines[0].price.is_empty()
+}
+
+test "a copy has a number and dates of its own" {
+    let app = after_one("/create/invoice?copy=local/old")
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert form.saved is .None && form.invoice.invoice_details.serial_number == "0002"
+    assert form.invoice.client_details.name == "Zoë" && form.lines[0].quantity == "100"
+    assert form.invoice.invoice_details.date == "2026-12-24" && form.invoice.invoice_details.due_date == .Some("2027-01-07")
+}
+
+/// What the page would find in its store the next time: the draft that was just kept.
+fn kept_draft(app: App) -> str { if asked(app, "db.put") is .Some(c) { c.value.clone() } else { "" } }
+
+test "what's typed is kept as a draft, and the page goes on with it when it's loaded again" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "field", "items.0.quantity", "1.")
+    assert app.loose() && asked(app, "later") is .Some(_)
+    tell(mut app, "draft", "", "")
+    let draft = kept_draft(app)
+    tell(mut app, "drafted", "1 new-id", "")
+    assert !app.loose() && app.unsaved() && app.view().contains("Draft kept")
+    assert (asked(app, "replace") ?? { return assert false }).key == "/create/invoice?draft=new-id"
+    // Nothing changed since, so there's nothing to keep.
+    tell(mut app, "draft", "", "")
+    assert asked(app, "db.put") is .None
+
+    let again = App.new()
+    for (name, key, value) in [("start", "/create/invoice?draft=new-id", ""), ("local", "", ""), ("defaults", "", "[]"), ("me", "", "{\"user\":null}")] { tell(mut again, name, key, value) }
+    assert again.editor.form is .None
+    tell(mut again, "drafts", "", "null\n$draft")
+    let form = again.editor.form.clone() ?? { return assert false }
+    assert form.lines[0].quantity == "1." && form.key == "new-id" && form.unsaved() && !form.loose()
+    add_item(mut again, "Work", "1", "5")
+    tell(mut again, "field", "companyDetails.name", "Me")
+    tell(mut again, "field", "clientDetails.name", "You")
+    tell(mut again, "field", "items.0.quantity", "1")
+    tell(mut again, "field", "items.0.unitPrice", "5")
+    tell(mut again, "field", "items.0.name", "Work")
+    tell(mut again, "save", "", "")
+    let sent = (asked(again, "db.save") ?? { return assert false }).tag
+    tell(mut again, "saved", sent, stored(again, .Local, "new-id", "r"))
+    assert (asked(again, "db.delete") ?? { return assert false }).value == "new-id"
+    assert again.library.drafts.is_empty() && !again.unsaved()
+}
+
+test "leaving keeps a draft that's listed, and another new invoice gets its own number" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "visit", "/invoices", "")
+    assert asked(app, "db.put") is .None
+    tell(mut app, "field", "clientDetails.name", "Typed")
+    tell(mut app, "visit", "/invoices", "")
+    assert asked(app, "db.put") is .Some(_) && (asked(app, "go") ?? { return assert false }).key == "/invoices"
+    tell(mut app, "go", "/invoices", "")
+    assert app.view().contains("Typed") && app.view().contains("/create/invoice?draft=new-id")
+    app.handle(Event { name: "go", key: "/create/invoice", today: "2026-12-24", id: "second" })
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert form.key == "second" && form.invoice.invoice_details.serial_number == "0002" && form.invoice.client_details.name == "John Doe"
+    tell(mut app, "back", "/create/invoice?draft=new-id", "")
+    assert (app.editor.form.clone() ?? { return assert false }).invoice.client_details.name == "Typed"
+    tell(mut app, "draft.delete", "new-id", "")
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "db.delete") is .Some(_) && app.library.drafts.is_empty() && app.editor.form is .None
+}
+
+test "edits to a saved invoice come back, and can be dropped" {
+    let app = after_one("/edit/local/old")
+    tell(mut app, "field", "clientDetails.address", "Rue 2")
+    tell(mut app, "visit", "/invoices", "")
+    tell(mut app, "go", "/invoices", "")
+    assert app.view().contains("Changes to Invoice INV-0001")
+    tell(mut app, "go", "/edit/local/old", "")
+    assert app.view().contains("Your unsaved changes are back") && app.view().contains("Rue 2")
+    tell(mut app, "draft.delete", "local/old", "")
+    tell(mut app, "confirm", "", "")
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert !form.unsaved() && form.invoice.client_details.address == "Rue 1"
+}
+
+test "a draft for the account is seen by its owner only, and goes when they log out" {
+    let app = started("/create/invoice", true)
+    tell(mut app, "field", "clientDetails.name", "Secret")
+    tell(mut app, "draft", "", "")
+    tell(mut app, "sign-out", "", "")
+    assert asked(app, "http") is .None && app.view().contains("Log out and delete your drafts?")
+    let shared = started("/invoices", false)
+    let draft = kept_draft_of(app)
+    tell(mut shared, "drafts", "", draft)
+    assert !shared.view().contains("Secret")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "POST /api/auth/sign-out"
+    tell(mut app, "signed-out", "", "")
+    assert asked(app, "db.delete") is .Some(_) && app.library.drafts.is_empty()
+}
+
+fn kept_draft_of(app: App) -> str { std.json.encode(app.library.drafts[0]) }
+
+test "the form of the landing page goes on in the app" {
+    let app = started("/create/invoice?from=sample", false)
+    assert app.editor.form is .None
+    tell(mut app, "sample.recalled", "", "{\"client\":\"Kopi\",\"tax\":\"8\",\"lines\":[{\"name\":\"Art\",\"quantity\":\"3\",\"price\":\"650\"},{\"name\":\"\",\"quantity\":\"\",\"price\":\"\"}]}")
+    let form = app.editor.form.clone() ?? { return assert false }
+    assert form.invoice.client_details.name == "Kopi" && form.lines.len() == 1
+    assert form.invoice.total()?.normalize().to_str() == "2106" && form.unsaved()
+    assert (asked(app, "forget") ?? { return assert false }).key == "sample"
 }
 
 test "what people type can't become markup" {
@@ -144,11 +364,11 @@ fn stored(app: App, storage: invoice.Storage, id: str, revision: str) -> str {
 }
 
 test "a new invoice is saved here, or to the account that syncs" {
-    let here = started("/create/invoice", false)
+    let here = billable(false)
     tell(mut here, "save", "", "")
     let put = save_in(here)?
     assert put.from.is_none()
-    assert put.record.id == "new-id" && put.record.created_at == 1000 && put.record.status is .Pending
+    assert put.record.id == "new-id" && put.record.created_at == 1000 && put.record.events.is_empty()
     tell(mut here, "save", "", "")
     assert asked(here, "db.save") is .None
     tell(mut here, "saved", "new-id", stored(here, .Local, "new-id", "new-id"))
@@ -158,7 +378,7 @@ test "a new invoice is saved here, or to the account that syncs" {
     tell(mut here, "go", "/edit/local/new-id", "")
     assert here.editor.form is .Some(_)
 
-    let away = started("/create/invoice", true)
+    let away = billable(true)
     tell(mut away, "save", "", "")
     let first = asked(away, "http") ?? { return assert false }
     assert first.key == "POST /api/invoices"
@@ -179,7 +399,7 @@ test "a new invoice is saved here, or to the account that syncs" {
 }
 
 test "the answer to a save never lands on another form" {
-    let app = started("/create/invoice", true)
+    let app = billable(true)
     tell(mut app, "field", "clientDetails.name", "First")
     tell(mut app, "save", "", "")
     let answer = stored(app, .Server, "a", "a")
@@ -193,8 +413,7 @@ test "the answer to a save never lands on another form" {
 }
 
 test "what's typed while saving still needs saving" {
-    let app = started("/create/invoice", false)
-    assert !app.unsaved()
+    let app = billable(false)
     tell(mut app, "field", "clientDetails.name", "One")
     tell(mut app, "save", "", "")
     let answer = stored(app, .Local, "new-id", "new-id")
@@ -206,11 +425,11 @@ test "what's typed while saving still needs saving" {
     assert !app.unsaved()
 }
 
-test "leaving with unsaved changes asks first" {
+test "leaving asks first only when a draft can't be kept" {
     let app = started("/create/invoice", false)
-    tell(mut app, "visit", "/invoices", "")
-    assert (asked(app, "go") ?? { return assert false }).key == "/invoices"
     tell(mut app, "field", "clientDetails.name", "Typed")
+    tell(mut app, "draft", "", "")
+    refuse(mut app, "drafted", "1 new-id", "Full")
     tell(mut app, "visit", "/invoices", "")
     assert asked(app, "go") is .None && app.view().contains("Leave without saving?")
     tell(mut app, "close", "", "")
@@ -234,7 +453,7 @@ test "an invoice changed somewhere else is replaced only when asked" {
 }
 
 test "numbers aren't repeated or guessed" {
-    let app = started("/create/invoice", true)
+    let app = billable(true)
     let old = new_invoice("2026-01-01")
     old.invoice_details.serial_number = "0007"
     let record = std.json.encode(invoice.Record { id: "x", storage: .Server, invoice_fields: move old, created_at: 5 })
@@ -248,6 +467,7 @@ test "numbers aren't repeated or guessed" {
     let down = App.new()
     tell(mut down, "start", "/create/invoice", "")
     tell(mut down, "local", "", "")
+    tell(mut down, "drafts", "", "")
     tell(mut down, "defaults", "", "[]")
     tell(mut down, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann\",\"syncs\":true}}")
     refuse(mut down, "server", "1", "Down")
@@ -292,42 +512,124 @@ fn with_one(account: bool) -> App {
     app
 }
 
-test "a status must change, and paying sets the date" {
-    let app = with_one(false)
-    tell(mut app, "status", "local/x", "")
-    tell(mut app, "confirm", "", "")
-    assert asked(app, "db.save") is .None
-    assert app.view().contains("Try updating to a different status")
-    tell(mut app, "status.field", "", "success")
-    tell(mut app, "confirm", "", "")
-    let put = save_in(app)?
-    assert put.record.status is .Success && put.record.paid_at == .Some(1000)
-    assert put.from == .Some("") && put.record.revision == "new-id"
+fn event_in(app: App) -> LocalEvent fails { std.json.Bad } {
+    let command = asked(app, "db.event") ?? Command { name: "none" }
+    std.json.decode<LocalEvent>(command.value)?
 }
 
-test "a status says what it's changed from, and a refusal shows what's stored" {
-    let app = started("/invoices", true)
-    let record = invoice.Record { id: "x", storage: .Server, status: .Success, paid_at: .Some(7), invoice_fields: new_invoice("2026-10-05"), paid_day: .Some("2026-12-20") }
-    tell(mut app, "server", "1", std.json.encode(record))
-    tell(mut app, "status", "server/x", "")
-    tell(mut app, "status.day", "", "2026-12-24")
+fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
+
+test "payments are added in parts, and taken back" {
+    let app = with_one(false)
+    tell(mut app, "events", "local/x", "")
+    // What's left is filled in already.
+    assert app.view().contains("Payment received") && app.view().contains("value=\"1\"")
+    for (name, wrong, why) in [("day", "", "Choose a day"), ("day", "2026-12-25", "can't be after today"), ("amount", "0", "above zero"), ("amount", "x", "Enter a number")] {
+        tell(mut app, "event", name, wrong)
+        assert app.view().contains(why)
+        tell(mut app, "confirm", "", "")
+        assert asked(app, "db.event") is .None
+        tell(mut app, "event", "day", "2026-12-20")
+    }
+    tell(mut app, "event", "amount", "0.4")
     tell(mut app, "confirm", "", "")
-    let sent = std.json.decode<invoice.NewStatus>((asked(app, "http") ?? { return assert false }).value)?
-    assert sent.paid_at == .Some(1000)
-    let from = sent.from ?? { return assert false }
-    assert from.status is .Success && from.paid_at == .Some(7)
-    app.commands = []
-    app.handle(Event { name: "confirmed", key: "status", value: "Changed", ok: false, code: invoice.CHANGED, today: "2026-12-24", id: "n" })
-    assert app.prompt.dialog is .None && !app.prompt.busy
-    let reloads = false
-    for c in app.commands { if c.name == "http" && c.key == "GET /api/invoices" { reloads = true } }
-    assert reloads
+    let sent = event_in(app)?
+    let paid = sent.add ?? { return assert false }
+    assert sent.id == "x" && paid.id == "new-id" && paid.act is .Paid && paid.day == "2026-12-20" && paid.amount == .Some(dec("0.4"))
+
+    let record = invoice.Record { id: "x", storage: .Local, invoice_fields: new_invoice("2026-10-05"), created_at: 5, created_day: "2026-10-05", events: [paid] }
+    tell(mut app, "confirmed", "event", std.json.encode(record))
+    assert app.prompt.dialog is .None && app.view().contains("0.60 left")
+    // The next time it starts from the rest.
+    tell(mut app, "events", "local/x", "")
+    assert app.view().contains("Part paid") && app.view().contains("value=\"0.6\"")
+    tell(mut app, "event.remove", "new-id", "")
+    assert event_in(app)?.remove == "new-id"
+    refuse(mut app, "confirmed", "unevent local/x", "No room.")
+    assert app.prompt.dialog is .Events(_) && !app.prompt.busy
+}
+
+test "the account gets one event at a time" {
+    let app = started("/invoices", true)
+    let record = invoice.Record { id: "x", storage: .Server, invoice_fields: new_invoice("2026-10-05") }
+    tell(mut app, "server", "1", std.json.encode(record))
+    tell(mut app, "events", "server/x", "")
+    tell(mut app, "event", "act", "sent")
+    tell(mut app, "confirm", "", "")
+    let ask = asked(app, "http") ?? { return assert false }
+    assert ask.key == "POST /api/invoices/x/events"
+    assert std.json.decode<invoice.Event>(ask.value)? == invoice.Event { id: "new-id", act: .Sent, day: "2026-12-24" }
+}
+
+test "a quote has numbers of its own, and becomes an invoice that refers to it" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "field", "invoiceDetails.kind", "quote")
+    let quote = app.editor.form.clone() ?? { return assert false }
+    assert quote.invoice.number() == "Quote QUO-0001" && app.view().contains("Valid Until")
+    let inv = new_invoice("2026-12-01")
+    inv.invoice_details.kind = .Quote
+    inv.invoice_details.prefix = "Quote QUO-"
+    inv.extensions = "{\"com.example.crm\":{\"deal\":7}}"
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "q", storage: .Local, invoice_fields: move inv, created_at: 5 }))
+    tell(mut app, "go", "/invoices", "")
+    assert app.view().contains("Turn into invoice")
+    for (name, value, shown) in [("kind", "credit", false), ("kind", "quote", true), ("status", "accepted", false), ("status", "open", true), ("clear", "", true)] {
+        tell(mut app, "filter", name, value)
+        assert app.view().contains("Turn into invoice") == shown
+    }
+    tell(mut app, "go", "/create/invoice?copy=local/q&as=invoice", "")
+    let form = app.editor.form.clone() ?? { return assert false }
+    let made = form.whole()
+    assert made.invoice_details.kind is .Invoice && made.number() == "Invoice INV-0001"
+    assert made.items[0].name == "Work" && made.extensions == "{}"
+    assert made.invoice_details.references == [invoice.Field { label: "Quote", value: "QUO-0001" }]
+    // A plain copy stays a quote, and refers to nothing.
+    tell(mut app, "go", "/create/invoice?copy=local/q", "")
+    let again = app.editor.form.clone() ?? { return assert false }
+    assert again.invoice.number() == "Quote QUO-0002" && again.invoice.invoice_details.references.is_empty()
+}
+
+test "a line can go without a tax, be free, or take money off" {
+    let app = billable(false)
+    assert !app.view().contains("aria-pressed")
+    tell(mut app, "add", "invoiceDetails.billingDetails", "")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.type", "percentage")
+    tell(mut app, "field", "invoiceDetails.billingDetails.0.value", "10")
+    add_item(mut app, "Sample", "1", "0")
+    add_item(mut app, "Returned", "1", "-20")
+    assert (app.editor.form.clone() ?? { return assert false }).issues.is_empty()
+    tell(mut app, "untax", "2.t1", "")
+    assert (app.editor.form.clone() ?? { return assert false }).whole().total()? == dec("90")
+    assert app.view().contains("Tax 10%")
+    tell(mut app, "untax", "2.t1", "")
+    assert (app.editor.form.clone() ?? { return assert false }).whole().total()? == dec("88")
+    tell(mut app, "untax", "2.t1", "")
+    tell(mut app, "remove", "invoiceDetails.billingDetails.0", "")
+    assert (app.editor.form.clone() ?? { return assert false }).invoice.items[2].untaxed.is_empty()
+    tell(mut app, "field", "items.2.unitPrice", "-200")
+    tell(mut app, "save", "", "")
+    assert asked(app, "db.save") is .None && app.view().contains("write a credit note")
+}
+
+test "what others keep with an invoice survives an edit" {
+    let app = started("/invoices", false)
+    let inv = new_invoice("2026-10-05")
+    inv.extensions = "{\"com.example.peppol\":{\"id\":\"9\", \"sent\":[1,2.50,null]}}"
+    inv.items[0].extensions = "{\"com.example.codes\":\"0042\"}"
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "x", storage: .Local, invoice_fields: inv.clone(), revision: "r" }))
+    tell(mut app, "go", "/edit/local/x", "")
+    tell(mut app, "field", "clientDetails.name", "Someone")
+    tell(mut app, "save", "", "")
+    let saved = save_in(app)?.record.invoice_fields
+    assert saved.extensions == inv.extensions && saved.items[0].extensions == inv.items[0].extensions
+    assert saved.client_details.name == "Someone"
 }
 
 test "half-filled default fields don't go on a new invoice" {
     let app = App.new()
     tell(mut app, "start", "/create/invoice", "")
     tell(mut app, "local", "", "")
+    tell(mut app, "drafts", "", "")
     tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":false}")
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Mine\",\"metadata\":[{\"label\":\"Tax ID\",\"value\":\"7\"},{\"label\":\"Phone\",\"value\":\"\"}]},\"clientDetails\":{\"name\":\"\",\"metadata\":[{\"label\":\"\",\"value\":\"\"}]},\"updatedAt\":0}]")
     let form = app.editor.form.clone() ?? { return assert false }
@@ -337,45 +639,15 @@ test "half-filled default fields don't go on a new invoice" {
     assert asked(app, "fonts") is .Some(_)
 }
 
-test "a payment can be put on an earlier day, and moved to another" {
-    let app = with_one(false)
-    let day: i64 = 86400000
-    app.handle(Event { name: "status", key: "local/x", now: 30 * day + 5, noon: 30 * day, today: "2026-12-24" })
-    app.handle(Event { name: "status.field", value: "success", now: 30 * day + 5, noon: 30 * day, today: "2026-12-24" })
-    assert app.view().contains("value=\"2026-12-24\"")
-    for (wrong, why) in [("", "Choose the day"), ("2026-12-25", "can't be after today")] {
-        tell(mut app, "status.day", "", wrong)
-        assert app.view().contains(why)
-        tell(mut app, "confirm", "", "")
-        assert asked(app, "db.save") is .None
-    }
-    tell(mut app, "status.day", "", "2026-12-20")
-    app.commands = []
-    app.handle(Event { name: "confirm", now: 30 * day + 5, noon: 30 * day, today: "2026-12-24", id: "new-id" })
-    let paid = save_in(app)?.record
-    assert paid.status is .Success && paid.paid_at == .Some(26 * day)
-
-    paid.paid_day = .Some("2026-12-20")
-    tell(mut app, "confirmed", "status", std.json.encode(paid))
-    tell(mut app, "status", "local/x", "")
-    assert app.view().contains("value=\"2026-12-20\"")
-    tell(mut app, "confirm", "", "")
-    assert app.view().contains("Try updating to a different status")
-    tell(mut app, "status.day", "", "2026-12-24")
-    tell(mut app, "confirm", "", "")
-    assert save_in(app)?.record.paid_at == .Some(1000)
-}
-
 test "a paid invoice is opened as paid" {
     let app = with_one(false)
-    let record = invoice.Record { id: "x", storage: .Local, status: .Success, invoice_fields: new_invoice("2026-10-05"), paid_day: .Some("2026-10-09") }
+    let record = invoice.Record { id: "x", storage: .Local, invoice_fields: new_invoice("2026-10-05"), events: [invoice.Event { id: "p", act: .Paid, day: "2026-10-09" }] }
     tell(mut app, "local", "", std.json.encode(record))
     tell(mut app, "go", "/edit/local/x", "")
-    assert (app.editor.form.clone() ?? { return assert false }).standing == .Paid("2026-10-09")
-    record.status = .Pending
-    record.paid_day = .None
+    assert (app.editor.form.clone() ?? { return assert false }).events.len() == 1
+    record.events = []
     tell(mut app, "saved", (app.editor.form.clone() ?? { return assert false }).key, std.json.encode(record))
-    assert (app.editor.form.clone() ?? { return assert false }).standing is .Owed
+    assert (app.editor.form.clone() ?? { return assert false }).events.is_empty()
 }
 
 test "moving to the server deletes the local copy only once it's saved" {
@@ -888,7 +1160,7 @@ test "the search finds screens, invoices and documents, and the arrow keys go ro
     assert app.prompt.dialog is .Search && asked(app, "go") is .None
 }
 
-test "the search doesn't open over another dialog, and leaving through it asks first" {
+test "the search doesn't open over another dialog, and leaving through it keeps a draft" {
     let app = started("/create/invoice", false)
     tell(mut app, "import", "", "")
     tell(mut app, "search", "", "")
@@ -897,7 +1169,7 @@ test "the search doesn't open over another dialog, and leaving through it asks f
     tell(mut app, "field", "clientDetails.name", "Typed")
     tell(mut app, "search", "", "")
     tell(mut app, "search.open", "/vault", "")
-    assert asked(app, "go") is .None && app.view().contains("Leave without saving?")
+    assert asked(app, "go") is .Some(_) && asked(app, "db.put") is .Some(_)
 }
 
 test "the bar says when there's something to save" {
@@ -914,4 +1186,114 @@ test "empty screens have a drawing, and only when nothing narrows them" {
     assert app.view().contains("class=\"art forms\"")
     tell(mut app, "filter", "text", "nobody")
     assert !app.view().contains("class=\"art") && app.view().contains("No invoices match")
+}
+
+const ANN: str = "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}"
+
+fn form_of(app: App) -> Form { app.editor.form.clone() ?? Form { invoice: new_invoice("2026-12-24"), key: "no form" } }
+
+test "a payment that's tried again keeps its id" {
+    let app = with_one(false)
+    tell(mut app, "events", "local/x", "")
+    tell(mut app, "confirm", "", "")
+    refuse(mut app, "confirmed", "event", "Lost.")
+    app.commands = []
+    app.handle(Event { name: "confirm", now: 1000, today: "2026-12-24", id: "another" })
+    let again = event_in(app)?.add ?? { return assert false }
+    assert again.id == "new-id"
+}
+
+test "an account's invoice opens once its draft can be found" {
+    let first = started("/edit/server/s1", true)
+    let record = std.json.encode(invoice.Record { id: "s1", storage: .Server, invoice_fields: new_invoice("2026-12-01"), revision: "r1" })
+    tell(mut first, "opened", "s1", record)
+    tell(mut first, "field", "clientDetails.name", "Typed")
+    tell(mut first, "draft", "", "")
+    let draft = kept_draft(first)
+
+    let app = App.new()
+    for (name, key, value) in [("start", "/edit/server/s1", ""), ("local", "", ""), ("drafts", "", draft), ("defaults", "", "[]"), ("opened", "s1", record)] { tell(mut app, name, key, value) }
+    assert app.editor.form is .None
+    tell(mut app, "me", "", ANN)
+    assert form_of(app).invoice.client_details.name == "Typed" && form_of(app).unsaved()
+}
+
+test "the latest version is opened without what was typed" {
+    let app = started("/edit/server/s1", true)
+    let record = std.json.encode(invoice.Record { id: "s1", storage: .Server, invoice_fields: new_invoice("2026-12-01"), revision: "r1" })
+    tell(mut app, "opened", "s1", record)
+    tell(mut app, "field", "clientDetails.name", "Mine")
+    tell(mut app, "draft", "", "")
+    tell(mut app, "reopen", "", "")
+    assert asked(app, "db.delete") is .Some(_) && (asked(app, "http") ?? { return assert false }).key == "GET /api/invoices/s1"
+    tell(mut app, "local", "", "")
+    tell(mut app, "opened", "s1", record)
+    assert form_of(app).invoice.client_details.name == "John Doe" && !form_of(app).unsaved()
+}
+
+test "a new invoice whose save was never answered can still be saved" {
+    let app = billable(true)
+    tell(mut app, "draft", "", "")
+    let draft = kept_draft(app)
+    let again = started("/invoices", true)
+    tell(mut again, "drafts", "", draft)
+    again.handle(Event { name: "go", key: "/create/invoice?draft=new-id", today: "2026-12-24", id: "other" })
+    tell(mut again, "save", "", "")
+    let sent = std.json.decode<invoice.NewInvoice>((asked(again, "http") ?? { return assert false }).value)?
+    assert sent.id == "new-id" && sent.revision == "new-id" && sent.events is .None
+
+    // It was stored, and changed somewhere else since: then it's an edit of that one.
+    again.commands = []
+    again.handle(Event { name: "saved", key: "new-id 0", value: "Changed", ok: false, code: invoice.CHANGED, today: "2026-12-24", id: "n" })
+    tell(mut again, "confirm", "", "")
+    assert (asked(again, "http") ?? { return assert false }).key == "PUT /api/invoices/new-id"
+}
+
+test "correcting a saved invoice's client keeps the address" {
+    let app = after_one("/invoices")
+    let inv = new_invoice("2026-12-02")
+    inv.invoice_details.serial_number = "0002"
+    inv.client_details = invoice.Client { name: "Zoë Ltd", address: "Rue 9" }
+    let both = "${std.json.encode(app.library.local.rows[0])}\n${std.json.encode(invoice.Record { id: "b", storage: .Local, invoice_fields: move inv, created_at: 6 })}"
+    tell(mut app, "local", "", both)
+    tell(mut app, "go", "/edit/local/b", "")
+    for name in ["Zoë", "Zoë Limited"] {
+        tell(mut app, "field", "clientDetails.name", name)
+        assert form_of(app).invoice.client_details.address == "Rue 9"
+    }
+}
+
+test "a copy doesn't get the last invoice's logo, and an import keeps what others stored" {
+    let app = after_one("/invoices")
+    let newest = new_invoice("2026-12-20")
+    newest.invoice_details.serial_number = "0009"
+    tell(mut app, "me", "", ANN)
+    tell(mut app, "server", "1", std.json.encode(invoice.Record { id: "s", storage: .Server, invoice_fields: newest.clone(), created_at: 50 }))
+    tell(mut app, "go", "/create/invoice?copy=local/old", "")
+    assert asked(app, "http") is .None && form_of(app).invoice.client_details.name == "Zoë"
+
+    // A blank one asks for them, until it's filled from another invoice.
+    tell(mut app, "go", "/create/invoice", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/invoices/s"
+    app.copy_from(Place { storage: .Local, id: "old" })
+    newest.company_details.logo = .Some("data:image/png;base64,AA")
+    tell(mut app, "carried", "new-id", std.json.encode(invoice.Record { id: "s", storage: .Server, invoice_fields: newest }))
+    assert form_of(app).invoice.company_details.logo is .None
+
+    let kept = new_invoice("2026-12-03")
+    kept.extensions = "{\"a\":1}"
+    let form = Form.open(move kept, .None, "", "k", ".")
+    form.fill(new_invoice("2026-12-01"))
+    assert form.invoice.extensions == "{\"a\":1}"
+}
+
+test "logging out asks first when the open invoice can't be kept" {
+    let app = started("/create/invoice", false)
+    tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":false},\"canSignIn\":true}")
+    tell(mut app, "field", "clientDetails.name", "Typed")
+    refuse(mut app, "drafted", "1 new-id", "Full")
+    tell(mut app, "sign-out", "", "")
+    assert asked(app, "http") is .None && app.view().contains("Log out without saving?")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "POST /api/auth/sign-out"
 }

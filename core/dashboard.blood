@@ -27,12 +27,12 @@ pub struct CurrencyFigures {
     pub invoice_count: u64 = 0
     pub collected: decimal.Decimal = decimal.Decimal.ZERO
     pub outstanding: decimal.Decimal = decimal.Decimal.ZERO
-    /// The part of `outstanding` that's past its due date or marked expired.
+    /// The part of `outstanding` that's past its due date.
     pub overdue: decimal.Decimal = decimal.Decimal.ZERO
     pub collected_count: u64 = 0
     pub outstanding_count: u64 = 0
     pub overdue_count: u64 = 0
-    /// Paid invoices with no payment date. They count as collected but belong to no month.
+    /// Invoices with a payment whose day isn't known. It counts as collected but belongs to no month.
     pub undated_count: u64 = 0
     /// Invoices whose total is too large to calculate. They're in no amount.
     pub uncounted: u64 = 0
@@ -76,13 +76,15 @@ pub fn months_ending(today: str, count: u64) -> Vec<str> {
 
 fn sum(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
 
-/// Refunded invoices are counted but add to no amount. The totals and the clients cover all time;
+/// Quotes and void documents aren't in here at all. A credit note takes its amount off what's billed and
+/// owed, and money that went back comes off what's collected. The totals and the clients cover all time;
 /// only `monthly` is limited to `months`.
 pub fn dashboard(records: [view Record], today: str, months: u64, client_limit: u64) -> Vec<CurrencyFigures> {
     let out: Vec<CurrencyFigures> = []
     let window = months_ending(today, months)
     for r in records {
         let d = r.invoice_fields.invoice_details
+        if d.kind is .Quote || std.slice.any(r.events, { e => e.act is .Voided }) { continue }
         let code = std.text.upper(d.currency.trim())
         let at = out.find_index({ f => f.currency == code }) ?? out.len()
         if at == out.len() {
@@ -93,36 +95,38 @@ pub fn dashboard(records: [view Record], today: str, months: u64, client_limit: 
             out.push(CurrencyFigures { currency: move code, monthly: move monthly })
         }
         out[at].invoice_count += 1
-        if r.status is .Refunded { continue }
-        let amount = r.invoice_fields.total_rounded() ?? {
+        let s = r.standing(today) ?? {
             out[at].uncounted += 1
             continue
         }
 
-        let paid = r.status is .Success
-        if paid {
-            out[at].collected = sum(out[at].collected, amount)
-            out[at].collected_count += 1
-            if r.paid_day is .Some(day) {
-                for m in mut out[at].monthly {
-                    if day.starts_with(m.month) { m.collected = sum(m.collected, amount) }
-                }
-            } else {
-                out[at].undated_count += 1
+        let credit = d.kind is .Credit
+        // An invoice that was paid back in full is counted, but adds to no amount.
+        if s.state is .Refunded && !credit { continue }
+        let billed = if credit { s.total.neg() } else { s.total }
+        let owed = if credit { s.left.neg() } else { s.left }
+        let collected = decimal.Decimal.ZERO
+        let undated = decimal.Decimal.ZERO
+        for m in r.invoice_fields.moves(r.events, s.total) {
+            collected = sum(collected, m.amount)
+            if m.day.is_empty() { undated = sum(undated, m.amount) }
+            for month in mut out[at].monthly {
+                if m.day.starts_with(month.month) { month.collected = sum(month.collected, m.amount) }
             }
-        } else {
-            out[at].outstanding = sum(out[at].outstanding, amount)
-            out[at].outstanding_count += 1
-            let late = if d.due_date is .Some(due) { is_day(due) && std.text.cmp(due, today) is .Less } else { false }
-            if late || r.status is .Expired {
-                out[at].overdue = sum(out[at].overdue, amount)
-                out[at].overdue_count += 1
-            }
+        }
+        out[at].collected = sum(out[at].collected, collected)
+        out[at].outstanding = sum(out[at].outstanding, owed)
+        if collected.is_positive() { out[at].collected_count += 1 }
+        if !undated.is_zero() { out[at].undated_count += 1 }
+        if s.left.is_positive() && !credit { out[at].outstanding_count += 1 }
+        if s.state is .Overdue {
+            out[at].overdue = sum(out[at].overdue, owed)
+            out[at].overdue_count += 1
         }
         for m in mut out[at].monthly {
-            if d.date.starts_with(m.month) { m.billed = sum(m.billed, amount) }
+            if d.date.starts_with(m.month) { m.billed = sum(m.billed, billed) }
         }
-        add_client(mut out[at].clients, r.invoice_fields.client_details, amount, paid)
+        add_client(mut out[at].clients, r.invoice_fields.client_details, billed, collected, owed)
     }
     for f in mut out {
         f.clients.sort_by { a, b => client_order(a, b) }
@@ -132,7 +136,7 @@ pub fn dashboard(records: [view Record], today: str, months: u64, client_limit: 
     out
 }
 
-fn add_client(mut clients: Vec<ClientFigures>, client: Client, amount: decimal.Decimal, paid: bool) {
+fn add_client(mut clients: Vec<ClientFigures>, client: Client, billed: decimal.Decimal, collected: decimal.Decimal, owed: decimal.Decimal) {
     let key = "${squeeze(client.name)}\n${squeeze(client.address)}"
     let at = clients.find_index({ c => c.key == key }) ?? clients.len()
     if at == clients.len() {
@@ -147,12 +151,9 @@ fn add_client(mut clients: Vec<ClientFigures>, client: Client, amount: decimal.D
         })
     }
     clients[at].invoice_count += 1
-    clients[at].billed = sum(clients[at].billed, amount)
-    if paid {
-        clients[at].collected = sum(clients[at].collected, amount)
-    } else {
-        clients[at].outstanding = sum(clients[at].outstanding, amount)
-    }
+    clients[at].billed = sum(clients[at].billed, billed)
+    clients[at].collected = sum(clients[at].collected, collected)
+    clients[at].outstanding = sum(clients[at].outstanding, owed)
 }
 
 fn client_order(a: ClientFigures, b: ClientFigures) -> Ordering {

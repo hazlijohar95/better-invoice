@@ -80,8 +80,10 @@ pub enum Mark {
     Picture { x: f64, y: f64, w: f64, h: f64, fit: Fit, radius: f64, url: str }
 }
 
+/// `rise` is how far above the baseline the glyph goes. `char` is 0 for one that only completes the
+/// glyph before it.
 @derive(Copy)
-pub struct Spot { pub id: u64, pub x: f64, pub char: u32 }
+pub struct Spot { pub id: u64, pub x: f64, pub char: u32, pub rise: f64 = 0.0 }
 
 fn Box.edges(b: Box) -> Edges {
     Edges {
@@ -92,9 +94,25 @@ fn Box.edges(b: Box) -> Edges {
     }
 }
 
-/// A character with its glyph and how far it moves the pen.
+/// Where a line may end: nowhere near a character, before it, or after it.
+@derive(Copy, Eq)
+enum Break { Never, Before, After }
+
+/// A character with its glyph and how far it moves the pen. A mark doesn't move it: `dx` and `dy` place
+/// it from the start of the letter before it.
 @derive(Copy)
-struct Cell { glyph: Glyph, char: u32, advance: f64, ink: Ink }
+struct Cell {
+    glyph: Glyph
+    char: u32
+    advance: f64
+    ink: Ink
+    cut: Break = .Never
+    mark: bool = false
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    /// How deep it's nested in text of the other direction.
+    level: u8 = 0
+}
 
 struct Line { cells: Vec<Cell>, width: f64, height: f64 }
 
@@ -102,73 +120,170 @@ fn breaks_anywhere(c: u32) -> bool {
     (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0xac00 && c <= 0xd7af)
 }
 
+/// Thai has no spaces between words. These vowels are written before their letter, so a syllable always
+/// starts with one, and a line can end there.
+fn starts_syllable(c: u32) -> bool { c >= 0xe40 && c <= 0xe44 }
+
+/// Thai characters that belong to the letter before them.
+fn follows_letter(c: u32) -> bool { c == 0xe2f || (c >= 0xe30 && c <= 0xe3a) || (c >= 0xe45 && c <= 0xe4e) }
+
+/// A character of a paragraph and which run it's in.
+@derive(Copy)
+struct Letter { char: u32, run: u64, cut: Break }
+
 /// Breaks text into lines no wider than `max`: at newlines, after spaces, between Chinese
 /// characters, and inside a word only when the word alone is too long. Text whose font isn't loaded
 /// is left out, and `lib.wanted` then names the font.
 fn break_lines(mut lib: Library, runs: [Run], max: f64) -> Vec<Line> {
     let lines: Vec<Line> = []
-    let cells: Vec<Cell> = []
-    let width: f64 = 0.0
-    // The last place this line can break, and the width up to it.
-    let cut: u64 = 0
-    let cut_width: f64 = 0.0
     let base = if runs.is_empty() { 0.0 } else { runs[0].ink.size * runs[0].ink.leading }
-    for run in runs {
-        let .Some(main) = lib.find(run.ink.face.file()) else { continue }
-        for raw in run.text.chars() {
+    let letters: Vec<Letter> = []
+    for run in 0..runs.len() {
+        for raw in runs[run].text.chars() {
             if raw == '\n' {
-                lines.push(finish_line(move cells, base))
-                cells = []
-                width = 0.0
-                cut = 0
+                fill_lines(lib.cells_of(runs, letters), max, base, mut lines)
+                letters.clear()
+                continue
+            }
+            // A zero-width space marks where a word ends in writing that has no spaces.
+            if raw == 0x200b && !letters.is_empty() {
+                letters[letters.len() - 1].cut = .After
                 continue
             }
             let c: u32 = if raw == '\t' || raw == 0xa0 { 0x20 } else { raw }
-            if c < 0x20 { continue }
-            let .Some(glyph) = lib.glyph(main, c) else { continue }
-            if run.ink.even_digits && c >= '0' && c <= '9' { glyph.id = lib.font(glyph.font).even_digit(glyph.id) }
-            let advance = (lib.font(glyph.font).advance(glyph.id) + run.ink.tracking) * run.ink.size
-            if breaks_anywhere(c) && !cells.is_empty() {
-                cut = cells.len()
-                cut_width = width
+            if c < 0x20 || (is_unseen(c) && c != NON_JOINER && c != JOINER) { continue }
+            let cut: Break = if raw == ' ' { .After } else if breaks_anywhere(c) || starts_syllable(c) { .Before } else { .Never }
+            if !letters.is_empty() && composed(letters[letters.len() - 1].char, c) is .Some(whole) {
+                letters[letters.len() - 1].char = whole
+                continue
             }
-            // Spaces may hang over the edge: they're trimmed when the line ends.
-            if raw != ' ' && width + advance > max + 0.01 && !cells.is_empty() {
-                let at = if cut > 0 { cut } else { cells.len() }
-                let kept = if cut > 0 { cut_width } else { width }
-                let rest: Vec<Cell> = cells.slice(at, cells.len())
-                cells.truncate(at)
-                lines.push(finish_line(move cells, base))
-                cells = move rest
-                width -= kept
-                cut = 0
-            }
-            cells.push(Cell { glyph, char: c, advance, ink: run.ink })
-            width += advance
-            if raw == ' ' {
-                cut = cells.len()
-                cut_width = width
-            }
+            letters.push(Letter { char: c, run, cut })
         }
     }
-    lines.push(finish_line(move cells, base))
+    fill_lines(lib.cells_of(runs, letters), max, base, mut lines)
     lines
+}
+
+/// The Korean syllable that two pieces make. Text from a Mac's file names comes in pieces.
+fn composed(before: u32, c: u32) -> Option<u32> {
+    if before >= 0x1100 && before <= 0x1112 && c >= 0x1161 && c <= 0x1175 { return .Some(0xac00 + ((before - 0x1100) * 21 + c - 0x1161) * 28) }
+    if before >= 0xac00 && before <= 0xd7a3 && (before - 0xac00) % 28 == 0 && c >= 0x11a8 && c <= 0x11c2 { return .Some(before + c - 0x11a7) }
+    .None
+}
+
+/// The glyphs of a paragraph, in the order it's read.
+fn Library.cells_of(mut lib: Library, runs: [Run], letters: [Letter]) -> Vec<Cell> {
+    let text: Vec<u32> = []
+    for l in letters { text.push(l.char) }
+    let levels = levels_of(text)
+    let cells: Vec<Cell> = []
+    let i: u64 = 0
+    while i < letters.len() {
+        let c = letters[i].char
+        let ink = runs[letters[i].run].ink
+        let level: u8 = if levels.is_empty() { 0 } else { levels[i] }
+        if script_of(c) is .Some(script) {
+            let end = i + 1
+            while end < letters.len() && letters[end].run == letters[i].run && (script_of(text[end]) is .Some(s) && s == script || is_unseen(text[end])) { end += 1 }
+            lib.push_shaped(script, letters, text, levels, i, end, ink, mut cells)
+            i = end
+            continue
+        }
+        i += 1
+        if is_unseen(c) { continue }
+        if level % 2 == 1 { c = mirrored(c) }
+        let .Some(main) = lib.find(ink.face.file()) else { continue }
+        let .Some(glyph) = lib.glyph(main, c) else { continue }
+        if ink.even_digits && c >= '0' && c <= '9' { glyph.id = lib.font(glyph.font).even_digit(glyph.id) }
+        let advance = (lib.font(glyph.font).advance(glyph.id) + ink.tracking) * ink.size
+        cells.push(Cell { glyph, char: c, advance, ink, cut: letters[i - 1].cut, level })
+    }
+    cells
+}
+
+/// The glyphs of the letters from `from` to `end`, which are all of one script.
+fn Library.push_shaped(mut lib: Library, script: Script, letters: [Letter], text: [u32], levels: [u8], from: u64, end: u64, style: Ink, mut cells: Vec<Cell>) {
+    // Space between letters would tear joined ones apart.
+    let ink = if script is .Arabic { Ink { tracking: 0.0, ..style } } else { style }
+    let .Some(font) = lib.find(script.file()) else { return }
+    for s in lib.font(font).shape(script, text[from..end]) {
+        let at = from + s.at
+        if s.id == 0 { lib.note(text[at]) }
+        let advance = if s.mark { 0.0 } else { (lib.font(font).advance(s.id) + ink.tracking) * ink.size }
+        let level: u8 = if levels.is_empty() { 0 } else { levels[at] }
+        cells.push(Cell { glyph: Glyph { font, id: s.id }, char: s.char, advance, ink, cut: letters[at].cut, mark: s.mark, dx: s.dx * ink.size, dy: s.dy * ink.size, level })
+    }
+}
+
+fn fill_lines(move cells: Vec<Cell>, max: f64, base: f64, mut lines: Vec<Line>) {
+    // The line being filled starts at `from`. `cut` is the last place it can end.
+    let from: u64 = 0
+    let cut: u64 = 0
+    let width: f64 = 0.0
+    let cut_width: f64 = 0.0
+    for i in 0..cells.len() {
+        let c = cells[i]
+        if c.cut is .Before && !c.mark && i > from {
+            cut = i
+            cut_width = width
+        }
+        // Spaces may hang over the edge: they're trimmed when the line ends.
+        if !(c.char == ' ' && c.cut is .After) && !c.mark && width + c.advance > max + 0.01 && i > from {
+            if cut <= from {
+                cut = i
+                cut_width = width
+                while cut > from + 1 && (cells[cut].mark || follows_letter(cells[cut].char)) {
+                    cut -= 1
+                    cut_width -= cells[cut].advance
+                }
+            }
+            lines.push(finish_line(cells.slice(from, cut), base))
+            from = cut
+            width -= cut_width
+        }
+        width += c.advance
+        if c.cut is .After {
+            cut = i + 1
+            cut_width = width
+        }
+    }
+    lines.push(finish_line(cells.slice(from, cells.len()), base))
 }
 
 fn finish_line(move cells: Vec<Cell>, base: f64) -> Line {
     while !cells.is_empty() && cells[cells.len() - 1].char == ' ' { cells.truncate(cells.len() - 1) }
     let width = 0.0
     let height = base
+    let turns = false
     for c in cells {
         width += c.advance
         height = std.num.max(height, c.ink.size * c.ink.leading)
+        turns = turns || c.level > 0
     }
+    if turns { cells = from_left(cells) }
     // Tracking goes between characters, not after the last one.
     if !cells.is_empty() {
         let last = cells[cells.len() - 1]
         width -= last.ink.tracking * last.ink.size
     }
     Line { cells: move cells, width, height }
+}
+
+/// A line's glyphs from left to right. Marks stay behind their letter, which places them.
+fn from_left(cells: [Cell]) -> Vec<Cell> {
+    let starts: Vec<u64> = []
+    let levels: Vec<u8> = []
+    for i in 0..cells.len() {
+        if cells[i].mark && i > 0 { continue }
+        starts.push(i)
+        levels.push(cells[i].level)
+    }
+    let out: Vec<Cell> = []
+    for k in visual_order(levels) {
+        let end = if k + 1 < starts.len() { starts[k + 1] } else { cells.len() }
+        for i in starts[k]..end { out.push(cells[i]) }
+    }
+    out
 }
 
 /// The width a box takes when nothing makes it wrap.
@@ -358,6 +473,8 @@ pub fn Box.draw(b: Box, fit: Fitted, x: f64, y: f64, height: f64, lib: Library, 
 fn draw_line(line: Line, x: f64, top: f64, width: f64, lib: Library, mut out: Vec<Mark>) {
     if line.cells.is_empty() { return }
     let pen = x + offset(line.cells[0].ink.align, width - line.width)
+    // Where the last letter started, for the marks on it.
+    let letter = pen
     let i: u64 = 0
     while i < line.cells.len() {
         let first = line.cells[i]
@@ -365,7 +482,8 @@ fn draw_line(line: Line, x: f64, top: f64, width: f64, lib: Library, mut out: Ve
         while i < line.cells.len() {
             let c = line.cells[i]
             if c.glyph.font != first.glyph.font || c.ink.size != first.ink.size || c.ink.color != first.ink.color { break }
-            spots.push(Spot { id: c.glyph.id, x: pen, char: c.char })
+            if !c.mark { letter = pen }
+            spots.push(Spot { id: c.glyph.id, x: letter + c.dx, char: c.char, rise: c.dy })
             pen += c.advance
             i += 1
         }

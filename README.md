@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -28,7 +28,7 @@ The browser keeps the scripts it has until the preview is restarted, so restart 
 ## Deploy it
 
 1. In `cloudflare.config.ts`, set `accountId` to yours, the route under `triggers` to your domain, and the region under `placement` to your Neon project's.
-2. Run the files in `migrations/` that Neon's production branch doesn't have yet, in order, with `psql -v ON_ERROR_STOP=1 -1 -f <file>`. Do this before deploying: the API needs the new tables and columns. The vault also needs an R2 bucket named `invoicely-documents`; `pnpm cf r2 buckets create` makes one.
+2. Run the files in `migrations/` that Neon's production branch doesn't have yet, in order, with `psql -v ON_ERROR_STOP=1 -1 -f <file>`. Do this just before deploying: the API needs the new tables and columns, and `0007` drops two that the one before it still used. The vault also needs an R2 bucket named `invoicely-documents`; `pnpm cf r2 buckets create` makes one.
 3. `BASE_URL=https://your-domain pnpm run build`, then `pnpm cf deploy --secrets-file <file>`. The file holds `DATABASE_URL` for the production branch and the two Google values, and nothing else: every line of it becomes a secret. Later deploys keep the secrets and don't need the option.
 4. If the domain has redirect rules, exempt the site's paths in them: redirects run before the Worker.
 5. Add `https://your-domain/api/auth/callback/google` as a redirect address at Google.
@@ -57,7 +57,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | `tests` | Tests of the Worker, with a real Postgres, and of `documents.js` |
 | `content/blogs` | Blog posts in Markdown |
 
-The browser and the server run the same validation and totals from `core`. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
+The browser and the server run the same validation and totals from `core`. Each line, discount, fee and tax is rounded to what the currency can pay before it's added, so a printed invoice always adds up; taxes are on what's left after discounts and fees. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
 
 A save names itself with a random id. Sending it again, after an answer that got lost, stores it once; an edit made from an older copy is refused, and the app asks which version to keep. An invoice number can be used once per account.
 
@@ -68,6 +68,8 @@ Only `/api/*` runs code. Each request gets a new wasm instance, which pauses whi
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
 The look is in `public/app/style.css`, with its colours and timings at the top, and the shared pieces are in `web/kit.blood`. The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice. The design that new invoices start with is in `paper/standard.blood`.
+
+What's typed is kept as a draft in the browser until it's saved, also for an invoice that goes to the account, and listed under Invoices. A draft for the account is only shown to its owner, and is deleted when they log out, after asking. A new invoice carries on from the last one: sender, currency, taxes, terms, payment information, days to pay and the next number. Clients and items are suggested from saved invoices; there's no separate list of them.
 
 The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
@@ -106,13 +108,28 @@ pnpm test            # after a build: the Worker on Cloudflare's runtime, and th
 ## Different from the original
 
 - Images are stored in the database, not in Cloudflare R2, and invoices keep theirs when the image is deleted. Links to images on other sites are refused.
-- Editing an invoice keeps its status and dates.
+- Nobody sets a status. What happened to an invoice is noted, such as that it was sent or that part of it was paid, and whether it's open, part paid, paid or overdue follows from that. Editing it changes none of this.
+- Quotes and credit notes are written on the same form, each with numbers of its own. A quote can be turned into an invoice, which then refers to it.
+- A tax can be left off a line, or be in the prices already. A line can be free or take money off.
 - Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.
 - There's no analytics or error tracking, and avatars are initials: nothing about a user goes to a third party except Google at sign-in.
 - Shared links show one fixed picture instead of one made per page.
 - Text in PDFs isn't kerned.
+- Hebrew, Arabic, Thai and Korean print, each from a font that's loaded only when an invoice needs it. A long line of Thai can end between two syllables of a word. Hindi and the other Indian scripts don't print right yet, and the editor says so.
 - It has its own name and landing page, and pages start in the light theme.
 
 Invoices, images and default details already saved in a browser by the original load as they are, except pictures that were only links to its storage. Accounts and invoices in the original's Postgres database aren't migrated: the tables are different.
 
-The fonts in `public/fonts` are under the SIL Open Font License. OpenMono's files there are cut down to Latin, Greek, Cyrillic and common symbols, a third of their full size. pdf.js is under Apache 2.0, and Extend's viewers are under MIT; the build puts their licenses beside them, in `public/app/pdf` and `public/app/office/licenses`.
+The fonts in `public/fonts` are under the SIL Open Font License. OpenMono's files there are cut down to Latin, Greek, Cyrillic and common symbols, a third of their full size. Noto Sans KR's is cut down to Korean letters and converted from the project's OpenType file to TrueType outlines, the only kind `paper` reads. pdf.js is under Apache 2.0, and Extend's viewers are under MIT; the build puts their licenses beside them, in `public/app/pdf` and `public/app/office/licenses`.
+
+## Build on it
+
+The core knows no country's rules. An invoice, and each of its lines, has `extensions`: a JSON object that holds whatever another program needs, each under a name of its own, such as `{"com.example.peppol": {"id": "9"}}`. The app checks that it's an object of at most 64 KB, never reads it, and keeps it through every edit. A copy of an invoice starts without them, but its lines keep theirs.
+
+What happens to an invoice is sent to `POST /api/invoices/{id}/events`:
+
+```json
+{ "id": "bank-8841", "type": "paid", "day": "2026-12-20", "amount": "250.00", "note": "Bank transfer" }
+```
+
+`type` is `sent`, `paid`, `refunded`, `accepted`, `declined` or `voided`. Choose the `id` yourself: sending the same one again replaces it, so a retry never counts twice. An event that can't happen to the document, like a payment of a quote, is refused. Without an `amount`, a payment is all that's left. `DELETE /api/invoices/{id}/events/{event}` takes one back.

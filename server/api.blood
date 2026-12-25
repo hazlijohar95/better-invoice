@@ -8,6 +8,7 @@ const TRIP_SECONDS: u64 = 600
 const NOT_ALLOWED: str = "Not allowed to save data. Please allow saving data in your account settings."
 const NO_INVOICE: str = "Invoice not found! Please try again later."
 const TOO_MANY_INVOICES: str = "You have reached the maximum number of invoices in your account! Try deleting some invoices."
+const TOO_MANY_EVENTS: str = "An invoice can have ${invoice.MAX_EVENTS} events at most."
 const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
 
 @derive(Copy, Eq)
@@ -24,7 +25,8 @@ enum Route {
     AddInvoice
     Invoice
     EditInvoice
-    SetStatus
+    AddEvent
+    RemoveEvent
     DeleteInvoice
     Images
     AddImage
@@ -45,7 +47,7 @@ enum Route {
 
 struct Entry { method: http.Method, path: str, route: Route }
 
-const ROUTES: [Entry; 29] = [
+const ROUTES: [Entry; 30] = [
     Entry { method: .Get, path: "/api/health", route: .Health },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -58,7 +60,8 @@ const ROUTES: [Entry; 29] = [
     Entry { method: .Post, path: "/api/invoices", route: .AddInvoice },
     Entry { method: .Get, path: "/api/invoices/{id}", route: .Invoice },
     Entry { method: .Put, path: "/api/invoices/{id}", route: .EditInvoice },
-    Entry { method: .Put, path: "/api/invoices/{id}/status", route: .SetStatus },
+    Entry { method: .Post, path: "/api/invoices/{id}/events", route: .AddEvent },
+    Entry { method: .Delete, path: "/api/invoices/{id}/events/{event}", route: .RemoveEvent },
     Entry { method: .Delete, path: "/api/invoices/{id}", route: .DeleteInvoice },
     Entry { method: .Get, path: "/api/images", route: .Images },
     Entry { method: .Post, path: "/api/images", route: .AddImage },
@@ -158,6 +161,10 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             let who = caller(req)?
             let body = req.json<invoice.NewInvoice>()?
             need_valid(body.invoice_fields)?
+            if body.events is .Some(list) {
+                if list.len() > invoice.MAX_EVENTS { return refuse(422, TOO_MANY_EVENTS) }
+                for e in list { need_event(e, body.invoice_fields.invoice_details.kind)? }
+            }
             let asked = try { add_invoice(who, body)? } catch {
                 sql.Error.UniqueViolation => return number_taken(body.invoice_fields)
                 e => fail e
@@ -182,13 +189,20 @@ fn run(config: Config, req: http.Request, route: Route) -> http.Response needs {
             if found.record is .Some(row) { return saved(200, row) }
             if found.exists { changed() } else { refuse(404, NO_INVOICE) }
         }
-        .SetStatus => {
+        .AddEvent => {
             let who = caller(req)?
-            let new = req.json<invoice.NewStatus>()?
-            let found = set_status(who, id, new)?.known()?
-            if found.record is .Some(row) { return saved(200, row) }
-            if !found.exists { return refuse(404, NO_INVOICE) }
-            if new.from is .Some(_) { changed() } else { refuse(400, invoice.SAME_STATUS) }
+            let event = req.json<invoice.Event>()?
+            let .Some(there) = find_invoice(who, id)?.known()? else { return refuse(404, NO_INVOICE) }
+            let .Some(record) = there.row.record(there.events) else { return saved(200, there) }
+            need_event(event, record.invoice_fields.invoice_details.kind)?
+            let found = add_event(who, id, event)?.known()?
+            let .Some(kept) = found else { return refuse(404, NO_INVOICE) }
+            if !std.slice.any(kept.events, { e => e.id == event.id }) { return refuse(403, TOO_MANY_EVENTS) }
+            saved(200, kept)
+        }
+        .RemoveEvent => {
+            let found = remove_event(caller(req)?, id, req.param(1) ?? "")?.known()?
+            if found is .Some(kept) { saved(200, kept) } else { refuse(404, NO_INVOICE) }
         }
         .DeleteInvoice => {
             let found = delete_invoice(caller(req)?, id)?.known()?
@@ -247,8 +261,8 @@ fn signed_out(config: Config) -> http.Response {
 }
 
 /// The invoice as it's now stored.
-fn saved(status: u16, row: InvoiceRow) -> http.Response needs { std.sys.Stdio } {
-    if row.record() is .Some(record) { json(status, record) } else { refuse(500, "This invoice is stored, but it can't be read.") }
+fn saved(status: u16, kept: Kept) -> http.Response needs { std.sys.Stdio } {
+    if kept.row.record(kept.events) is .Some(record) { json(status, record) } else { refuse(500, "This invoice is stored, but it can't be read.") }
 }
 
 fn changed() -> http.Response {
@@ -316,6 +330,11 @@ fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     }
     if inv.company_details.logo is .Some(url) { need_image(.Logo, url)? }
     if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
+}
+
+fn need_event(e: invoice.Event, kind: invoice.Kind) fails { http.Answered } {
+    let wrong = e.problem(kind)
+    if !wrong.is_empty() { fail http.Answered { answer: refuse(422, wrong) } }
 }
 
 fn need_image(kind: invoice.ImageKind, url: str) fails { http.Answered } {

@@ -3,7 +3,7 @@ namespace invoice
 fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
 
 // Written by `Intl.NumberFormat` with the locale invoicely picks for each currency.
-const INTL: [(str, str, str); 117] = [
+const INTL: [(str, str, str); 126] = [
     ("USD", "0", "$$0.00"),
     ("USD", "0.005", "$$0.01"),
     ("USD", "1", "$$1.00"),
@@ -103,15 +103,24 @@ const INTL: [(str, str, str); 117] = [
     ("MYR", "-12.5", "-MYR 12.50"),
     ("MYR", "-0.001", "-MYR 0.00"),
     ("MYR", "-98765.43", "-MYR 98,765.43"),
-    ("KWD", "0", "KWD 0.00"),
-    ("KWD", "0.005", "KWD 0.01"),
-    ("KWD", "1", "KWD 1.00"),
-    ("KWD", "999.995", "KWD 1,000.00"),
-    ("KWD", "1234.5", "KWD 1,234.50"),
-    ("KWD", "1234567.891", "KWD 1,234,567.89"),
-    ("KWD", "-12.5", "-KWD 12.50"),
-    ("KWD", "-0.001", "-KWD 0.00"),
-    ("KWD", "-98765.43", "-KWD 98,765.43"),
+    ("KWD", "0", "KWD 0.000"),
+    ("KWD", "0.005", "KWD 0.005"),
+    ("KWD", "1", "KWD 1.000"),
+    ("KWD", "999.995", "KWD 999.995"),
+    ("KWD", "1234.5", "KWD 1,234.500"),
+    ("KWD", "1234567.891", "KWD 1,234,567.891"),
+    ("KWD", "-12.5", "-KWD 12.500"),
+    ("KWD", "-0.001", "-KWD 0.001"),
+    ("KWD", "-98765.43", "-KWD 98,765.430"),
+    ("JPY", "0", "¥0"),
+    ("JPY", "0.005", "¥0"),
+    ("JPY", "1", "¥1"),
+    ("JPY", "999.995", "¥1,000"),
+    ("JPY", "1234.5", "¥1,235"),
+    ("JPY", "1234567.891", "¥1,234,568"),
+    ("JPY", "-12.5", "-¥13"),
+    ("JPY", "-0.001", "-¥0"),
+    ("JPY", "-98765.43", "-¥98,765"),
     ("BRL", "0", "R$$0.00"),
     ("BRL", "0.005", "R$$0.01"),
     ("BRL", "1", "R$$1.00"),
@@ -126,13 +135,13 @@ const INTL: [(str, str, str); 117] = [
 test "amounts read as Intl writes them" {
     for row in INTL {
         // Intl prints "-$$0.00" for amounts that round to zero; an invoice shouldn't.
-        let want = if row.1 == "-0.001" { format_money(row.0, dec("0")) } else { row.2.clone() }
+        let want = if row.1 == "-0.001" && row.0 != "KWD" { format_money(row.0, dec("0")) } else { row.2.clone() }
         assert format_money(row.0, dec(row.1)) == want
     }
 }
 
 test "an unknown currency is written with its code" {
-    assert format_money("BTC", dec("1")) == "BTC\u{a0}1.00"
+    assert format_money("BTC", dec("0.05")) == "BTC\u{a0}0.05000000"
     assert format_money("Points", dec("1200")) == "Points\u{a0}1,200.00"
     assert format_with_code("USD", dec("-1200.5")) == "-USD\u{a0}1,200.50"
 }
@@ -142,6 +151,8 @@ test "amounts in words" {
     assert amount_in_words(dec("1"), "USD") == "One US Dollar Only"
     assert amount_in_words(dec("1.5"), "USD") == "One Point Five Zero US Dollars Only"
     assert amount_in_words(dec("1234.05"), "INR") == "One Thousand Two Hundred Thirty Four Point Zero Five Indian Rupees Only"
+    assert amount_in_words(dec("150000"), "JPY") == "One Hundred Fifty Thousand Japanese Yen Only"
+    assert amount_in_words(dec("92.713"), "KWD") == "Ninety Two Point Seven One Three Kuwaiti Dinars Only"
     assert amount_in_words(dec("-21"), "EUR") == "Minus Twenty One Euros Only"
     assert amount_in_words(dec("1000000"), "Points") == "One Million POINTS Only"
     assert amount_in_words(dec("-0.001"), "USD") == "Zero US Dollars Only"
@@ -156,17 +167,60 @@ fn sample() -> Invoice {
     inv
 }
 
-test "percentages apply to the subtotal and never compound" {
-    let inv = sample()
-    inv.invoice_details.billing_details = [
-        Rate { label: "Tax", value: dec("10"), kind: .Percentage },
-        Rate { label: "Discount", value: dec("-5"), kind: .Percentage },
-        Rate { label: "Shipping", value: dec("12.25"), kind: .Fixed },
-    ]
-    let t = inv.totals()?
-    assert t.subtotal == dec("150.3")
-    assert t.total == dec("170.065")
-    assert inv.total_rounded()? == dec("170.07")
+fn rate(role: Role, value: str, kind: RateKind) -> Rate { Rate { role, label: "x", value: dec(value), kind } }
+
+/// The total of one thing at `price` with these rates.
+fn total_with(price: str, move rates: Vec<Rate>) -> decimal.Decimal {
+    let inv = Invoice.starter("2026-12-24")
+    inv.items = [Item { name: "a", unit_price: dec(price) }]
+    inv.invoice_details.billing_details = move rates
+    inv.total() ?? decimal.Decimal.ZERO
+}
+
+test "tax is on what's left after discounts and fees, whatever order they're written in" {
+    assert total_with("1500", [rate(.Discount, "10", .Percentage), rate(.Tax, "20", .Percentage)]) == dec("1620")
+    assert total_with("1500", [rate(.Tax, "20", .Percentage), rate(.Discount, "10", .Percentage)]) == dec("1620")
+    assert total_with("100", [rate(.Fee, "10", .Fixed), rate(.Tax, "10", .Percentage)]) == dec("121")
+    // Two taxes are both on the same amount, and so are two discounts.
+    assert total_with("100", [rate(.Tax, "5", .Percentage), rate(.Tax, "7", .Percentage)]) == dec("112")
+    assert total_with("100", [rate(.Discount, "10", .Percentage), rate(.Discount, "10", .Percentage)]) == dec("80")
+    // Tax that the client holds back.
+    assert total_with("1000", [rate(.Tax, "21", .Percentage), rate(.Tax, "-15", .Percentage)]) == dec("1060")
+}
+
+test "a discount takes money off with or without a minus sign" {
+    for value in ["10", "-10"] { assert total_with("50", [rate(.Discount, value, .Fixed)]) == dec("40") }
+}
+
+test "a rate that doesn't say what it is, is a tax" {
+    assert std.json.decode<Rate>("{\"label\":\"VAT\",\"value\":20,\"type\":\"percentage\"}")?.role is .Tax
+}
+
+test "the amounts on an invoice add up to its total" {
+    for code in ["USD", "JPY", "KWD", "CLF"] {
+        let inv = Invoice.starter("2026-12-24")
+        inv.invoice_details.currency = code.clone()
+        for (quantity, price) in [("1.5", "33.33"), ("1.5", "33.33"), ("7.5", "12.345"), ("0.333", "0.125")] {
+            inv.items.push(Item { name: "a", quantity: dec(quantity), unit_price: dec(price) })
+        }
+        inv.invoice_details.billing_details = [rate(.Tax, "7.7", .Percentage), rate(.Discount, "3.3", .Percentage), rate(.Fee, "1.23456", .Fixed)]
+        let t = inv.totals()?
+        let sum = decimal.Decimal.ZERO
+        for item in inv.items { sum = sum.checked_add(item.total(code)?)? }
+        assert sum == t.subtotal
+        for c in t.charges { sum = sum.checked_add(c.amount)? }
+        assert sum == t.total
+        assert t.total.normalize().scale() <= decimals_of(code)
+    }
+    let inv = Invoice.starter("2026-12-24")
+    for _ in 0..2 { inv.items.push(Item { name: "a", quantity: dec("1.5"), unit_price: dec("33.33") }) }
+    assert inv.total()? == dec("100")
+}
+
+test "a price for one keeps all its decimals" {
+    assert format_price("USD", dec("0.0035")) == "$$0.0035"
+    assert format_price("USD", dec("5")) == "$$5.00"
+    assert format_price("JPY", dec("1.50")) == "¥1.5"
 }
 
 test "a total that doesn't fit is an issue, not a crash" {
@@ -177,3 +231,57 @@ test "a total that doesn't fit is an issue, not a crash" {
     assert inv.issues().len() == 1
 }
 
+
+fn taxed(move rates: Vec<Rate>, lines: [(str, str)], inside: bool) -> Invoice {
+    let inv = Invoice.starter("2026-12-24")
+    inv.invoice_details.currency = "USD"
+    inv.invoice_details.prices_include_tax = inside
+    inv.invoice_details.billing_details = move rates
+    for (price, off) in lines {
+        let item = Item { name: "x", unit_price: dec(price) }
+        for id in off.split(" ") { if !id.is_empty() { item.untaxed.push(id.clone()) } }
+        inv.items.push(move item)
+    }
+    inv
+}
+
+fn tax(id: str, value: str) -> Rate { Rate { id: id.clone(), role: .Tax, label: "x", kind: .Percentage, value: dec(value) } }
+
+fn sums(inv: Invoice) -> str fails { std.Overflow } {
+    let t = inv.totals()?
+    let out = t.subtotal.normalize().to_str()
+    for c in t.charges { out.push(" ${c.base.normalize().to_str()}:${c.amount.normalize().to_str()}") }
+    "$out = ${t.total.normalize().to_str()}"
+}
+
+test "a tax is only of the lines it's charged on, less their share of a discount" {
+    // Two rates of VAT, each on its own line.
+    assert sums(taxed([tax("a", "20"), tax("b", "5")], [("100", "b"), ("40", "a"), ("10", "a b")], false))? == "150 100:20 40:2 = 172"
+    let off = Rate { role: .Discount, label: "x", kind: .Percentage, value: dec("10") }
+    assert sums(taxed([off, tax("a", "20")], [("100", ""), ("50", "a")], false))? == "150 150:-15 90:18 = 153"
+    // An id that no tax has changes nothing.
+    assert sums(taxed([tax("a", "10")], [("100", "gone")], false))? == "100 100:10 = 110"
+    assert sums(taxed([tax("a", "10")], [("100", "a")], false))? == "100 = 100"
+}
+
+test "prices that include tax add up to what's written, and say how much of it is tax" {
+    assert sums(taxed([tax("a", "20")], [("120", "")], true))? == "120 100:20 = 120"
+    assert sums(taxed([tax("a", "7")], [("9.99", "")], true))? == "9.99 9.34:0.65 = 9.99"
+    // Two taxes in one price are both of what's left without either.
+    assert sums(taxed([tax("a", "5"), tax("b", "15")], [("120", "")], true))? == "120 100:5 100:15 = 120"
+    assert sums(taxed([tax("a", "20"), tax("b", "5")], [("120", "b"), ("105", "a")], true))? == "225 100:20 100:5 = 225"
+    // What a client holds back isn't in the price, and is of the price without tax.
+    assert sums(taxed([tax("a", "20"), tax("w", "-10")], [("120", "")], true))? == "120 100:20 100:-10 = 110"
+    let off = Rate { role: .Discount, label: "x", kind: .Fixed, value: dec("20") }
+    assert sums(taxed([off, tax("a", "25")], [("120", "")], true))? == "120 120:-20 80:20 = 100"
+}
+
+test "lines can be free or take money off, but the whole can't be below zero" {
+    let inv = taxed([tax("a", "10")], [("100", ""), ("0", ""), ("-30", "")], false)
+    assert sums(inv)? == "70 70:7 = 77"
+    inv.company_details.name = "A"
+    inv.client_details.name = "B"
+    assert inv.issues().is_empty()
+    inv.items[2].unit_price = dec("-130")
+    assert inv.issues().len() == 1 && inv.issues()[0].message.contains("credit note")
+}

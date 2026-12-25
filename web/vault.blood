@@ -682,9 +682,9 @@ fn App.choose_papers(mut app: App) {
     if app.library.find(place) is .Some(r) {
         let mark = r.invoice_fields.mark()
         if !mark.is_empty() { searches.push([mark]) }
-        if (try r.invoice_fields.total_rounded()).ok() is .Some(total) && total.is_positive() {
+        if (try r.invoice_fields.total()).ok() is .Some(total) && total.is_positive() {
             // With commas and without.
-            let text = invoice.format_number(total)
+            let text = invoice.format_number(r.invoice_fields.invoice_details.currency, total)
             let plain = text.replace(",", "")
             if plain != text { searches.push([plain]) }
             searches.push([text])

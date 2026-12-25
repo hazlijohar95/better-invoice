@@ -11,21 +11,37 @@ test "serials keep their padding and the text around them" {
     assert next_serial("99999999999999999999999999") == "100000000000000000000000000"
 }
 
-fn record(id: str, status: Status, created: i64) -> Record {
+fn record(id: str, acts: [Act], created: i64) -> Record {
+    let events: Vec<Event> = []
+    for a in acts { events.push(Event { id: a.name(), act: a }) }
     let inv = Invoice.starter("2026-12-01")
     inv.client_details.name = "John Doe"
     inv.items.push(Item { name: "Work", quantity: decimal.Decimal.ONE, unit_price: decimal.Decimal.ONE_HUNDRED })
-    Record { id: id.clone(), storage: .Local, status, invoice_fields: move inv, created_at: created }
+    Record { id: id.clone(), storage: .Local, events: move events, invoice_fields: move inv, created_at: created }
 }
 
-test "a new invoice follows the newest one" {
-    let a = record("a", .Pending, 5)
-    a.invoice_fields.invoice_details.serial_number = "0041"
-    a.invoice_fields.invoice_details.prefix = "ACME-"
-    let b = record("b", .Pending, 3)
-    let next = Invoice.starter("2026-12-24").numbered_after(merge_records([move a, move b], []))
-    assert next.number() == "ACME-0042"
-    assert Invoice.starter("2026-12-24").numbered_after([]).number() == "Invoice INV-0001"
+test "a new invoice follows the newest one, and takes over what stays the same" {
+    let a = record("a", [], 5)
+    let d = a.invoice_fields.invoice_details.clone()
+    d.serial_number = "0041"
+    d.prefix = "ACME-"
+    d.currency = "KWD"
+    d.due_date = .Some("2026-12-31")
+    d.billing_details = [Rate { id: "t1", label: "VAT" }, Rate { id: "t2", role: .Discount, label: "Friends" }, Rate { label: "Discount", value: decimal.Decimal.ONE }, Rate { id: "t3", label: "Shipping", kind: .Fixed, value: decimal.Decimal.ONE }]
+    a.invoice_fields.invoice_details = move d
+    a.invoice_fields.company_details.name = "Acme"
+    a.invoice_fields.metadata = Extra { notes: "For John", terms: "30 days", payment_information: [Field { label: "IBAN", value: "1" }] }
+    let rows: Vec<Record> = [move a, record("b", [], 3)]
+    let last = newest(merge_records(rows, []), .None) ?? { return assert false }
+    let next = Invoice.starter("2027-02-10").numbered(.Invoice, .Some(last)).following(last.invoice_fields)
+    assert next.number() == "ACME-0042" && next.company_details.name == "Acme"
+    assert next.invoice_details.currency == "KWD" && next.invoice_details.date == "2027-02-10"
+    // The other one gave 30 days, across the end of a month.
+    assert next.invoice_details.due_date == .Some("2027-03-12")
+    assert next.invoice_details.billing_details == [Rate { id: "t1", label: "VAT" }]
+    assert next.metadata.terms == "30 days" && next.metadata.payment_information.len() == 1
+    assert next.client_details.name.is_empty() && next.items.is_empty() && next.metadata.notes.is_empty()
+    assert newest([], .None).is_none()
 }
 
 test "an invoice saved by invoicely still loads" {
@@ -36,7 +52,7 @@ test "an invoice saved by invoicely still loads" {
     let inv = std.json.decode<Invoice>(old)?
     assert inv.invoice_details.theme.template is .Vercel
     assert inv.invoice_details.theme.font == .Some(.JetbrainsMono)
-    assert inv.total_rounded()?.to_str() == "36.98"
+    assert inv.total()?.to_str() == "36.98"
     assert std.json.decode<Invoice>(std.json.encode(inv))? == inv
 }
 
@@ -51,11 +67,17 @@ test "issues name the field that's wrong" {
     assert std.text.join(paths, " ") == "companyDetails.name companyDetails.logo clientDetails.metadata.0.label invoiceDetails.date items.0.name items.0.quantity"
 }
 
-test "a new invoice lacks only the two names" {
+test "a new invoice lacks only the two names and a line, and can't be due before its date" {
     let inv = Invoice.starter("2026-12-24")
-    assert inv.issues().len() == 2
+    assert inv.issues().len() == 3
+    for i in inv.issues() { assert i.missing }
     inv.company_details.name = "A"
     inv.client_details.name = "B"
+    inv.items.push(Item { name: "Work" })
+    assert inv.issues().is_empty()
+    inv.invoice_details.due_date = .Some("2026-12-23")
+    assert inv.issues().len() == 1 && !inv.issues()[0].missing
+    inv.invoice_details.due_date = .Some("2026-12-24")
     assert inv.issues().is_empty()
 }
 
@@ -71,17 +93,17 @@ test "a file name can't hold a path" {
 }
 
 test "the dashboard separates currencies and leaves refunds out of the amounts" {
-    let paid = record("1", .Success, 1)
-    paid.paid_day = .Some("2026-11-30")
-    let undated = record("2", .Success, 1)
-    let late = record("3", .Pending, 1)
+    let paid = record("1", [.Paid], 1)
+    paid.events[0].day = "2026-11-30"
+    let undated = record("2", [.Paid], 1)
+    let late = record("3", [], 1)
     late.invoice_fields.invoice_details.due_date = .Some("2026-12-23")
-    let today = record("4", .Pending, 1)
+    let today = record("4", [], 1)
     today.invoice_fields.invoice_details.due_date = .Some("2026-12-24")
     today.invoice_fields.client_details.name = " john  DOE "
-    let expired = record("5", .Expired, 1)
-    let refunded = record("6", .Refunded, 1)
-    let euro = record("7", .Pending, 1)
+    let expired = record("5", [.Sent], 1)
+    let refunded = record("6", [.Paid, .Refunded], 1)
+    let euro = record("7", [], 1)
     euro.invoice_fields.invoice_details.currency = " eur"
     let out = dashboard(merge_records([move paid, move undated, move late, move today, move expired, move refunded, move euro], []), "2026-12-24", 6, 5)
     assert out.len() == 2 && out[0].currency == "EUR"
@@ -89,7 +111,7 @@ test "the dashboard separates currencies and leaves refunds out of the amounts" 
     assert usd.invoice_count == 6
     assert usd.collected == decimal.Decimal.parse("200")?
     assert usd.undated_count == 1
-    assert usd.outstanding_count == 3 && usd.overdue_count == 2
+    assert usd.outstanding_count == 3 && usd.overdue_count == 1
     assert usd.monthly.len() == 6 && usd.monthly[0].month == "2026-07" && usd.monthly[5].month == "2026-12"
     assert usd.monthly[5].billed == decimal.Decimal.parse("500")?
     assert usd.monthly[4].collected == decimal.Decimal.ONE_HUNDRED
@@ -97,12 +119,12 @@ test "the dashboard separates currencies and leaves refunds out of the amounts" 
 }
 
 test "the server's copy wins a merge" {
-    let local = record("1", .Pending, 1)
-    let server = record("1", .Success, 1)
-    let only = record("2", .Pending, 1)
+    let local = record("1", [], 1)
+    let server = record("1", [.Paid], 1)
+    let only = record("2", [], 1)
     let out = merge_records([move local, move only], [move server])
     assert out.len() == 2
-    assert out[0].id == "2" && out[1].status is .Success
+    assert out[0].id == "2" && out[1].events.len() == 1
 }
 
 test "every typeface keeps the name it's saved under" {
@@ -115,5 +137,70 @@ test "every typeface keeps the name it's saved under" {
         (BodyFont.OpenMono, "openmono"),
     ] {
         assert std.json.encode(font) == "\"$name\""
+    }
+}
+
+fn standing_after(kind: Kind, due: str, acts: [(Act, str)]) -> str {
+    let inv = Invoice.starter("2026-12-01")
+    inv.invoice_details.kind = kind
+    if !due.is_empty() { inv.invoice_details.due_date = .Some(due.clone()) }
+    inv.items = [Item { name: "Work", unit_price: decimal.Decimal.ONE_HUNDRED }]
+    let events: Vec<Event> = []
+    for (act, amount) in acts {
+        events.push(Event { id: "e", act, day: "2026-12-02", amount: (try decimal.Decimal.parse(amount)).ok() })
+    }
+    let s = inv.standing(events, "2026-12-24") ?? { return "too large" }
+    "${s.state.name()} ${s.left.to_str()}"
+}
+
+test "where a document stands follows from what happened to it" {
+    assert standing_after(.Invoice, "", []) == "open 100"
+    assert standing_after(.Invoice, "2026-12-24", [(.Sent, "")]) == "sent 100"
+    assert standing_after(.Invoice, "2026-12-23", [(.Sent, ""), (.Paid, "40")]) == "overdue 60"
+    assert standing_after(.Invoice, "", [(.Paid, "40")]) == "part paid 60"
+    assert standing_after(.Invoice, "2026-12-23", [(.Paid, "40"), (.Paid, "60")]) == "paid 0"
+    assert standing_after(.Invoice, "", [(.Paid, "40"), (.Paid, "")]) == "paid 0"
+    assert standing_after(.Invoice, "", [(.Paid, "150")]) == "paid 0"
+    assert standing_after(.Invoice, "", [(.Paid, ""), (.Refunded, "30")]) == "paid 0"
+    assert standing_after(.Invoice, "", [(.Paid, ""), (.Refunded, "")]) == "refunded 0"
+    // A payment that bounced is owed again.
+    assert standing_after(.Invoice, "", [(.Paid, "60"), (.Refunded, "60")]) == "open 100"
+    assert standing_after(.Invoice, "", [(.Paid, "60"), (.Refunded, "60"), (.Paid, "40")]) == "part paid 60"
+    assert standing_after(.Invoice, "", [(.Paid, ""), (.Refunded, ""), (.Paid, "")]) == "paid 0"
+    assert standing_after(.Invoice, "", [(.Paid, ""), (.Refunded, ""), (.Paid, "40")]) == "part paid 60"
+    assert standing_after(.Invoice, "", [(.Paid, ""), (.Refunded, ""), (.Refunded, "")]) == "refunded 0"
+    assert standing_after(.Invoice, "2026-12-23", [(.Voided, "")]) == "void 0"
+    assert standing_after(.Quote, "2026-12-23", [(.Sent, "")]) == "expired 0"
+    assert standing_after(.Quote, "2026-12-23", [(.Declined, ""), (.Accepted, "")]) == "accepted 0"
+    assert standing_after(.Credit, "2026-12-23", [(.Sent, ""), (.Refunded, "40")]) == "sent 60"
+    assert standing_after(.Credit, "", [(.Refunded, "")]) == "refunded 0"
+}
+
+test "the dashboard counts payments on their own days, and leaves quotes and void invoices out" {
+    let part = record("1", [], 1)
+    part.events = [Event { id: "a", act: .Paid, day: "2026-11-05", amount: .Some(decimal.Decimal.parse("30")?) }, Event { id: "b", act: .Paid, day: "2026-12-05", amount: .Some(decimal.Decimal.parse("20")?) }]
+    let quote = record("2", [.Accepted], 1)
+    quote.invoice_fields.invoice_details.kind = .Quote
+    let credit = record("3", [], 1)
+    credit.invoice_fields.invoice_details.kind = .Credit
+    credit.invoice_fields.items[0].unit_price = decimal.Decimal.parse("10")?
+    let out = dashboard(merge_records([move part, move quote, move credit, record("4", [.Voided], 1)], []), "2026-12-24", 6, 5)
+    assert out.len() == 1 && out[0].invoice_count == 2
+    assert out[0].collected.to_str() == "50" && out[0].outstanding.to_str() == "40"
+    assert out[0].monthly[4].collected.to_str() == "30" && out[0].monthly[5].collected.to_str() == "20"
+    assert out[0].monthly[5].billed.to_str() == "90"
+}
+
+test "extensions are kept as they are, and must be an object" {
+    let inv = Invoice.starter("2026-12-24")
+    inv.company_details.name = "A"
+    inv.client_details.name = "B"
+    inv.items.push(Item { name: "Work" })
+    inv.extensions = "{\"com.example.tax\": {\"scheme\": \"X\", \"rate\": 1.50}}"
+    assert inv.issues().is_empty()
+    assert std.json.decode<Invoice>(std.json.encode(inv))? == inv
+    for wrong in ["[1]", "\"x\"", "7"] {
+        inv.extensions = wrong.clone()
+        assert inv.issues().len() == 1 && inv.issues()[0].path == "extensions"
     }
 }

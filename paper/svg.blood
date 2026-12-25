@@ -35,7 +35,7 @@ pub fn Document.svg(doc: Document, page: u64, lib: Library, prefix: str) -> str 
                     body.push("<use href=\"#$prefix$font-${g.id}\" transform=\"translate(")
                     push_number(mut body, g.x)
                     body.push(" ")
-                    push_number(mut body, y)
+                    push_number(mut body, y - g.rise)
                     body.push(") scale(")
                     std.text.push_f64(mut body, scale, 6)
                     body.push(" -")

@@ -5,7 +5,7 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 4)
+    const request = indexedDB.open("invoicelygg", 5)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
@@ -14,7 +14,8 @@ function open() {
         if (name !== "inv_default_details") store.createIndex("id", "id", { unique: true })
       }
       // What's written about a document, and apart from it the file and its text, so that listing stays quick.
-      for (const name of ["inv_documents", "inv_files", "inv_texts"]) {
+      // Drafts are invoices that aren't saved yet.
+      for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts"]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
     }
@@ -47,15 +48,15 @@ async function run(store, mode, work) {
 
 export const all = async (store) => {
   const rows = await run(store, "readonly", (s) => s.getAll())
-  return ["inv_invoices", "inv_documents"].includes(store) ? rows : rows.map(plain)
+  return ["inv_invoices", "inv_documents", "inv_drafts"].includes(store) ? rows : rows.map(plain)
 }
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
 /** What every store holds, as it's stored, so that invoices the app can't read are there too. */
 export async function everything() {
-  const [invoices, images, defaultDetails, documents] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents"].map(all))
-  return { invoices, images, defaultDetails, documents }
+  const [invoices, images, defaultDetails, documents, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_drafts"].map(all))
+  return { invoices, images, defaultDetails, documents, drafts }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */
@@ -148,6 +149,7 @@ export async function save(store, { from, record }) {
     const change = db.transaction(store, "readwrite")
     const invoices = change.objectStore(store)
     let refusal
+    let stored
     const refuse = (message, code) => {
       refusal = Object.assign(new Error(message), { code })
       change.abort()
@@ -160,11 +162,43 @@ export async function save(store, { from, record }) {
       if (from != null && ![from, record.revision].includes(found.revision ?? "")) {
         return refuse("This invoice was changed in another tab. Try again.", "changed")
       }
-      invoices.put(record)
+      // What happened to it is only ever changed by `changeEvents`, which may have been since it was opened.
+      stored = found ? { ...record, events: eventsOf(found) } : record
+      invoices.put(stored)
     }
-    change.oncomplete = () => resolve(record)
+    change.oncomplete = () => resolve(stored)
     change.onabort = () => reject(refusal ?? change.error)
   })
+}
+
+/** Adds an event to an invoice, unless it's there already, or takes one back. */
+export async function changeEvents(store, { id, add, remove }) {
+  const db = await open()
+  return new Promise((resolve, reject) => {
+    const change = db.transaction(store, "readwrite")
+    const invoices = change.objectStore(store)
+    let now
+    let refusal
+    invoices.get(id).onsuccess = ({ target: { result: found } }) => {
+      if (!found) {
+        refusal = Object.assign(new Error("It's no longer in this browser."), { code: "gone" })
+        return change.abort()
+      }
+      const events = eventsOf(found).filter((e) => e.id !== (add ? add.id : remove))
+      now = { ...found, events: add ? [...events, add] : events }
+      invoices.put(now)
+    }
+    change.oncomplete = () => resolve(now)
+    change.onabort = () => reject(refusal ?? change.error)
+  })
+}
+
+/** What happened to an invoice. Earlier versions kept a status and a time of payment instead. */
+function eventsOf(r) {
+  if (r.events) return r.events
+  const paid = { id: "paid", type: "paid", day: r.paidAt == null ? "" : dayOf(r.paidAt) }
+  if (r.status === "success") return [paid]
+  return r.status === "refunded" ? [paid, { id: "refunded", type: "refunded" }] : []
 }
 
 /** Invoices as text, one on each line. One that isn't an invoice becomes a line the app can't read. */
@@ -187,8 +221,8 @@ export function dayOf(time) {
 const milliseconds = (x) => (x == null ? null : new Date(x).getTime() || 0)
 const asDay = (x) => (typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : x ? dayOf(x) : "")
 
-/** Fills in the days an invoice was created and paid, which depend on where the reader is. */
-export const withDays = (r) => localInvoice({ ...r, createdDay: dayOf(r.createdAt), paidDay: r.paidAt == null ? null : dayOf(r.paidAt) })
+/** Fills in the day an invoice was created, which depends on where the reader is. */
+export const withDays = (r) => localInvoice({ ...r, createdDay: dayOf(r.createdAt) })
 
 function plain(r) {
   return { ...r, createdAt: milliseconds(r.createdAt) ?? 0, updatedAt: milliseconds(r.updatedAt) ?? 0 }
@@ -201,7 +235,7 @@ function localInvoice(r) {
   const details = r.invoiceFields.invoiceDetails
   return {
     ...plain(r),
-    paidAt: milliseconds(r.paidAt),
+    events: eventsOf(r),
     invoiceFields: {
       ...r.invoiceFields,
       companyDetails: { ...company, logo: picture(company.logo, logoBase64), signature: picture(company.signature, signatureBase64) },

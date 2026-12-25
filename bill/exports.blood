@@ -22,12 +22,11 @@ fn added_up(lines: str, tax: str) -> str fails { std.Overflow, std.Malformed } {
         if parts.len() != 2 { fail std.Malformed { at: 0 } }
         inv.items.push(invoice.Item { quantity: decimal.Decimal.parse(parts[0])?, unit_price: decimal.Decimal.parse(parts[1])? })
     }
-    let rate = invoice.Rate { label: "Tax", value: decimal.Decimal.parse(tax)? }
-    let subtotal = inv.totals()?.subtotal
-    let added = rate.amount(subtotal)?
-    inv.invoice_details.billing_details.push(move rate)
-    let total = inv.total_rounded()?
-    let out = "$total\n${invoice.amount_in_words(total, "MYR")}\n${invoice.format_number(total)}\n${invoice.format_number(added)}\n${invoice.format_number(subtotal)}"
-    for item in inv.items { out.push("\n${invoice.format_number(item.total()?)}") }
+    inv.invoice_details.currency = "MYR"
+    inv.invoice_details.billing_details.push(invoice.Rate { label: "Tax", value: decimal.Decimal.parse(tax)? })
+    let t = inv.totals()?
+    let total = t.total
+    let out = "$total\n${invoice.amount_in_words(total, "MYR")}\n${invoice.format_number("MYR", total)}\n${invoice.format_number("MYR", t.charges[0].amount)}\n${invoice.format_number("MYR", t.subtotal)}"
+    for item in inv.items { out.push("\n${invoice.format_number("MYR", item.total("MYR")?)}") }
     out
 }
