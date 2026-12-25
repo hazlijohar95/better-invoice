@@ -1,0 +1,160 @@
+/// The dialog that notes what happened to a document: that it was sent, paid, accepted and so on. Its
+/// state is never chosen, it follows from these.
+namespace web
+
+/// The event being written, with its amount as typed.
+pub struct Entry {
+    /// The id the event gets. It stays the same when adding it is tried again, so it's added once.
+    pub id: str
+    pub place: Place
+    pub act: invoice.Act
+    pub day: str
+    pub amount: str = ""
+    pub note: str = ""
+}
+
+fn act_name(a: invoice.Act, kind: invoice.Kind) -> str {
+    match a {
+        .Sent => "Sent"
+        .Paid => "Payment received"
+        .Refunded => if kind is .Credit { "Paid back" } else { "Refunded" }
+        .Accepted => "Accepted"
+        .Declined => "Declined"
+        .Voided => "Voided"
+    }
+}
+
+fn state_name(s: invoice.State) -> str {
+    let name = s.name()
+    "${std.text.upper(name[0..1])}${name[1..]}"
+}
+
+/// The look and icon of each state, and never the look alone.
+fn state_badge(s: invoice.State) -> str {
+    let (look, picture): (str, str) = match s {
+        .Open => ("gray", "file")
+        .Sent => ("blue", "arrow-up-right")
+        .Overdue => ("red", "file-alert")
+        .PartPaid => ("yellow", "hourglass-start")
+        .Paid => ("green", "file-check")
+        .Accepted => ("green", "file-check")
+        .Refunded => ("blue", "file-refresh")
+        .Declined => ("red", "file-ban")
+        .Expired => ("gray", "file-alert")
+        .Void => ("gray", "file-ban")
+    }
+    badge(look, "${icon(picture)}${state_name(s)}")
+}
+
+/// Where a document stands. One whose total is too large to add up is open.
+fn state_of(r: invoice.Record, today: str) -> invoice.State { if (try r.standing(today)).ok() is .Some(s) { s.state } else { .Open } }
+
+/// The last day it was paid, or for a credit note given back, or "".
+fn moved_day(r: invoice.Record) -> str {
+    let last: str = ""
+    let act: invoice.Act = if r.invoice_fields.invoice_details.kind is .Credit { .Refunded } else { .Paid }
+    for e in r.events { if e.act == act && std.text.cmp(e.day, last) is .Greater { last = e.day.clone() } }
+    last
+}
+
+/// Opens the dialog with what most likely happened next.
+fn App.open_events(mut app: App, place: Place) {
+    let .Some(r) = app.library.find(place) else { return }
+    let s = r.standing(app.today) ?? { return app.bad("The total is too large to calculate", "Correct the invoice first.") }
+    let act: invoice.Act = match r.invoice_fields.invoice_details.kind {
+        .Invoice => if s.left.is_positive() { .Paid } else { .Sent }
+        .Quote => if s.state is .Open { .Sent } else { .Accepted }
+        .Credit => if s.state is .Open { .Sent } else { .Refunded }
+    }
+    let entry = Entry { id: app.fresh.clone(), place: place.clone(), act, day: app.today.clone() }
+    entry.amount = app.usual_amount(entry)
+    app.prompt.dialog = .Events(move entry)
+}
+
+/// What a payment or refund is most likely to be: all that's left of it.
+fn App.usual_amount(app: App, entry: Entry) -> str {
+    if !entry.act.has_amount() { return "" }
+    let .Some(r) = app.library.find(entry.place) else { return "" }
+    let s = r.standing(app.today) ?? { return "" }
+    let left = if entry.act is .Refunded && !(r.invoice_fields.invoice_details.kind is .Credit) { s.paid.saturating_sub(s.refunded) } else { s.left }
+    if left.is_positive() { invoice.write_number(left, app.point) } else { "" }
+}
+
+fn App.set_entry(mut app: App, name: str, value: str) {
+    let entry = match app.prompt.dialog { .Events(e) => e.clone(), _ => { return } }
+    match name {
+        "act" => {
+            entry.act = invoice.Act.parse(value) ?? { return }
+            entry.amount = app.usual_amount(entry)
+        }
+        "day" => { entry.day = value.clone() }
+        "amount" => { entry.amount = value.clone() }
+        "note" => { entry.note = value.clone() }
+        _ => {}
+    }
+    app.prompt.dialog = .Events(move entry)
+}
+
+/// What's wrong with what's written.
+fn Entry.issues(entry: Entry, today: str, point: str) -> Vec<invoice.Issue> {
+    let out: Vec<invoice.Issue> = []
+    if !invoice.is_day(entry.day) {
+        out.push(invoice.Issue { path: "day", message: "Choose a day" })
+    } else if std.text.cmp(entry.day, today) is .Greater {
+        out.push(invoice.Issue { path: "day", message: "This can't be after today" })
+    }
+    if entry.act.has_amount() {
+        match invoice.read_number(entry.amount, point) {
+            .None => out.push(invoice.Issue { path: "amount", message: not_a_number(point) })
+            .Some(a) => { if !a.is_positive() { out.push(invoice.Issue { path: "amount", message: "Enter an amount above zero" }) } }
+        }
+    }
+    out
+}
+
+fn App.add_event(mut app: App, entry: Entry) {
+    if !entry.issues(app.today, app.point).is_empty() || app.library.find(entry.place) is .None { return }
+    let event = invoice.Event { id: entry.id.clone(), act: entry.act, day: entry.day.clone(), note: entry.note.trim() }
+    if entry.act.has_amount() { event.amount = invoice.read_number(entry.amount, app.point) }
+    app.prompt.busy = true
+    app.commands.push(save_event(entry.place, event).then("confirmed", "event"))
+}
+
+fn App.remove_event(mut app: App, id: str) {
+    let place = match app.prompt.dialog { .Events(e) => e.place.clone(), _ => { return } }
+    if app.prompt.busy { return }
+    app.prompt.busy = true
+    app.commands.push(delete_event(place, id).then("confirmed", "unevent ${place.key()}"))
+}
+
+fn App.events_dialog(app: App, entry: Entry) -> str {
+    let .Some(r) = app.library.find(entry.place) else { return "" }
+    let d = r.invoice_fields.invoice_details
+    let s = r.standing(app.today) ?? { return "" }
+    let body = "<p class=\"about\"><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span>${state_badge(s.state)}</p>"
+    if !(d.kind is .Quote) {
+        body.push("<dl class=\"balance\"><div><dt>Total</dt><dd>${esc(invoice.format_money(d.currency, s.total))}</dd></div>")
+        if s.paid.is_positive() { body.push("<div><dt>Paid</dt><dd>${esc(invoice.format_money(d.currency, s.paid))}</dd></div>") }
+        if s.refunded.is_positive() { body.push("<div><dt>Refunded</dt><dd>${esc(invoice.format_money(d.currency, s.refunded))}</dd></div>") }
+        body.push("<div><dt>Left</dt><dd>${esc(invoice.format_money(d.currency, s.left))}</dd></div></dl>")
+    }
+    if !r.events.is_empty() {
+        body.push("<ul class=\"events\">")
+        for e in r.events {
+            let name = act_name(e.act, d.kind)
+            let amount = if e.amount is .Some(a) { "<span class=\"number\">${esc(invoice.format_money(d.currency, a))}</span>" } else if e.act.has_amount() { "<span class=\"number\">In full</span>" } else { "" }
+            body.push("<li><div><strong>$name</strong><small>${if e.day.is_empty() { "Day not known" } else { day_text(e.day) }}${when(!e.note.is_empty(), " · ${esc(e.note)}")}</small></div>$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
+        }
+        body.push("</ul>")
+    }
+    let issues = entry.issues(app.today, app.point)
+    let options = ""
+    for a in invoice.ACTS { if a.suits(d.kind) { options.push(option(a.name(), act_name(a, d.kind), entry.act.name())) } }
+    body.push("<div class=\"pair\"><label class=\"field\"><span>What happened</span>${picker("event", "act", "What happened", options)}</label>")
+    body.push(Input { label: "Day", path: "day", value: entry.day.clone(), kind: "date", event: "event" }.view(issues))
+    body.push("</div>")
+    if entry.act.has_amount() { body.push(Input { label: "Amount (${esc(d.currency)})", path: "amount", value: entry.amount.clone(), kind: "number", event: "event" }.view(issues)) }
+    if entry.act is .Voided { body.push(alert("warn", "It won't count any more", "The document stays in your list, since its number was used, and it's left out of every total.")) }
+    body.push(Input { label: "Note", path: "note", value: entry.note.clone(), placeholder: "Bank transfer, cheque number", event: "event", optional: true }.view(issues))
+    app.modal("priority-medium", "Payments and status", "Add what happened. The status follows from it.", body, app.actions("", "Add", issues.is_empty()))
+}

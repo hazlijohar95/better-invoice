@@ -26,7 +26,7 @@ fn App.dashboard_view(app: App) -> str {
     out.push("<div class=\"dash-controls\"><span>${plural(f.invoice_count, "invoice", "invoices")}</span>${picker("currency", "", "Currency", currencies)}</div><dl class=\"cards\">")
     out.push(card("", "Collected", f.currency, f.collected, f.collected_count, "All time"))
     out.push(card("", "Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))
-    out.push(card(if f.overdue_count > 0 { "late" } else { "" }, "Overdue", f.currency, f.overdue, f.overdue_count, "Past due or expired"))
+    out.push(card(if f.overdue_count > 0 { "late" } else { "" }, "Overdue", f.currency, f.overdue, f.overdue_count, "Past due"))
     out.push("</dl>")
     if f.uncounted > 0 { out.push(alert("warn", "Some totals are too large", "${plural(f.uncounted, "invoice is", "invoices are")} left out of these amounts.")) }
     let months: str = if app.months == 12 { "12" } else { "6" }

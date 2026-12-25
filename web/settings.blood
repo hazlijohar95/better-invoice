@@ -89,7 +89,7 @@ fn App.gallery(app: App, title: str, kind: invoice.ImageKind) -> str {
 }
 
 fn App.data_settings(app: App) -> str {
-    let here = setting("Delete this browser's data", "Removes everything saved here: ${app.library.holds(.Local)}, and your default details.", button("danger", "erase", "local", "Delete data"))
+    let here = setting("Delete this browser's data", "Removes everything saved here: ${app.library.holds(.Local)}, your default details and drafts.", button("danger", "erase", "local", "Delete data"))
     let out = group("In this browser", "", "${app.copy_setting(.Local)}$here")
     if app.library.user is .Some(_) {
         out.push(group("In your account", "", "${app.copy_setting(.Server)}${setting("Delete your account", "Removes your account and everything in it: ${app.library.holds(.Server)}.", button("danger", "erase", "server", "Delete account"))}"))
@@ -109,7 +109,7 @@ fn may_erase(typed: str) -> bool { std.text.lower(typed.trim()) == ERASE_WORD }
 
 fn App.erase_dialog(app: App, storage: invoice.Storage, typed: str) -> str {
     let (title, text): (str, str) = if storage is .Local {
-        ("Delete this browser's data", "This removes everything saved in this browser: ${app.library.holds(.Local)}, and your default details. ${if app.library.user is .Some(_) { "What's in your account stays." } else { "There is no other copy." }}")
+        ("Delete this browser's data", "This removes everything saved in this browser: ${app.library.holds(.Local)}, your default details and drafts. ${if app.library.user is .Some(_) { "What's in your account stays." } else { "There is no other copy." }}")
     } else {
         ("Delete your account", "This removes your account and everything in it: ${app.library.holds(.Server)}. You're logged out everywhere. What's in this browser stays. Backups of the database keep a copy for up to 14 days.")
     }

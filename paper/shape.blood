@@ -1,0 +1,474 @@
+/// Turns the letters of a word into glyphs where they change shape or carry marks, by the rules in the
+/// font's own `GSUB`, `GPOS` and `GDEF` tables. It has the kinds of rule that the Arabic, Hebrew and
+/// Thai fonts here use, not all that OpenType has.
+namespace paper
+
+/// A script that's drawn with a font of its own.
+@derive(Copy, Eq)
+enum Script { Hebrew, Arabic, Thai }
+
+fn script_of(c: u32) -> Option<Script> {
+    if (c >= 0x591 && c <= 0x5f4) || (c >= 0xfb1d && c <= 0xfb4f) { return .Some(.Hebrew) }
+    if (c >= 0x600 && c <= 0x6ff) || (c >= 0x750 && c <= 0x77f) || (c >= 0x8a0 && c <= 0x8ff) || (c >= 0xfb50 && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefc) { return .Some(.Arabic) }
+    if c >= 0xe01 && c <= 0xe5b { return .Some(.Thai) }
+    .None
+}
+
+fn Script.file(s: Script) -> str {
+    match s {
+        .Hebrew => "notosanshebrew/NotoSansHebrew-Regular.ttf"
+        .Arabic => "notosansarabic/NotoSansArabic-Regular.ttf"
+        .Thai => "notosansthai/NotoSansThai-Regular.ttf"
+    }
+}
+
+/// OpenType's name for the script: `hebr`, `arab` or `thai`.
+fn Script.tag(s: Script) -> u64 {
+    match s { .Hebrew => 0x68656272, .Arabic => 0x61726162, .Thai => 0x74686169 }
+}
+
+/// Zero-width characters that keep two letters apart, or join a letter to nothing.
+const NON_JOINER: u32 = 0x200c
+const JOINER: u32 = 0x200d
+
+/// The shape of an Arabic letter, by whether it's joined to the letter before it and the one after.
+@derive(Copy, Eq)
+enum Form { Alone, First, Middle, Last }
+
+/// A glyph on its way to the page.
+@derive(Copy)
+struct Shaped {
+    id: u64
+    /// The character it stands for. 0 for the second glyph of a character drawn with several.
+    char: u32
+    /// Which character of the text that is.
+    at: u64
+    form: Form = .Alone
+    /// A mark sits on the letter before it, `dx` and `dy` from where that letter starts, in ems.
+    mark: bool = false
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+}
+
+// Arabic letters by how they join: these on both sides, and the next only to the letter before them.
+const JOINS_BOTH: [(u32, u32); 25] = [
+    (0x620, 0x620), (0x626, 0x626), (0x628, 0x628), (0x62a, 0x62e), (0x633, 0x647), (0x649, 0x64a), (0x66e, 0x66f),
+    (0x678, 0x687), (0x69a, 0x6bf), (0x6c1, 0x6c2), (0x6cc, 0x6cc), (0x6ce, 0x6ce), (0x6d0, 0x6d1), (0x6fa, 0x6fc),
+    (0x6ff, 0x6ff), (0x74e, 0x758), (0x75c, 0x76a), (0x76d, 0x770), (0x772, 0x772), (0x775, 0x777), (0x77a, 0x77f),
+    (0x8a0, 0x8a9), (0x8af, 0x8b0), (0x8b3, 0x8b8), (0x8ba, 0x8c8),
+]
+const JOINS_BEFORE: [(u32, u32); 21] = [
+    (0x622, 0x625), (0x627, 0x627), (0x629, 0x629), (0x62f, 0x632), (0x648, 0x648), (0x671, 0x673), (0x675, 0x677),
+    (0x688, 0x699), (0x6c0, 0x6c0), (0x6c3, 0x6cb), (0x6cd, 0x6cd), (0x6cf, 0x6cf), (0x6d2, 0x6d3), (0x6d5, 0x6d5),
+    (0x6ee, 0x6ef), (0x759, 0x75b), (0x76b, 0x76c), (0x771, 0x771), (0x773, 0x774), (0x778, 0x779), (0x8aa, 0x8ac),
+]
+
+/// Whether a character joins the one before it, and the one after it.
+fn joining(c: u32) -> (bool, bool) {
+    if c == 0x640 || c == JOINER || within(JOINS_BOTH, c) { return (true, true) }
+    (within(JOINS_BEFORE, c) || c == 0x8ae || c == 0x8b1 || c == 0x8b2 || c == 0x8b9, false)
+}
+
+fn forms_of(text: [u32]) -> Vec<Form> {
+    let out: Vec<Form> = []
+    for _ in text { out.push(.Alone) }
+    // The last letter that wasn't a mark, when it reaches for the next one.
+    let open: Option<u64> = .None
+    for i in 0..text.len() {
+        if within(MARKS, text[i]) { continue }
+        let (back, on) = joining(text[i])
+        if open is .Some(before) && back {
+            out[before] = if out[before] is .Last { .Middle } else { .First }
+            out[i] = .Last
+        }
+        open = if on { .Some(i) } else { .None }
+    }
+    out
+}
+
+/// Above the letter in Thai, where a tone mark goes on top of a vowel.
+fn is_thai_above(c: u32) -> bool { c == 0xe31 || (c >= 0xe34 && c <= 0xe37) || (c >= 0xe47 && c <= 0xe4e) }
+
+/// The glyphs of a stretch of one script, in the order it's read. `.at` counts from the start of `text`.
+fn Font.shape(f: Font, script: Script, text: [u32]) -> Vec<Shaped> {
+    let forms: Vec<Form> = if script is .Arabic { forms_of(text) } else { [] }
+    let out: Vec<Shaped> = []
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == NON_JOINER || c == JOINER { continue }
+        if c == 0xe33 {
+            // This vowel is a ring over the letter, under any tone mark, and a letter after it.
+            let ring = out.len()
+            while ring > 0 && is_thai_above(out[ring - 1].char) { ring -= 1 }
+            put(mut out, ring, Shaped { id: f.glyph(0xe4d), char: 0, at: i })
+            out.push(Shaped { id: f.glyph(0xe32), char: c, at: i })
+            continue
+        }
+        if c == 0x651 {
+            // The doubling mark goes next to its letter and vowel marks on top of it, however they were typed.
+            let first = out.len()
+            while first > 0 && out[first - 1].char >= 0x64b && out[first - 1].char <= 0x650 { first -= 1 }
+            put(mut out, first, Shaped { id: f.glyph(c), char: c, at: i })
+            continue
+        }
+        out.push(Shaped { id: f.glyph(c), char: c, at: i, form: if script is .Arabic { forms[i] } else { .Alone } })
+    }
+    let r = Rules { d: f.data, gsub: f.gsub.at, gdef: find_table(f.data, "GDEF").at, script: script.tag() }
+    if f.gsub.len > 0 {
+        r.substitute(CCMP, .None, mut out)
+        if script is .Arabic {
+            r.substitute(FINA, .Some(.Last), mut out)
+            r.substitute(MEDI, .Some(.Middle), mut out)
+            r.substitute(INIT, .Some(.First), mut out)
+            r.substitute(RLIG, .None, mut out)
+        }
+    }
+    r.place_marks(f, mut out)
+    out
+}
+
+/// Adds a glyph before the one at `at`, or after them all.
+fn put(mut text: Vec<Shaped>, at: u64, s: Shaped) {
+    text.push(s)
+    let i = text.len() - 1
+    while i > at {
+        text.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+// The features used, by OpenType's names for them.
+const CCMP: u64 = 0x63636d70
+const FINA: u64 = 0x66696e61
+const MEDI: u64 = 0x6d656469
+const INIT: u64 = 0x696e6974
+const RLIG: u64 = 0x726c6967
+const MARK: u64 = 0x6d61726b
+const MKMK: u64 = 0x6d6b6d6b
+
+/// A font's rules for one script. `gsub` and `gdef` are where those tables start, 0 for one it lacks.
+@derive(Copy)
+struct Rules { d: [u8], gsub: u64, gdef: u64, script: u64 }
+
+/// One rule of a table: what kind it is, which glyphs it looks past, and its parts.
+struct Lookup { kind: u64, flags: u64, marks: u64, tables: Vec<u64> }
+
+/// The rules a feature turns on, in the order they apply.
+fn Rules.of_feature(r: Rules, table: u64, tag: u64, mut out: Vec<u64>) {
+    let d = r.d
+    let scripts = table + u16_at(d, table + 4)
+    let features = table + u16_at(d, table + 6)
+    for i in 0..u16_at(d, scripts) {
+        let entry = scripts + 2 + i * 6
+        if u32_at(d, entry) != r.script { continue }
+        let script = scripts + u16_at(d, entry + 4)
+        if u16_at(d, script) == 0 { continue }
+        let language = script + u16_at(d, script)
+        for k in 0..u16_at(d, language + 4) {
+            let record = features + 2 + u16_at(d, language + 6 + k * 2) * 6
+            if u32_at(d, record) != tag { continue }
+            let feature = features + u16_at(d, record + 4)
+            for n in 0..u16_at(d, feature + 2) {
+                let rule = u16_at(d, feature + 4 + n * 2)
+                if !out.contains(rule) { out.push(rule) }
+            }
+        }
+    }
+    out.sort()
+}
+
+fn lookup_at(d: [u8], table: u64, i: u64) -> Lookup {
+    let list = table + u16_at(d, table + 8)
+    let at = list + u16_at(d, list + 2 + i * 2)
+    let count = u16_at(d, at + 4)
+    let tables: Vec<u64> = []
+    for k in 0..count { tables.push(at + u16_at(d, at + 6 + k * 2)) }
+    Lookup { kind: u16_at(d, at), flags: u16_at(d, at + 2), marks: u16_at(d, at + 6 + count * 2), tables: move tables }
+}
+
+/// 1 for a letter, 2 for a ligature, 3 for a mark, 0 for what the font doesn't say.
+fn Rules.class_of(r: Rules, glyph: u64) -> u64 {
+    let d = r.d
+    if r.gdef == 0 || u16_at(d, r.gdef + 4) == 0 { return 0 }
+    let at = r.gdef + u16_at(d, r.gdef + 4)
+    if u16_at(d, at) == 1 {
+        let first = u16_at(d, at + 2)
+        return if glyph >= first && glyph < first + u16_at(d, at + 4) { u16_at(d, at + 6 + (glyph - first) * 2) } else { 0 }
+    }
+    for i in 0..u16_at(d, at + 2) {
+        let range = at + 4 + i * 6
+        if glyph >= u16_at(d, range) && glyph <= u16_at(d, range + 2) { return u16_at(d, range + 4) }
+    }
+    0
+}
+
+/// Whether a rule acts as if a glyph weren't there.
+fn Rules.passes_over(r: Rules, l: Lookup, glyph: u64) -> bool {
+    if l.flags & 0x1e == 0 { return false }
+    let class = r.class_of(glyph)
+    if (l.flags & 2 != 0 && class == 1) || (l.flags & 4 != 0 && class == 2) || (l.flags & 8 != 0 && class == 3) { return true }
+    if class != 3 || l.flags & 0x10 == 0 { return false }
+    let sets = r.gdef + u16_at(r.d, r.gdef + 12)
+    covered(r.d, sets + u32_at(r.d, sets + 4 + l.marks * 4), glyph).is_none()
+}
+
+fn Rules.after(r: Rules, l: Lookup, text: [Shaped], from: u64) -> Option<u64> {
+    for i in from + 1..text.len() { if !r.passes_over(l, text[i].id) { return .Some(i) } }
+    .None
+}
+
+fn Rules.before(r: Rules, l: Lookup, text: [Shaped], from: u64) -> Option<u64> {
+    let i = from
+    while i > 0 {
+        i -= 1
+        if !r.passes_over(l, text[i].id) { return .Some(i) }
+    }
+    .None
+}
+
+fn Rules.substitute(r: Rules, tag: u64, form: Option<Form>, mut text: Vec<Shaped>) {
+    let rules: Vec<u64> = []
+    r.of_feature(r.gsub, tag, mut rules)
+    for rule in rules {
+        let l = lookup_at(r.d, r.gsub, rule)
+        let i: u64 = 0
+        while i < text.len() {
+            let fits = if form is .Some(wanted) { text[i].form == wanted } else { true }
+            let n = if fits && !r.passes_over(l, text[i].id) { r.replace(l, mut text, i) } else { 0 }
+            i += std.num.max(n, 1)
+        }
+    }
+}
+
+/// Applies a rule to the glyph at `i`. The answer is how many glyphs it's done with, 0 when it doesn't
+/// apply.
+fn Rules.replace(r: Rules, l: Lookup, mut text: Vec<Shaped>, i: u64) -> u64 {
+    let d = r.d
+    for t in l.tables {
+        let format = u16_at(d, t)
+        match l.kind {
+            1 => {
+                let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { continue }
+                text[i].id = if format == 1 { (text[i].id + u16_at(d, t + 4)) & 0xffff } else { u16_at(d, t + 6 + k * 2) }
+                return 1
+            }
+            2 => {
+                let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { continue }
+                let parts = t + u16_at(d, t + 6 + k * 2)
+                let count = u16_at(d, parts)
+                if count == 0 { continue }
+                let first = text[i]
+                text[i].id = u16_at(d, parts + 2)
+                for n in 1..count { put(mut text, i + n, Shaped { id: u16_at(d, parts + 2 + n * 2), char: 0, ..first }) }
+                return count
+            }
+            4 => {
+                let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { continue }
+                if r.join(l, t + u16_at(d, t + 6 + k * 2), mut text, i) { return 1 }
+            }
+            5 | 6 => {
+                let n = r.in_context(l, t, format, mut text, i)
+                if n > 0 { return n }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+/// Puts one glyph in the place of several, if the ones after `i` are those of a ligature in `set`.
+fn Rules.join(r: Rules, l: Lookup, set: u64, mut text: Vec<Shaped>, i: u64) -> bool {
+    let d = r.d
+    for k in 0..u16_at(d, set) {
+        let ligature = set + u16_at(d, set + 2 + k * 2)
+        let gone: Vec<u64> = []
+        let at = i
+        let whole = for n in 1..u16_at(d, ligature + 2) {
+            let next = r.after(l, text, at)
+            if next is .Some(j) && text[j].id == u16_at(d, ligature + 2 + n * 2) {
+                gone.push(j)
+                at = j
+            } else {
+                break false
+            }
+        } else { true }
+        if !whole { continue }
+        text[i].id = u16_at(d, ligature)
+        let place: u64 = 0
+        text.retain { _ =>
+            place += 1
+            !gone.contains(place - 1)
+        }
+        return true
+    }
+    false
+}
+
+/// Rules that look at the glyphs around. Format 1 spells the glyphs out and format 3 gives a set for
+/// each place; format 2 isn't used by these fonts.
+fn Rules.in_context(r: Rules, l: Lookup, t: u64, format: u64, mut text: Vec<Shaped>, i: u64) -> u64 {
+    let d = r.d
+    let chained = l.kind == 6
+    if format == 3 {
+        let at = t + 2
+        let behind: u64 = 0
+        let behind_at: u64 = 0
+        if chained {
+            behind = u16_at(d, at)
+            behind_at = at + 2
+            at += 2 + behind * 2
+        }
+        let count = u16_at(d, at)
+        let records: u64 = 0
+        at += 2
+        if !chained {
+            records = u16_at(d, at)
+            at += 2
+        }
+        let own = at
+        at += count * 2
+        let ahead: u64 = 0
+        let ahead_at: u64 = 0
+        if chained {
+            ahead = u16_at(d, at)
+            ahead_at = at + 2
+            at += 2 + ahead * 2
+            records = u16_at(d, at)
+            at += 2
+        }
+        let places = r.matching(l, text, i, .Set(t), (behind, behind_at), (count, own), (ahead, ahead_at)) ?? { return 0 }
+        return r.apply_at(places, at, records, mut text)
+    }
+    if format != 1 { return 0 }
+    let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { return 0 }
+    let set = t + u16_at(d, t + 6 + k * 2)
+    for n in 0..u16_at(d, set) {
+        let at = set + u16_at(d, set + 2 + n * 2)
+        let behind: u64 = 0
+        let behind_at: u64 = 0
+        if chained {
+            behind = u16_at(d, at)
+            behind_at = at + 2
+            at += 2 + behind * 2
+        }
+        // The first glyph is the one the rule was found by, so its place in the list isn't there.
+        let count = u16_at(d, at)
+        let records: u64 = 0
+        at += 2
+        if !chained {
+            records = u16_at(d, at)
+            at += 2
+        }
+        let own = at - 2
+        if count > 0 { at += (count - 1) * 2 }
+        let ahead: u64 = 0
+        let ahead_at: u64 = 0
+        if chained {
+            ahead = u16_at(d, at)
+            ahead_at = at + 2
+            at += 2 + ahead * 2
+            records = u16_at(d, at)
+            at += 2
+        }
+        let places = r.matching(l, text, i, .Glyph, (behind, behind_at), (count, own), (ahead, ahead_at)) ?? { continue }
+        return r.apply_at(places, at, records, mut text)
+    }
+    0
+}
+
+/// How a rule names the glyphs around: by number, or by sets that are counted from a table's start.
+@derive(Copy)
+enum Named { Glyph, Set(u64) }
+
+fn is_named(d: [u8], how: Named, at: u64, glyph: u64) -> bool {
+    match how {
+        .Glyph => u16_at(d, at) == glyph
+        .Set(from) => covered(d, from + u16_at(d, at), glyph).is_some()
+    }
+}
+
+/// Where the glyphs of a rule are, if all of them are there: `behind` before `i`, `own` from it on and
+/// `ahead` after those. Each is a count and where the list of names starts.
+fn Rules.matching(r: Rules, l: Lookup, text: [Shaped], i: u64, how: Named, behind: (u64, u64), own: (u64, u64), ahead: (u64, u64)) -> Option<Vec<u64>> {
+    let places: Vec<u64> = [i]
+    if how is .Set(_) && !is_named(r.d, how, own.1, text[i].id) { return .None }
+    let at = i
+    for n in 1..own.0 {
+        at = r.after(l, text, at)?
+        if !is_named(r.d, how, own.1 + n * 2, text[at].id) { return .None }
+        places.push(at)
+    }
+    for n in 0..ahead.0 {
+        at = r.after(l, text, at)?
+        if !is_named(r.d, how, ahead.1 + n * 2, text[at].id) { return .None }
+    }
+    at = i
+    for n in 0..behind.0 {
+        at = r.before(l, text, at)?
+        if !is_named(r.d, how, behind.1 + n * 2, text[at].id) { return .None }
+    }
+    .Some(move places)
+}
+
+/// Applies the rules a match calls for, each to one of the glyphs it found.
+fn Rules.apply_at(r: Rules, places: [u64], records_at: u64, records: u64, mut text: Vec<Shaped>) -> u64 {
+    let before = text.len()
+    for n in 0..records {
+        let place = u16_at(r.d, records_at + n * 4)
+        if place >= places.len() { continue }
+        let l = lookup_at(r.d, r.gsub, u16_at(r.d, records_at + n * 4 + 2))
+        // A rule in context that calls for another would let a damaged font go round forever.
+        if l.kind < 5 { r.replace(l, mut text, places[place]) }
+        // The other places are off once glyphs were added or taken away.
+        if text.len() != before { return 1 }
+    }
+    places[places.len() - 1] + 1 - places[0]
+}
+
+/// Puts each mark on its letter, or on the mark before it, by the points the font has for that.
+fn Rules.place_marks(r: Rules, f: Font, mut text: Vec<Shaped>) {
+    let gpos = find_table(r.d, "GPOS")
+    let rules: Vec<u64> = []
+    if gpos.len > 0 {
+        r.of_feature(gpos.at, MARK, mut rules)
+        r.of_feature(gpos.at, MKMK, mut rules)
+    }
+    let lookups: Vec<Lookup> = []
+    for rule in rules { lookups.push(lookup_at(r.d, gpos.at, rule)) }
+    let letter: Option<u64> = .None
+    for i in 0..text.len() {
+        if r.class_of(text[i].id) != 3 {
+            letter = .Some(i)
+            continue
+        }
+        let .Some(base) = letter else { continue }
+        text[i].mark = true
+        // Without a point it goes after a letter that's read to the right, and on one read to the left.
+        text[i].dx = if r.script == Script.Thai.tag() { f.advance(text[base].id) } else { 0.0 }
+        for l in lookups {
+            let on = if l.kind == 4 { base } else if l.kind == 6 { r.before(l, text, i) ?? base } else { continue }
+            if (l.kind == 6) != (on > base) { continue }
+            for t in l.tables {
+                let .Some((dx, dy)) = attach(r.d, t, text[i].id, text[on].id) else { continue }
+                text[i].dx = text[on].dx + dx / f.units
+                text[i].dy = text[on].dy + dy / f.units
+                break
+            }
+        }
+    }
+}
+
+/// How far a mark moves so that its point falls on the matching one of the glyph under it.
+fn attach(d: [u8], t: u64, mark: u64, under: u64) -> Option<(f64, f64)> {
+    let m = covered(d, t + u16_at(d, t + 2), mark)?
+    let u = covered(d, t + u16_at(d, t + 4), under)?
+    let classes = u16_at(d, t + 6)
+    let marks = t + u16_at(d, t + 8)
+    let unders = t + u16_at(d, t + 10)
+    let class = u16_at(d, marks + 2 + m * 4)
+    let from = marks + u16_at(d, marks + 4 + m * 4)
+    let point = u16_at(d, unders + 2 + (u * classes + class) * 2)
+    if class >= classes || point == 0 { return .None }
+    let to = unders + point
+    .Some(((i16_at(d, to + 2) - i16_at(d, from + 2)).to_f64(), (i16_at(d, to + 4) - i16_at(d, from + 4)).to_f64()))
+}

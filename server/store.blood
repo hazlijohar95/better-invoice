@@ -92,7 +92,7 @@ struct Everything {
     /// The logo and signature of each are ids in `pictures`, since many invoices show the same ones.
     invoices: Vec<invoice.Record>
     /// Invoices whose document can't be read, as they're stored.
-    unreadable: Vec<InvoiceRow>
+    unreadable: Vec<Kept>
     pictures: Vec<Picture>
     images: Vec<ImageInfo>
     documents: Vec<invoice.Document>
@@ -101,18 +101,21 @@ struct Everything {
 fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
-    let rows = b.query_all<InvoiceRow>(sql"SELECT id, status, document, created_at, updated_at, paid_at, revision, logo, signature
+    let rows = b.query_all<InvoiceRow>(sql"SELECT id, document, created_at, updated_at, revision, logo, signature
         FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let pictures = b.query_all<Picture>(sql"SELECT hash AS id FROM pictures WHERE user_id = ${who.id()} ORDER BY hash")
     let images = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let events = b.query_all<EventRow>(who.events())
     let papers = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let out = b.run()?
     let documents: Vec<invoice.Document> = []
     for row in out.rows(papers)? { documents.push(row.document()) }
     let found: Vec<invoice.Record> = []
-    let unreadable: Vec<InvoiceRow> = []
+    let unreadable: Vec<Kept> = []
+    let happened = by_invoice(out.rows(events)?)
     for row in out.rows(rows)? {
-        if row.record() is .Some(r) { found.push(r.clone()) } else { unreadable.push(row.clone()) }
+        let events = happened.lookup(row.id) ?? []
+        if row.record(events) is .Some(r) { found.push(r.clone()) } else { unreadable.push(Kept { row: row.clone(), events: move events }) }
     }
     let owner = out.opt(user)?
     let account: Option<invoice.Account> = if owner is .Some(u) { .Some(u.account()) } else { .None }
@@ -141,21 +144,47 @@ fn delete_account(who: Caller) -> Asked<Vec<str>> needs { sql.Db } fails { sql.E
 @std.Json(rename_all: "camelCase")
 struct InvoiceRow {
     id: str
-    status: str
     document: str
     created_at: i64
     updated_at: i64
-    paid_at: Option<i64>
     revision: str
     logo: Option<str>
     signature: Option<str>
 }
 
 /// An invoice without its pictures: a list of a hundred would carry the same logo a hundred times.
-const PLAIN: str = "id, status, document, created_at, updated_at, paid_at, revision, NULL AS logo, NULL AS signature"
+const PLAIN: str = "id, document, created_at, updated_at, revision, NULL AS logo, NULL AS signature"
 
-/// `.None` when the stored document doesn't read as an invoice.
-fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> needs { std.sys.Stdio } {
+@derive(sql.Row, std.Json)
+struct EventRow { invoice_id: str, id: str, act: str, day: str, amount: Option<str>, note: str }
+
+const EVENT: str = "invoice_id, id, act, day, amount, note"
+
+/// All the events of a person's invoices, in the order they were noted.
+fn Caller.events(who: Caller) -> sql.Query {
+    sql"SELECT ${sql.frag(EVENT)} FROM events WHERE user_id = ${who.id()} ORDER BY created_at, id"
+}
+
+/// The events of one invoice.
+fn Caller.events_of(who: Caller, id: str) -> sql.Query {
+    sql"SELECT ${sql.frag(EVENT)} FROM events WHERE user_id = ${who.id()} AND invoice_id = $id ORDER BY created_at, id"
+}
+
+/// Events by the id of their invoice, so that each invoice needn't look through all of them.
+fn by_invoice(move rows: Vec<EventRow>) -> std.Map<str, Vec<EventRow>> {
+    let out: std.Map<str, Vec<EventRow>> = std.Map.new()
+    for e in move rows { out.push_entry(e.invoice_id.clone(), move e) }
+    out
+}
+
+fn EventRow.event(row: EventRow) -> Option<invoice.Event> {
+    let act = invoice.Act.parse(row.act)?
+    let amount: Option<decimal.Decimal> = if row.amount is .Some(a) { .Some((try decimal.Decimal.parse(a)).ok()?) } else { .None }
+    .Some(invoice.Event { id: row.id.clone(), act, day: row.day.clone(), amount, note: row.note.clone() })
+}
+
+/// `.None` when the stored document doesn't read as an invoice. `events` are its own.
+fn InvoiceRow.record(row: InvoiceRow, events: [EventRow]) -> Option<invoice.Record> needs { std.sys.Stdio } {
     let fields = (try std.json.decode<invoice.Invoice>(row.document)).ok() ?? {
         std.sys.Stdio.eprintln("invoice ${row.id} can't be read")
         return .None
@@ -163,15 +192,16 @@ fn InvoiceRow.record(row: InvoiceRow) -> Option<invoice.Record> needs { std.sys.
     // An invoice from before 0003_fill_pictures.sql ran still has its pictures inside.
     if row.logo is .Some(_) { fields.company_details.logo = row.logo.clone() }
     if row.signature is .Some(_) { fields.company_details.signature = row.signature.clone() }
+    let happened: Vec<invoice.Event> = []
+    for e in events { if e.event() is .Some(event) { happened.push(event.clone()) } }
     .Some(invoice.Record {
         id: row.id.clone()
         storage: .Server
-        status: invoice.Status.parse(row.status) ?? .Pending
         invoice_fields: move fields
         created_at: row.created_at
         updated_at: row.updated_at
-        paid_at: row.paid_at
         revision: row.revision.clone()
+        events: move happened
     })
 }
 
@@ -181,10 +211,12 @@ fn list_invoices(who: Caller) -> Asked<Vec<Option<invoice.Record>>> needs { sql.
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
     let rows = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let events = b.query_all<EventRow>(who.events())
     let out = b.run()?
+    let happened = by_invoice(out.rows(events)?)
     let found: Vec<Option<invoice.Record>> = []
     for row in out.rows(rows)? {
-        found.push(match row.record() {
+        found.push(match row.record(happened.lookup(row.id) ?? []) {
             .Some(r) => .Some(without_pictures(r.clone()))
             .None => .None
         })
@@ -198,15 +230,27 @@ fn without_pictures(move r: invoice.Record) -> invoice.Record {
     r
 }
 
-fn find_invoice(who: Caller, id: str) -> Asked<Option<InvoiceRow>> needs { sql.Db } fails { sql.Error } {
+/// An invoice as it's stored, and what happened to it.
+@derive(std.Json)
+struct Kept { row: InvoiceRow, events: Vec<EventRow> }
+
+fn find_invoice(who: Caller, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
-    let row = b.query_opt<InvoiceRow>(sql"SELECT i.id, i.status, i.document, i.created_at, i.updated_at, i.paid_at, i.revision,
+    let row = b.query_opt<InvoiceRow>(sql"SELECT i.id, i.document, i.created_at, i.updated_at, i.revision,
             (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.logo) AS logo,
             (SELECT url FROM pictures p WHERE p.user_id = i.user_id AND p.hash = i.signature) AS signature
         FROM invoices i WHERE i.user_id = ${who.id()} AND i.id = $id")
+    let events = b.query_all<EventRow>(who.events_of(id))
     let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    Asked { user: out.opt(user)?, found: with_events(out.opt(row)?, out.rows(events)?) }
+}
+
+fn with_events(move row: Option<InvoiceRow>, move events: Vec<EventRow>) -> Option<Kept> {
+    match move row {
+        .Some(r) => .Some(Kept { row: move r, events: move events })
+        .None => .None
+    }
 }
 
 /// An invoice as it's stored: its pictures apart from the rest.
@@ -238,7 +282,7 @@ fn drop_pictures(mut b: sql.Batch, who: Caller) {
 const MAX_INVOICES: i64 = 10_000
 
 struct Added {
-    record: Option<InvoiceRow>
+    record: Option<Kept>
     /// Whether the account has no room left. Otherwise no record means the id is taken.
     full: bool
 }
@@ -250,38 +294,42 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
     let revision = if invoice.is_id(new.revision) { new.revision.clone() } else { new_id()? }
     let created_at = new.created_at ?? who.now
     if created_at <= 0 || created_at > who.now { created_at = who.now }
-    // Only a paid invoice has a date it was paid.
-    let paid_at: Option<i64> = if new.status is .Success { .Some(new.paid_at ?? who.now) } else { .None }
-    let status = new.status.name()
     let number = new.invoice_fields.number()
 
     let b = sql.batch()
     let user = b.query_opt<User>(who.user())
     let parts = store_pictures(mut b, who, new.invoice_fields)
-    let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, status, document, logo, signature, number, revision, created_at, updated_at, paid_at)
-        SELECT $id, id, $status, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now}, $paid_at FROM users
+    let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
+        SELECT $id, id, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now} FROM users
         WHERE id = ${who.id()} AND syncs = 1
             AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES
-        ON CONFLICT(id) DO UPDATE SET status = excluded.status, document = excluded.document, logo = excluded.logo,
-            signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at, paid_at = excluded.paid_at
+        ON CONFLICT(id) DO UPDATE SET document = excluded.document, logo = excluded.logo,
+            signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at
         WHERE invoices.user_id = excluded.user_id AND invoices.revision = excluded.revision
         RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)
+    if new.events is .Some(list) {
+        // One that was taken back since the first try goes too.
+        let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id
+            AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = events.invoice_id AND i.revision = $revision)")
+        for i in 0..list.len() { store_event(mut b, who, id, .Some(revision.clone()), list[i], who.now + i.to_i64()) }
+    }
+    let events = b.query_all<EventRow>(who.events_of(id))
     let count = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()}")
     let out = b.run()?
-    Asked { user: out.opt(user)?, found: Added { record: out.opt(row)?, full: out.one(count)?.n >= MAX_INVOICES } }
+    Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, out.rows(events)?), full: out.one(count)?.n >= MAX_INVOICES } }
 }
 
 @derive(sql.Row)
 struct Count { n: i64 }
 
 struct Changed {
-    record: Option<InvoiceRow>
+    record: Option<Kept>
     /// Whether the invoice is there, changed or not.
     exists: bool
 }
 
-/// Replaces the document and leaves the status and dates alone. No record when the invoice is gone
+/// Replaces the document and leaves its events alone. No record when the invoice is gone
 /// or was edited since `from`. Fails with `UniqueViolation` when its new number is in use.
 fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
@@ -298,32 +346,47 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
         WHERE user_id = ${who.id()} AND id = $id $unchanged RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)
+    let events = b.query_all<EventRow>(who.events_of(id))
     let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
     let out = b.run()?
-    Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }
+    Asked { user: out.opt(user)?, found: Changed { record: with_events(out.opt(row)?, out.rows(events)?), exists: out.one(there)?.n > 0 } }
 }
 
-/// Changes the status, or the day of a payment. No record when that's what it already was, when it was
-/// changed since `new.from`, or when there's no such invoice.
-fn set_status(who: Caller, id: str, new: invoice.NewStatus) -> Asked<Changed> needs { sql.Db } fails { sql.Error } {
-    let paid_at: Option<i64> = if new.status is .Success { .Some(new.paid_at ?? who.now) } else { .None }
-    let name = new.status.name()
-    let unchanged = if new.from is .Some(from) {
-        // The new status may be stored already, when its answer was lost.
-        sql"((status = ${from.status.name()} AND paid_at IS NOT DISTINCT FROM ${from.paid_at})
-            OR (status = $name AND paid_at IS NOT DISTINCT FROM $paid_at))"
-    } else if new.status is .Success && new.paid_at is .Some(at) {
-        sql"(status <> $name OR paid_at IS NULL OR paid_at <> $at)"
-    } else {
-        sql"status <> $name"
+/// Queues an event of an invoice of theirs. It replaces the one that has its id.
+fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<str>, e: invoice.Event, at: i64) {
+    let same = match revision {
+        .Some(r) => sql"AND revision = $r"
+        .None => sql.frag("")
     }
-    let b = sql.batch()
+    let amount: Option<str> = if e.amount is .Some(a) { .Some(a.to_str()) } else { .None }
+    let _ = b.exec(sql"INSERT INTO events(invoice_id, id, user_id, act, day, amount, note, created_at)
+        SELECT id, ${e.id}, user_id, ${e.act.name()}, ${e.day}, $amount, ${e.note}, $at FROM invoices
+        WHERE user_id = ${who.id()} AND id = $invoice_id $same
+            AND (SELECT count(*) FROM events WHERE invoice_id = $invoice_id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
+        ON CONFLICT(invoice_id, id) DO UPDATE SET act = excluded.act, day = excluded.day, amount = excluded.amount, note = excluded.note")
+}
+
+/// Queues what follows a change to the events: the invoice as it is then.
+fn finish_event(who: Caller, move b: sql.Batch, id: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
     let user = b.query_opt<User>(who.user())
-    let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET status = $name, paid_at = $paid_at, updated_at = ${who.now}
-        WHERE user_id = ${who.id()} AND id = $id AND $unchanged RETURNING ${sql.frag(PLAIN)}")
-    let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let events = b.query_all<EventRow>(who.events_of(id))
     let out = b.run()?
-    Asked { user: out.opt(user)?, found: Changed { record: out.opt(row)?, exists: out.one(there)?.n > 0 } }
+    Asked { user: out.opt(user)?, found: with_events(out.opt(row)?, out.rows(events)?) }
+}
+
+/// Notes an event. The same one again, after an answer that got lost, changes nothing.
+fn add_event(who: Caller, id: str, e: invoice.Event) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    store_event(mut b, who, id, .None, e, who.now)
+    finish_event(who, move b, id)?
+}
+
+/// Takes back an event, if it's there.
+fn remove_event(who: Caller, id: str, event: str) -> Asked<Option<Kept>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id AND id = $event")
+    finish_event(who, move b, id)?
 }
 
 fn delete_invoice(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {

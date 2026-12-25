@@ -264,10 +264,8 @@ pub fn clean_summary(summary: str) -> str {
 
 /// An amount as it's stored: `1234.5` for `1,234.50`. "" for nothing, and none for what isn't a number.
 pub fn clean_amount(text: str) -> Option<str> {
-    let plain = text.trim().replace(",", "").replace(" ", "")
-    if plain.is_empty() { return .Some("") }
-    if plain.len() > 24 { return .None }
-    .Some(((try decimal.Decimal.parse(plain)).ok()?).to_str())
+    if text.trim().is_empty() { return .Some("") }
+    .Some(read_number(text, ".")?.to_str())
 }
 
 /// The most of a document's text that's kept, in bytes.

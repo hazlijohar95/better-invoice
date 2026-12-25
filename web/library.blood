@@ -65,6 +65,10 @@ pub struct Library {
     pub server_pictures: Load = .Waiting
     pub defaults: Defaults = Defaults {}
     pub defaults_state: Load = .Waiting
+    pub drafts: Vec<Draft> = []
+    pub drafts_state: Load = .Waiting
+    /// One couldn't be kept, which was told already.
+    pub drafts_failed: bool = false
 }
 
 fn Library.syncs(lib: Library) -> bool { if lib.user is .Some(u) { u.syncs } else { false } }
@@ -89,6 +93,13 @@ fn Library.number_used(lib: Library, form: Form) -> bool {
     for r in lib.records() {
         if r.id != own && r.invoice_fields.number() == number { return true }
     }
+    false
+}
+
+/// Whether a new invoice can't have this number: a saved one or the draft of another has it.
+fn Library.number_taken(lib: Library, number: str) -> bool {
+    for r in lib.records() { if r.invoice_fields.number() == number { return true } }
+    for d in lib.my_drafts() { if d.is_new() && d.invoice.number() == number { return true } }
     false
 }
 
@@ -164,6 +175,7 @@ fn Library.forget(mut lib: Library, storage: invoice.Storage) {
     if storage is .Local {
         lib.local = Shelf { state: lib.local.state }
         lib.defaults = Defaults {}
+        lib.drafts = []
     } else {
         lib.user = .None
         lib.server = Shelf {}
@@ -225,6 +237,13 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
             lib.defaults_state = load_of(e.ok)
             let rows = std.json.decode<Vec<Defaults>>(e.value) ?? { return true }
             if rows.len() > 0 { lib.defaults = rows[0].clone() }
+        }
+        "drafts" => {
+            lib.drafts_state = load_of(e.ok)
+            // One that can't be read doesn't hide the others.
+            for line in e.value.split("\n") {
+                if e.ok && (try std.json.decode<Draft>(line)).ok() is .Some(d) { lib.drafts.push(d.clone()) }
+            }
         }
         "synced" => {
             if !e.ok {

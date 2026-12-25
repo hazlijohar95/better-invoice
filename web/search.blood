@@ -31,7 +31,7 @@ fn App.hits(app: App) -> Vec<Hit> {
     for r in rows {
         if count == HITS { break }
         let client = r.invoice_fields.client_details.name.clone()
-        if !has_all("${r.invoice_fields.number()} $client ${r.status.name()}", words) { continue }
+        if !has_all("${r.invoice_fields.number()} $client ${state_of(r, app.today).name()}", words) { continue }
         out.push(Hit { group: "Invoices", picture: "receipt", name: r.invoice_fields.number(), detail: move client, address: "/edit/${r.storage.name()}/${r.id}" })
         count += 1
     }
@@ -86,14 +86,14 @@ fn App.on_search(mut app: App, e: Event) {
         }
         "search.enter" => {
             let hits = app.hits()
-            if app.prompt.dialog is .Search && app.prompt.page < hits.len() { app.jump(hits[app.prompt.page].address) }
+            if app.prompt.dialog is .Search && app.prompt.page < hits.len() { app.jump(hits[app.prompt.page].address, e) }
         }
-        "search.open" => app.jump(e.key)
+        "search.open" => app.jump(e.key, e)
         _ => {}
     }
 }
 
-fn App.jump(mut app: App, address: str) {
+fn App.jump(mut app: App, address: str, e: Event) {
     app.prompt.dialog = .None
-    app.visit(address)
+    app.visit(address, e)
 }

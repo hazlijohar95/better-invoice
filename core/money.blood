@@ -1,41 +1,158 @@
 /// Exact decimal money: totals, and amounts as people write them.
 namespace invoice
 
-@derive(Copy)
+/// One discount, fee or tax as it's added up.
+pub struct Charge {
+    pub label: str
+    /// The percentage, unless it's a fixed amount.
+    pub percent: Option<decimal.Decimal>
+    /// What a percentage is taken of.
+    pub base: decimal.Decimal
+    /// What it adds to the total. Less than zero when it takes money off.
+    pub amount: decimal.Decimal
+    /// A tax that's in the prices already, so it adds nothing.
+    pub included: bool = false
+}
+
+/// Every amount is rounded to what its currency can pay before it's added, so the ones that are printed
+/// always add up to the total that's printed.
 pub struct Totals {
     pub subtotal: decimal.Decimal
+    /// In the order they're added: discounts and fees, then taxes.
+    pub charges: Vec<Charge>
     pub total: decimal.Decimal
 }
 
-pub fn Item.total(item: Item) -> decimal.Decimal fails { std.Overflow } {
-    item.quantity.checked_mul(item.unit_price)?
-}
-
-/// Percentages apply to the subtotal, never to each other.
-pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
-    let subtotal = decimal.Decimal.ZERO
-    for item in inv.items { subtotal = subtotal.checked_add(item.total()?)? }
-    let total = subtotal
-    for rate in inv.invoice_details.billing_details {
-        total = total.checked_add(rate.amount(subtotal)?)?
+/// How many decimals amounts in a currency have, from ISO 4217's list of 2026-09-17. Coins aren't in
+/// it: they get eight. Anything else gets two.
+pub fn decimals_of(code: str) -> u8 {
+    match code {
+        "BIF" | "BYR" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3
+        "CLF" | "UYW" => 4
+        "BTC" | "ETH" | "LTC" | "XBT" => 8
+        _ => 2
     }
-    Totals { subtotal, total }
 }
 
-pub fn Rate.amount(rate: Rate, subtotal: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
-    match rate.kind {
-        .Fixed => rate.value
-        .Percentage => {
-            let hundredth = decimal.Decimal.from_i64_scale(1, 2) ?? decimal.Decimal.ZERO
-            subtotal.checked_mul(rate.value.checked_mul(hundredth)?)?
+/// `x` as the currency can pay it, halves away from zero.
+fn payable(x: decimal.Decimal, code: str) -> decimal.Decimal fails { std.Overflow } {
+    x.round_dp_with(decimals_of(code), .HalfAwayFromZero)?
+}
+
+pub fn Item.total(item: Item, code: str) -> decimal.Decimal fails { std.Overflow } {
+    payable(item.quantity.checked_mul(item.unit_price)?, code)?
+}
+
+/// `x` hundredths.
+fn percent(x: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    x.checked_mul(decimal.Decimal.from_i64_scale(1, 2) ?? decimal.Decimal.ZERO)?
+}
+
+/// Whether the tax is in the prices. One the client holds back never is, and neither is a fixed amount.
+fn Rate.is_included(rate: Rate, details: Details) -> bool {
+    details.prices_include_tax && rate.role is .Tax && rate.kind is .Percentage && rate.value.is_positive()
+}
+
+/// Whether a percentage tax is charged on the line.
+pub fn Item.owes(item: Item, tax: Rate) -> bool { tax.id.is_empty() || !std.slice.any(item.untaxed, { id => id == tax.id }) }
+
+/// Percentages of discounts and fees are of the subtotal. Those of taxes are of the lines they're
+/// charged on, less those lines' share of the discounts and fees. None is ever taken of another of
+/// its own kind.
+pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
+    let d = inv.invoice_details
+    let code = d.currency
+    let subtotal = decimal.Decimal.ZERO
+    for item in inv.items { subtotal = subtotal.checked_add(item.total(code)?)? }
+    let charges: Vec<Charge> = []
+    let net = subtotal
+    for rate in d.billing_details {
+        if rate.role is .Tax { continue }
+        let charge = rate.charge(subtotal, code)?
+        net = net.checked_add(charge.amount)?
+        charges.push(move charge)
+    }
+    let total = net
+    for rate in d.billing_details {
+        if !(rate.role is .Tax) { continue }
+        // One that no line has isn't mentioned at all.
+        if rate.kind is .Percentage && !inv.items.is_empty() && !std.slice.any(inv.items, { i => i.owes(rate) }) { continue }
+        let charge = inv.tax(rate, subtotal, net)?
+        if !charge.included { total = total.checked_add(charge.amount)? }
+        charges.push(move charge)
+    }
+    Totals { subtotal, charges: move charges, total }
+}
+
+/// Lines that hold the same percentage of tax in their prices, and what they come to.
+@derive(Copy)
+struct Part { inside: decimal.Decimal, amount: decimal.Decimal }
+
+fn Invoice.tax(inv: Invoice, rate: Rate, subtotal: decimal.Decimal, net: decimal.Decimal) -> Charge fails { std.Overflow } {
+    let d = inv.invoice_details
+    let code = d.currency
+    if rate.kind is .Fixed { return rate.charge(net, code)? }
+    let included = rate.is_included(d)
+    let parts: Vec<Part> = []
+    let taxed = decimal.Decimal.ZERO
+    for item in inv.items {
+        if !item.owes(rate) { continue }
+        let inside = decimal.Decimal.ZERO
+        for r in d.billing_details { if r.is_included(d) && item.owes(r) { inside = inside.checked_add(percent(r.value)?)? } }
+        let amount = item.total(code)?
+        taxed = taxed.checked_add(amount)?
+        match parts.find_index({ p => p.inside == inside }) {
+            .Some(i) => { parts[i].amount = parts[i].amount.checked_add(amount)? }
+            .None => parts.push(Part { inside, amount })
         }
     }
+    let base = decimal.Decimal.ZERO
+    let amount = decimal.Decimal.ZERO
+    for p in parts {
+        // Multiplied before it's divided, so that an amount that comes out even stays exact.
+        let whole = if taxed == subtotal && parts.len() == 1 { net } else { shared(p.amount, net, subtotal)? }
+        let over = decimal.Decimal.ONE.checked_add(p.inside)?
+        base = base.checked_add(ratio(whole, over)?)?
+        amount = amount.checked_add(ratio(whole.checked_mul(percent(rate.value)?)?, over)?)?
+    }
+    if !included {
+        // Of what's printed, so that whoever checks it gets the same.
+        return rate.charge(payable(base, code)?, code)?
+    }
+    let tax = payable(amount, code)?
+    let alone = parts.len() == 1 && parts[0].inside == percent(rate.value)?
+    let of = if alone { payable(if taxed == subtotal { net } else { shared(taxed, net, subtotal)? }, code)?.checked_sub(tax)? } else { payable(base, code)? }
+    Charge { label: rate.label.clone(), percent: .Some(rate.value), base: of, amount: tax, included: true }
 }
 
-/// The total to two decimals, halves away from zero.
-pub fn Invoice.total_rounded(inv: Invoice) -> decimal.Decimal fails { std.Overflow } {
-    inv.totals()?.total.round_dp_with(2, .HalfAwayFromZero)?
+/// The share of `net` that belongs to lines worth `part` of the `subtotal`.
+fn shared(part: decimal.Decimal, net: decimal.Decimal, subtotal: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    if net == subtotal || subtotal.is_zero() { part } else { ratio(part.checked_mul(net)?, subtotal)? }
 }
+
+fn ratio(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    if b == decimal.Decimal.ONE { return a }
+    a.checked_div(b) ?? { fail std.Overflow {} }
+}
+
+fn Rate.charge(rate: Rate, base: decimal.Decimal, code: str) -> Charge fails { std.Overflow } {
+    // A discount takes money off, with or without a minus sign.
+    let value = if rate.role is .Discount { rate.value.abs() } else { rate.value }
+    let full = match rate.kind {
+        .Fixed => value
+        .Percentage => base.checked_mul(percent(value)?)?
+    }
+    let amount = payable(full, code)?
+    Charge {
+        label: rate.label.clone()
+        percent: if rate.kind is .Percentage { .Some(value) } else { .None }
+        base
+        amount: if rate.role is .Discount { decimal.Decimal.ZERO.checked_sub(amount)? } else { amount }
+    }
+}
+
+pub fn Invoice.total(inv: Invoice) -> decimal.Decimal fails { std.Overflow } { inv.totals()?.total }
 
 pub struct Currency {
     pub code: str
@@ -73,23 +190,29 @@ fn style_of(code: str) -> Style {
     }
 }
 
-/// `x` to two decimals: its sign, whole digits and two fraction digits.
+/// `x` to a number of decimals: its sign, whole digits and fraction digits.
 struct Parts {
     negative: bool
     whole: str
     fraction: str
 }
 
-fn parts_of(x: decimal.Decimal) -> Parts {
+fn parts_of(x: decimal.Decimal, decimals: u8) -> Parts {
     let buf: [u8; 64] = [0u8; 64]
-    let n = x.abs().format_fixed_into(2, .HalfAwayFromZero, mut buf) ?? 0
-    // Two decimals of a number near the 96-bit limit don't fit: show the digits it has.
-    let text = if n == 0 { "${x.abs().to_str()}.00" } else { std.text.from_utf8_lossy(buf[0..n]) }
+    let n = x.abs().format_fixed_into(decimals, .HalfAwayFromZero, mut buf) ?? 0
+    // All the decimals of a number near the 96-bit limit don't fit: show the digits it has.
+    let text = if n == 0 { x.abs().to_str() } else { std.text.from_utf8_lossy(buf[0..n]) }
     let dot = text.find(".") ?? text.len()
     let whole = text[0..dot].clone()
-    let fraction = if text.len() >= dot + 3 { text[dot + 1..dot + 3].clone() } else { "00" }
-    let zero = fraction == "00" && whole == "0"
+    let fraction: str = if dot < text.len() { text[dot + 1..].clone() } else { "" }
+    while fraction.len() < decimals.to_u64() { fraction.push("0") }
+    let zero = only_zeros(whole) && only_zeros(fraction)
     Parts { negative: x.is_negative() && !zero, whole: move whole, fraction: move fraction }
+}
+
+fn only_zeros(digits: str) -> bool {
+    for i in 0..digits.len() { if digits.byte(i) != '0' { return false } }
+    true
 }
 
 fn grouped(digits: str, style: Style) -> str {
@@ -104,11 +227,18 @@ fn grouped(digits: str, style: Style) -> str {
     out
 }
 
-/// `$$1,234.50`, `1.234,50 €`: the amount as its currency's usual locale writes it.
-pub fn format_money(code: str, amount: decimal.Decimal) -> str {
-    let p = parts_of(amount)
+/// `$$1,234.50`, `1.234,50 €`, `¥1,235`: the amount as its currency's usual locale writes it.
+pub fn format_money(code: str, amount: decimal.Decimal) -> str { written(code, amount, decimals_of(code)) }
+
+/// A price for one, with every decimal it has: `$$0.0035`. Rounding it would misstate what's charged.
+pub fn format_price(code: str, price: decimal.Decimal) -> str {
+    written(code, price, std.num.max(decimals_of(code), price.normalize().scale()))
+}
+
+fn written(code: str, amount: decimal.Decimal, decimals: u8) -> str {
+    let p = parts_of(amount, decimals)
     let style = style_of(code)
-    let number = "${grouped(p.whole, style)}${style.point}${p.fraction}"
+    let number = joined(p, style)
     let minus: str = if p.negative { style.minus.clone() } else { "" }
     let prefix: str = if code == "SEK" {
         "kr"
@@ -131,18 +261,22 @@ pub fn format_money(code: str, amount: decimal.Decimal) -> str {
 
 /// `USD 1,234.50`: the currency by its code, for figures shown next to other currencies.
 pub fn format_with_code(code: str, amount: decimal.Decimal) -> str {
-    let p = parts_of(amount)
-    let minus: str = if p.negative { "-" } else { "" }
-    "$minus$code\u{a0}${plain_number(p)}"
+    let p = parts_of(amount, decimals_of(code))
+    "${if p.negative { "-" } else { "" }}$code\u{a0}${joined(p, PLAIN)}"
 }
 
-/// `1,234.50`: the amount without its currency, for where that's said elsewhere.
-pub fn format_number(amount: decimal.Decimal) -> str {
-    let p = parts_of(amount)
-    "${if p.negative { "-" } else { "" }}${plain_number(p)}"
+/// `1,234.50`: an amount in this currency without saying so, for where that's said elsewhere.
+pub fn format_number(code: str, amount: decimal.Decimal) -> str {
+    let p = parts_of(amount, decimals_of(code))
+    "${if p.negative { "-" } else { "" }}${joined(p, PLAIN)}"
 }
 
-fn plain_number(p: Parts) -> str { "${grouped(p.whole, Style { group: ",", point: "." })}.${p.fraction}" }
+const PLAIN: Style = Style { group: ",", point: "." }
+
+fn joined(p: Parts, style: Style) -> str {
+    let whole = grouped(p.whole, style)
+    if p.fraction.is_empty() { whole } else { "$whole${style.point}${p.fraction}" }
+}
 
 const SMALL: [str; 20] = [
     "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
@@ -202,17 +336,17 @@ fn title_case(text: str) -> str {
 /// `One Hundred Twelve Point Five Zero US Dollars Only`. The fraction is read digit by digit
 /// because not every currency has hundredths.
 pub fn amount_in_words(amount: decimal.Decimal, code: str) -> str {
-    let p = parts_of(amount)
+    let p = parts_of(amount, decimals_of(code))
     let out: str = ""
     if p.negative { out.push("Minus") }
     // Six groups of three digits are named; longer numbers stay in digits.
     let whole = if p.whole.len() <= 18 { (try std.num.parse_u64(p.whole)).ok() } else { Option<u64>.None }
     if whole is .Some(n) { push_word(mut out, whole_in_words(n)) } else { push_word(mut out, p.whole) }
-    if p.fraction != "00" {
+    if !only_zeros(p.fraction) {
         push_word(mut out, "Point")
         for c in p.fraction.chars() { push_word(mut out, SMALL[(c - '0').to_u64()]) }
     }
-    let one = p.whole == "1" && p.fraction == "00"
+    let one = p.whole == "1" && only_zeros(p.fraction)
     let name: str = if Currency.find(code) is .Some(c) {
         title_case(if one { c.one } else { c.many })
     } else {

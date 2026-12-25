@@ -62,6 +62,17 @@ pad.addEventListener("focusin", () => openBill().catch(() => {}), { once: true }
 // A browser may bring back what was typed before a reload. The sums on the page are for what it says.
 if ([...written].some((field) => field.value !== field.defaultValue)) fill()
 
+// Someone who wrote on it goes on with that in the app, which looks it up under this name.
+document.addEventListener("click", (e) => {
+  const link = e.target instanceof Element && e.target.closest('a[href^="/create/invoice"]')
+  if (!link || ![...written].some((field) => field.name !== "copy" && field.value !== field.defaultValue)) return
+  const lines = [0, 1, 2].map((i) => ({ name: written[`item${i}`].value, quantity: written[`quantity${i}`].value, price: written[`price${i}`].value }))
+  try {
+    localStorage.setItem("sample", JSON.stringify({ client: written.client.value, tax: written.tax.value, lines }))
+    link.search = "?from=sample"
+  } catch {}
+})
+
 // A sheet that's folded away can't be typed on.
 const top = all("[name=copy]")
 const fold = () => pad.querySelector(".ply.white").toggleAttribute("inert", !top[0].checked)

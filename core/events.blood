@@ -1,0 +1,229 @@
+/// What happens to a document after it's written. Events are only ever added or taken back, so two
+/// devices that each note a payment both keep it, and nobody sets a status by hand.
+namespace invoice
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Act {
+    Sent
+    /// Money came in.
+    Paid
+    /// Money went back.
+    Refunded
+    Accepted
+    Declined
+    /// It doesn't count any more. The document stays, since its number was used.
+    Voided
+}
+
+pub const ACTS: [Act; 6] = [.Sent, .Paid, .Refunded, .Accepted, .Declined, .Voided]
+
+pub fn Act.name(a: Act) -> str {
+    match a { .Sent => "sent", .Paid => "paid", .Refunded => "refunded", .Accepted => "accepted", .Declined => "declined", .Voided => "voided" }
+}
+
+pub fn Act.parse(name: str) -> Option<Act> {
+    for a in ACTS { if a.name() == name { return .Some(a) } }
+    .None
+}
+
+pub fn Act.has_amount(a: Act) -> bool { a is .Paid || a is .Refunded }
+
+/// Whether it can happen to such a document.
+pub fn Act.suits(a: Act, kind: Kind) -> bool {
+    match a {
+        .Sent | .Voided => true
+        .Paid => kind is .Invoice
+        .Refunded => !(kind is .Quote)
+        .Accepted | .Declined => kind is .Quote
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Event {
+    /// Chosen by whoever adds it, so that adding it again changes nothing.
+    pub id: str
+    @std.Json(rename: "type")
+    pub act: Act
+    /// `YYYY-MM-DD`, or "" when it isn't known.
+    pub day: str = ""
+    /// None for all of it: what was left to pay, or everything that was paid.
+    pub amount: Option<decimal.Decimal> = .None
+    pub note: str = ""
+}
+
+pub const MAX_EVENTS: u64 = 500
+const MAX_NOTE: u64 = 500
+
+/// What's wrong with it, or "".
+pub fn Event.problem(e: Event, kind: Kind) -> str {
+    if !is_id(e.id) { return "An event needs an id of letters, digits, - and _." }
+    if !e.act.suits(kind) { return "${if kind is .Invoice { "An" } else { "A" }} ${std.text.lower(kind.title())} can't be ${e.act.name()}." }
+    if !e.day.is_empty() && !is_day(e.day) { return "Choose a day" }
+    if e.amount is .Some(a) {
+        if !e.act.has_amount() { return "Only a payment or a refund has an amount." }
+        if !a.is_positive() { return "Enter an amount above zero" }
+    }
+    if e.note.len() > MAX_NOTE { "The note is too long" } else { "" }
+}
+
+/// Where a document stands.
+@derive(Copy, Eq)
+pub enum State {
+    /// Nothing has happened to it yet.
+    Open
+    Sent
+    /// There's something left to pay, and its day has passed.
+    Overdue
+    PartPaid
+    Paid
+    Refunded
+    Accepted
+    Declined
+    /// A quote that wasn't accepted in time.
+    Expired
+    Void
+}
+
+pub const STATES: [State; 10] = [.Open, .Sent, .Overdue, .PartPaid, .Paid, .Refunded, .Accepted, .Declined, .Expired, .Void]
+
+pub fn State.name(s: State) -> str {
+    match s {
+        .Open => "open"
+        .Sent => "sent"
+        .Overdue => "overdue"
+        .PartPaid => "part paid"
+        .Paid => "paid"
+        .Refunded => "refunded"
+        .Accepted => "accepted"
+        .Declined => "declined"
+        .Expired => "expired"
+        .Void => "void"
+    }
+}
+
+/// What the events of a document come to.
+@derive(Eq)
+pub struct Standing {
+    pub state: State
+    pub total: decimal.Decimal
+    /// All that came in, refunded or not.
+    pub paid: decimal.Decimal
+    pub refunded: decimal.Decimal
+    /// What's still to be paid, or for a credit note still to be given back.
+    pub left: decimal.Decimal
+    /// The day it was last paid, or refunded when it was, or "".
+    pub day: str
+}
+
+/// Money that moved: when, and how much. Less than zero when it went to the client.
+pub struct Move { pub day: str, pub amount: decimal.Decimal }
+
+/// What has been paid on an invoice, as its payments and refunds come in. A refund before it's paid in
+/// full, like of a payment that bounced, leaves that much more to pay. One after that doesn't: the invoice
+/// stays settled until money comes in again.
+struct Purse { held: decimal.Decimal = decimal.Decimal.ZERO, given_back: decimal.Decimal = decimal.Decimal.ZERO }
+
+fn Purse.has(p: Purse) -> decimal.Decimal { above_zero(p.held.saturating_sub(p.given_back)) }
+
+fn Purse.pay(mut p: Purse, amount: decimal.Decimal) {
+    p.held = p.has().saturating_add(amount)
+    p.given_back = decimal.Decimal.ZERO
+}
+
+fn Purse.refund(mut p: Purse, amount: decimal.Decimal, total: decimal.Decimal) {
+    if decimal.Decimal.lt(p.held, total) { p.held = above_zero(p.held.saturating_sub(amount)) } else { p.given_back = p.given_back.saturating_add(amount) }
+}
+
+/// The payments and refunds, with the amount of those that say "all of it" worked out, and what they
+/// leave of the money.
+fn Invoice.count_money(inv: Invoice, events: [Event], total: decimal.Decimal) -> (Vec<Move>, Purse) {
+    let out: Vec<Move> = []
+    let kind = inv.invoice_details.kind
+    let purse = Purse {}
+    let refunded = decimal.Decimal.ZERO
+    for e in events {
+        if !e.act.has_amount() || !e.act.suits(kind) { continue }
+        if e.act is .Paid {
+            let amount = e.amount ?? above_zero(total.saturating_sub(purse.has()))
+            purse.pay(amount)
+            out.push(Move { day: e.day.clone(), amount })
+        } else {
+            let all = if kind is .Credit { above_zero(total.saturating_sub(refunded)) } else { purse.has() }
+            let amount = e.amount ?? all
+            refunded = refunded.saturating_add(amount)
+            purse.refund(amount, total)
+            out.push(Move { day: e.day.clone(), amount: amount.neg() })
+        }
+    }
+    (move out, move purse)
+}
+
+pub fn Invoice.moves(inv: Invoice, events: [Event], total: decimal.Decimal) -> Vec<Move> {
+    let (moves, _) = inv.count_money(events, total)
+    moves
+}
+
+fn above_zero(x: decimal.Decimal) -> decimal.Decimal { decimal.Decimal.max(x, decimal.Decimal.ZERO) }
+
+/// Where it stands on the day `today`. Fails when its total is too large to calculate.
+pub fn Invoice.standing(inv: Invoice, events: [Event], today: str) -> Standing fails { std.Overflow } {
+    let d = inv.invoice_details
+    let total = inv.total()?
+    let out = Standing { state: .Open, total, paid: decimal.Decimal.ZERO, refunded: decimal.Decimal.ZERO, left: decimal.Decimal.ZERO, day: "" }
+    let credit = d.kind is .Credit
+    let (moves, purse) = inv.count_money(events, total)
+    let paid_day: str = ""
+    let refund_day: str = ""
+    for m in moves {
+        if m.amount.is_negative() {
+            out.refunded = out.refunded.saturating_sub(m.amount)
+            if std.text.cmp(m.day, refund_day) is .Greater { refund_day = m.day.clone() }
+        } else {
+            out.paid = out.paid.saturating_add(m.amount)
+            if std.text.cmp(m.day, paid_day) is .Greater { paid_day = m.day.clone() }
+        }
+    }
+    // Of the acts that settle a quote, the last one counts.
+    let sent = false
+    let void = false
+    let answer: Option<Act> = .None
+    for e in events {
+        if !e.act.suits(d.kind) { continue }
+        match e.act {
+            .Sent => { sent = true }
+            .Voided => { void = true }
+            .Accepted | .Declined => { answer = .Some(e.act) }
+            _ => {}
+        }
+    }
+    let late = if d.due_date is .Some(due) { is_day(due) && std.text.cmp(due, today) is .Less } else { false }
+    let waiting: State = if sent { .Sent } else { .Open }
+    let given_back = if credit { out.refunded.is_positive() && !decimal.Decimal.lt(out.refunded, total) } else { purse.given_back.is_positive() && !purse.has().is_positive() }
+    out.state = if void {
+        .Void
+    } else if d.kind is .Quote {
+        match answer {
+            .Some(a) => if a is .Accepted { .Accepted } else { .Declined }
+            .None => if late { .Expired } else { waiting }
+        }
+    } else if given_back {
+        .Refunded
+    } else if credit {
+        waiting
+    } else if !decimal.Decimal.lt(purse.held, total) {
+        .Paid
+    } else if late {
+        .Overdue
+    } else if purse.held.is_positive() {
+        .PartPaid
+    } else {
+        waiting
+    }
+    let nothing = d.kind is .Quote || out.state is .Void || out.state is .Refunded
+    out.left = if nothing { decimal.Decimal.ZERO } else { above_zero(total.saturating_sub(if credit { out.refunded } else { purse.held })) }
+    out.day = if credit || out.state is .Refunded { refund_day } else { paid_day }
+    out
+}
+
+pub fn Record.standing(r: Record, today: str) -> Standing fails { std.Overflow } { r.invoice_fields.standing(r.events, today)? }

@@ -1,34 +1,18 @@
 /// The invoices table and the import list.
 namespace web
 
-/// The look and icon of each status, and never the look alone.
-fn status_badge(s: invoice.Status) -> str {
-    let (look, picture): (str, str) = match s {
-        .Pending => ("yellow", "hourglass-start")
-        .Success => ("green", "file-check")
-        .Error => ("red", "file-ban")
-        .Expired => ("gray", "file-alert")
-        .Refunded => ("blue", "file-refresh")
-    }
-    badge(look, "${icon(picture)}${s.name()}")
-}
-
-fn status_name(s: invoice.Status) -> str {
-    let name = s.name()
-    "${std.text.upper(name[0..1])}${name[1..]}"
-}
-
 fn storage_badge(s: invoice.Storage) -> str {
     if s is .Local { badge("gray", "${icon("hardrive")}Local") } else { badge("gray", "${icon("database")}Server") }
 }
 
 fn Filter.active(f: Filter) -> bool {
-    !(f.storage.is_empty() && f.status.is_empty() && f.text.is_empty() && f.from.is_empty() && f.to.is_empty())
+    !(f.storage.is_empty() && f.kind.is_empty() && f.status.is_empty() && f.text.is_empty() && f.from.is_empty() && f.to.is_empty())
 }
 
-fn Filter.keeps(f: Filter, r: invoice.Record) -> bool {
+fn Filter.keeps(f: Filter, r: invoice.Record, today: str) -> bool {
     if !f.storage.is_empty() && r.storage.name() != f.storage { return false }
-    if !f.status.is_empty() && r.status.name() != f.status { return false }
+    if !f.kind.is_empty() && r.invoice_fields.invoice_details.kind.name() != f.kind { return false }
+    if !f.status.is_empty() && state_of(r, today).name() != f.status { return false }
     if !f.text.is_empty() {
         let text = std.text.lower("${r.invoice_fields.number()} ${r.invoice_fields.client_details.name}")
         if !text.contains(std.text.lower(f.text.trim())) { return false }
@@ -36,7 +20,7 @@ fn Filter.keeps(f: Filter, r: invoice.Record) -> bool {
     if f.from.is_empty() && f.to.is_empty() { return true }
     let day: str = match f.date {
         "created" => r.created_day.clone()
-        "paid" => r.paid_day.clone() ?? ""
+        "paid" => moved_day(r)
         _ => r.invoice_fields.invoice_details.date.clone()
     }
     if day.is_empty() { return false }
@@ -44,7 +28,7 @@ fn Filter.keeps(f: Filter, r: invoice.Record) -> bool {
     f.to.is_empty() || !(std.text.cmp(day, f.to) is .Greater)
 }
 
-fn total_of(r: invoice.Record) -> decimal.Decimal { r.invoice_fields.total_rounded() ?? decimal.Decimal.MAX }
+fn total_of(r: invoice.Record) -> decimal.Decimal { r.invoice_fields.total() ?? decimal.Decimal.MAX }
 
 fn in_order(a: i64, b: i64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
@@ -53,14 +37,14 @@ fn compare(a: invoice.Record, b: invoice.Record, by: str) -> Ordering {
         "total" => decimal.Decimal.cmp(total_of(a), total_of(b))
         "items" => in_order(a.invoice_fields.items.len().to_i64(), b.invoice_fields.items.len().to_i64())
         "date" => std.text.cmp(a.invoice_fields.invoice_details.date, b.invoice_fields.invoice_details.date)
-        "paid" => in_order(a.paid_at ?? 0, b.paid_at ?? 0)
+        "paid" => std.text.cmp(moved_day(a), moved_day(b))
         _ => in_order(a.created_at, b.created_at)
     }
 }
 
 fn App.shown(app: App) -> Vec<view invoice.Record> {
     let rows = app.library.records()
-    rows.retain({ r => app.filter.keeps(r) })
+    rows.retain({ r => app.filter.keeps(r, app.today) })
     rows.sort_by { a, b => if app.filter.descending { compare(b, a, app.filter.sort) } else { compare(a, b, app.filter.sort) } }
     rows
 }
@@ -78,9 +62,11 @@ fn App.filters(app: App) -> str {
     let f = app.filter
     let storages = "${option("", "All storage", f.storage)}${option("local", "Local", f.storage)}${option("server", "Server", f.storage)}"
     let statuses = option("", "All statuses", f.status)
-    for s in invoice.STATUSES { statuses.push(option(s.name(), status_name(s), f.status)) }
-    let dates = "${option("invoice", "Invoice date", f.date)}${option("created", "Created at", f.date)}${option("paid", "Paid at", f.date)}"
-    "<div class=\"filters\"><input type=\"search\" placeholder=\"Search number or client\" aria-label=\"Search number or client\" data-input=\"filter\" data-key=\"text\" value=\"${esc(f.text)}\">${picker("filter", "storage", "Storage", storages)}${picker("filter", "status", "Status", statuses)}<span class=\"range\">${picker("filter", "date", "Which date", dates)}<input type=\"date\" aria-label=\"From\" data-input=\"filter\" data-key=\"from\" value=\"${esc(f.from)}\"><span>to</span><input type=\"date\" aria-label=\"To\" data-input=\"filter\" data-key=\"to\" value=\"${esc(f.to)}\"></span>${when(f.active(), button("ghost", "filter", "clear", "${icon("x")}Clear"))}</div>"
+    for s in invoice.STATES { statuses.push(option(s.name(), state_name(s), f.status)) }
+    let kinds = option("", "All documents", f.kind)
+    for k in invoice.KINDS { kinds.push(option(k.name(), "${k.title()}s", f.kind)) }
+    let dates = "${option("invoice", "Invoice date", f.date)}${option("created", "Created at", f.date)}${option("paid", "Last payment", f.date)}"
+    "<div class=\"filters\"><input type=\"search\" placeholder=\"Search number or client\" aria-label=\"Search number or client\" data-input=\"filter\" data-key=\"text\" value=\"${esc(f.text)}\">${picker("filter", "kind", "Kind", kinds)}${picker("filter", "storage", "Storage", storages)}${picker("filter", "status", "Status", statuses)}<span class=\"range\">${picker("filter", "date", "Which date", dates)}<input type=\"date\" aria-label=\"From\" data-input=\"filter\" data-key=\"from\" value=\"${esc(f.from)}\"><span>to</span><input type=\"date\" aria-label=\"To\" data-input=\"filter\" data-key=\"to\" value=\"${esc(f.to)}\"></span>${when(f.active(), button("ghost", "filter", "clear", "${icon("x")}Clear"))}</div>"
 }
 
 /// The rows of page `n`, or of the last page there is.
@@ -108,32 +94,46 @@ fn App.invoices_view(app: App) -> str {
     }
     if app.library.local.state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
     if !app.library.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.library.unreadable())) }
+    out.push(app.drafts_view())
     let rows = app.shown()
     if !rows.is_empty() || app.filter.active() { out.push(app.filters()) }
     if !rows.is_empty() {
         out.push("<div class=\"table-wrap invoices\"><table><thead><tr>${app.column("", "Invoice")}${app.column("", "Status")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("date", "Invoice date")}${app.column("created", "Created")}${app.column("paid", "Paid")}${app.column("", "Storage")}<th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>")
         let (start, end) = page_of(rows, app.page)
-        for i in start..end { out.push(row_view(rows[i])) }
+        for i in start..end { out.push(app.row_view(rows[i])) }
         out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
     } else if !app.library.records_settled() {
         out.push(bones("Loading invoices…"))
     } else if app.filter.active() {
         out.push(empty("search", "No invoices match", "Change or clear the filters to see more.", ""))
-    } else {
+    } else if app.library.my_drafts().is_empty() {
         out.push(blank(invoices_art(), "No invoices yet", "Write your first one and it shows up here, with every copy in its place.", "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a>"))
     }
     out.push("</div>")
     out
 }
 
-fn row_view(r: invoice.Record) -> str {
+fn App.row_view(app: App, r: invoice.Record) -> str {
     let d = r.invoice_fields.invoice_details
-    let number = esc(r.invoice_fields.number())
+    let number = esc(r.invoice_fields.short_number())
     let key = "${r.storage.name()}/${esc(r.id)}"
-    let paid: str = if r.paid_day is .Some(day) { day_text(day) } else { "–" }
-    let client = r.invoice_fields.client_details.name
-    let actions = "${menu_item("status", key, "priority-medium", "Update Status")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a>${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to server"))}${menu_item("delete", key, "trash", "Delete Invoice")}"
-    "<tr data-id=\"$key\"><td class=\"invoice-name\"><a href=\"/edit/$key\">$number</a><small>${esc(client)}</small></td><td>${status_badge(r.status)}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</td><td class=\"number\">${r.invoice_fields.items.len()}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td>${storage_badge(r.storage)}</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
+    let paid = day_text(moved_day(r))
+    let name = std.text.lower(d.kind.title())
+    let state: invoice.State = .Open
+    let left = ""
+    if (try r.standing(app.today)).ok() is .Some(s) {
+        state = s.state
+        if s.left.is_positive() && s.left != s.total { left = "<small>${esc(invoice.format_money(d.currency, s.left))} left</small>" }
+    }
+    // What usually follows on each kind.
+    let next = match d.kind {
+        .Quote => "<a href=\"/create/invoice?copy=$key&amp;as=invoice\">${icon("receipt")}<span>Turn into invoice</span></a>"
+        .Invoice => "<a href=\"/create/invoice?copy=$key&amp;as=credit\">${icon("file-refresh")}<span>Write credit note</span></a>"
+        .Credit => ""
+    }
+    let client: str = if d.kind is .Invoice { r.invoice_fields.client_details.name.clone() } else { "${d.kind.title()} · ${r.invoice_fields.client_details.name}" }
+    let actions = "${menu_item("events", key, "priority-medium", "Payments and status")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a><a href=\"/create/invoice?copy=$key\">${icon("versions")}<span>Duplicate</span></a>$next${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to server"))}${menu_item("delete", key, "trash", "Delete $name")}"
+    "<tr data-id=\"$key\"><td class=\"invoice-name\"><a href=\"/edit/$key\">$number</a><small>${esc(client)}</small></td><td>${state_badge(state)}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total())}$left</td><td class=\"number\">${r.invoice_fields.items.len()}</td><td>${day_text(d.date)}</td><td>${day_text(r.created_day)}</td><td>$paid</td><td>${storage_badge(r.storage)}</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
 }
 
 /// The search field above a list in a dialog.
@@ -146,7 +146,7 @@ fn App.choose_invoice(app: App, event: str) -> str {
     let rows = app.library.records()
     if rows.is_empty() { return empty("versions", if app.library.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
     let filter = Filter { text: app.prompt.find.clone() }
-    rows.retain({ r => filter.keeps(r) })
+    rows.retain({ r => filter.keeps(r, app.today) })
     rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
     let out = app.find_field("Search number or client")
     if rows.is_empty() { out.push(empty("search", "No invoices match", "", "")) }
@@ -155,7 +155,7 @@ fn App.choose_invoice(app: App, event: str) -> str {
     for i in start..end {
         let r = rows[i]
         let d = r.invoice_fields.invoice_details
-        out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total_rounded())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
+        out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
     out.push("</ul>${pager("import.page", start, end, rows.len())}")
     out

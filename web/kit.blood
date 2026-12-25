@@ -35,6 +35,8 @@ struct Input {
     optional: bool = false
     kind: str = "text"
     event: str = "field"
+    /// The id of a list of values to offer.
+    list: str = ""
 }
 
 fn issue_at(issues: [invoice.Issue], path: str) -> str {
@@ -53,12 +55,12 @@ fn below(error: str, hint: str) -> str {
 
 fn Input.view(f: Input, issues: [invoice.Issue]) -> str {
     let error = issue_at(issues, f.path)
-    let state = "data-input=\"${f.event}\" data-key=\"${f.path}\" placeholder=\"${esc(f.placeholder)}\"${when(!error.is_empty(), " aria-invalid=\"true\"")}"
+    let state = "data-input=\"${f.event}\" data-key=\"${f.path}\" placeholder=\"${esc(f.placeholder)}\"${when(!error.is_empty(), " aria-invalid=\"true\"")}${when(!f.list.is_empty(), " list=\"${f.list}\" autocomplete=\"off\"")}"
     let control = if f.kind == "area" {
-        "<textarea rows=\"3\" $state>${esc(f.value)}</textarea>"
+        "<textarea rows=\"3\" dir=\"auto\" $state>${esc(f.value)}</textarea>"
     } else {
         let mode: str = if f.kind == "number" { "text\" inputmode=\"decimal" } else { f.kind }
-        "<input type=\"$mode\" $state value=\"${esc(f.value)}\">"
+        "<input type=\"$mode\"${when(f.kind == "text", " dir=\"auto\"")} $state value=\"${esc(f.value)}\">"
     }
     "<label class=\"field\"><span>${f.label}${when(f.optional, badge("xs", "Optional"))}</span>$control${below(error, f.hint)}</label>"
 }

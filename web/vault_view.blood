@@ -43,7 +43,7 @@ fn App.paper_actions(app: App, d: invoice.Document) -> str {
 /// The document's amount in its own currency, as people write it.
 fn paper_amount(d: invoice.Document) -> str {
     let n = number_in(d.amount) ?? { return "" }
-    esc(if d.currency.is_empty() { invoice.format_number(n) } else { invoice.format_money(d.currency, n) })
+    esc(if d.currency.is_empty() { invoice.format_number("", n) } else { invoice.format_money(d.currency, n) })
 }
 
 /// Whether a document is only shown because its text has the words that are looked for.

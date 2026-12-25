@@ -1,0 +1,116 @@
+/// Clients and items from the saved invoices, so that nobody types the same address or price twice.
+/// There's no list of them to look after: what was billed last is what's offered.
+namespace web
+
+/// How many of each are offered while typing.
+const OFFERED: u64 = 200
+
+/// Every saved invoice, the last one first.
+fn Library.latest(lib: Library) -> Vec<view invoice.Record> {
+    let rows = lib.records()
+    rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
+    rows
+}
+
+/// The details a client had the last time.
+fn Library.client(lib: Library, name: str) -> Option<invoice.Client> {
+    if name.is_empty() { return .None }
+    for r in lib.latest() { if r.invoice_fields.client_details.name == name { return .Some(r.invoice_fields.client_details.clone()) } }
+    .None
+}
+
+/// What an item was the last time it was billed in this currency.
+fn Library.item(lib: Library, name: str, currency: str) -> Option<invoice.Item> {
+    if name.is_empty() { return .None }
+    for r in lib.latest() {
+        if r.invoice_fields.invoice_details.currency != currency { continue }
+        for item in r.invoice_fields.items { if item.name == name { return .Some(item.clone()) } }
+    }
+    .None
+}
+
+/// Whether the rest of `c` came from a saved invoice or the default details, and wasn't written for
+/// whoever is named now.
+fn Library.is_copied(lib: Library, c: invoice.Client) -> bool {
+    if c.address.is_empty() && c.metadata.is_empty() { return true }
+    let usual = lib.defaults.client_details
+    if usual.address == c.address && whole_fields(usual.metadata) == c.metadata { return true }
+    for r in lib.latest() {
+        let known = r.invoice_fields.client_details
+        if known.address == c.address && known.metadata == c.metadata { return true }
+    }
+    false
+}
+
+/// After a name was typed: fills in the rest of a client or an item that's known by it, and takes that
+/// out again when the name goes on to be another.
+fn App.fill_known(mut app: App, path: str) {
+    let form = std.mem.take(mut app.editor.form) ?? { return }
+    if path == "clientDetails.name" { form.fill_client(app.library) }
+    if after(path, "items.") is .Some(rest) && row_of(rest) is .Some((i, name)) && name == "name" && i < form.lines.len() { form.fill_line(i, app.library) }
+    form.check()
+    app.editor.form = .Some(move form)
+}
+
+fn Form.fill_client(mut form: Form, lib: Library) {
+    let c = form.invoice.client_details.clone()
+    if lib.client(form.filled) is .Some(old) && old.name != c.name {
+        if old.address == c.address && old.metadata == c.metadata {
+            c.address = ""
+            c.metadata = []
+        }
+        form.filled = ""
+    }
+    // On a saved invoice, only an empty address is filled in: the one that's there was billed.
+    let free = if form.saved is .None { lib.is_copied(c) } else { c.address.is_empty() && c.metadata.is_empty() }
+    if lib.client(c.name) is .Some(known) && free {
+        c = known.clone()
+        form.filled = known.name.clone()
+    }
+    form.invoice.client_details = move c
+}
+
+fn Form.fill_line(mut form: Form, i: u64, lib: Library) {
+    let currency = form.invoice.invoice_details.currency.clone()
+    let item = form.invoice.items[i].clone()
+    let line = form.lines[i].clone()
+    if lib.item(line.filled, currency) is .Some(old) && old.name != item.name {
+        if old.description == item.description && old.unit_price == item.unit_price {
+            item.description = ""
+            item.unit_price = decimal.Decimal.ZERO
+            item.extensions = "{}"
+            line.price = ""
+        }
+        line.filled = ""
+    }
+    if lib.item(item.name, currency) is .Some(known) && item.description.is_empty() && line.price.trim().is_empty() {
+        item.description = known.description.clone()
+        item.unit_price = known.unit_price
+        if item.extensions == "{}" { item.extensions = known.extensions.clone() }
+        line.price = invoice.write_number(known.unit_price, form.point)
+        line.filled = known.name.clone()
+    }
+    form.invoice.items[i] = move item
+    form.lines[i] = move line
+}
+
+/// The names offered while a client's or an item's is typed.
+fn App.known_names(app: App, currency: str) -> str {
+    let clients = ""
+    let items = ""
+    let seen: Set<str> = Set.new()
+    let seen_items: Set<str> = Set.new()
+    for r in app.library.latest() {
+        let c = r.invoice_fields.client_details
+        if seen.len() < OFFERED && !c.name.is_empty() && seen.insert(c.name.clone()) {
+            clients.push("<option value=\"${esc(c.name)}\">${esc(c.address.replace("\n", ", "))}</option>")
+        }
+        if r.invoice_fields.invoice_details.currency != currency { continue }
+        for item in r.invoice_fields.items {
+            if seen_items.len() < OFFERED && !item.name.is_empty() && seen_items.insert(item.name.clone()) {
+                items.push("<option value=\"${esc(item.name)}\">${esc(invoice.format_price(currency, item.unit_price))}</option>")
+            }
+        }
+    }
+    "<datalist id=\"known-clients\">$clients</datalist><datalist id=\"known-items\">$items</datalist>"
+}

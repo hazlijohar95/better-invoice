@@ -5,9 +5,9 @@ test "the forms on the landing pages are added up the way the app does it" {
     assert added_up("3 650", "8")? == "2106.00\nTwo Thousand One Hundred Six Malaysian Ringgits Only\n2,106.00\n156.00\n1,950.00\n1,950.00"
 }
 
-test "halves of a cent go up, and the total is rounded once" {
+test "halves of a cent go up, and the total is the sum of the lines above it" {
     assert added_up("1 1.005", "0")?.starts_with("1.01\n")
-    assert added_up("1 0.335\n1 0.335", "0")?.ends_with("0.67\n0.34\n0.34")
+    assert added_up("1 0.335\n1 0.335", "0")?.ends_with("0.68\n0.34\n0.34")
 }
 
 test "the longest numbers the fields allow can be billed" {

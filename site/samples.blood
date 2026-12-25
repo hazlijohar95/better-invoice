@@ -54,10 +54,10 @@ fn sample_invoice() -> invoice.Invoice {
 }
 
 fn draw(inv: invoice.Invoice, mut lib: paper.Library) -> str needs { std.sys.Fs } fails { std.sys.IoError, paper.BadFont } {
-    let doc = paper.render(inv, .Owed, mut lib)
+    let doc = paper.render(inv, [], mut lib)
     while !lib.wanted.is_empty() {
         for file in lib.wanted.clone() { lib.add(file, std.sys.Fs.read("$OUT/fonts/$file")?)? }
-        doc = paper.render(inv, .Owed, mut lib)
+        doc = paper.render(inv, [], mut lib)
     }
     doc.svg(0, lib, "s")
 }

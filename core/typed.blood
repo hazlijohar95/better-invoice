@@ -1,0 +1,100 @@
+/// Numbers as people type them, whatever their keyboard and country.
+namespace invoice
+
+/// The value of a digit in the scripts that number pads and phones write: `5`, `٥`, `۵`, `५`, `５`.
+fn digit_of(c: u32) -> Option<u32> {
+    for zero in [0x30u32, 0x660, 0x6f0, 0x966, 0xff10] {
+        if c >= zero && c <= zero + 9 { return .Some(c - zero) }
+    }
+    .None
+}
+
+/// Spaces and apostrophes, which only ever group digits, and signs of a currency.
+fn is_skipped(c: u32) -> bool {
+    c == ' ' || c == 0xa0 || c == 0x202f || c == 0x2009 || c == '\'' || c == 0x2019 || c == 0x66c || c == '$' || c == 0xa3 || c == 0xa5 || (c >= 0x20a0 && c <= 0x20cf)
+}
+
+/// `1500`, `1,500.50`, `1.500,50`, `1 500,50`, `12,34,567` or `$$1500` as a number, and none for what
+/// isn't one. `1,500` and `1.500` can be read in two ways: `point`, the reader's own decimal mark, says
+/// which it is.
+pub fn read_number(text: str, point: str) -> Option<decimal.Decimal> {
+    // Only digits, dots and commas, with the sign apart.
+    let plain: str = ""
+    let negative = false
+    let arabic_point = false
+    for c in text.trim().chars() {
+        if digit_of(c) is .Some(d) {
+            std.text.push_scalar(mut plain, '0' + d)
+        } else if c == '.' || c == ',' {
+            std.text.push_scalar(mut plain, c)
+        } else if c == 0x66b {
+            if arabic_point { return .None }
+            arabic_point = true
+            plain.push(".")
+        } else if (c == '-' || c == 0x2212 || c == '+') && plain.is_empty() && !negative {
+            negative = c != '+'
+        } else if !is_skipped(c) {
+            return .None
+        }
+    }
+    if plain.len() > 40 { return .None }
+    let mark = if arabic_point { "." } else { decimal_mark(plain, point)? }
+    let whole = plain.clone()
+    let fraction: str = ""
+    if !mark.is_empty() {
+        let at = std.text.rfind(plain, mark) ?? 0
+        whole = plain[..at].clone()
+        fraction = plain[at + 1..].clone()
+    }
+    let digits = ungrouped(whole, mark)?
+    if !is_digits(fraction) || (digits.is_empty() && fraction.is_empty()) { return .None }
+    let out: str = if negative { "-" } else { "" }
+    out.push(if digits.is_empty() { "0" } else { digits })
+    if !fraction.is_empty() { out.push(".$fraction") }
+    (try decimal.Decimal.parse(out)).ok()
+}
+
+/// The mark before the decimals, "" when there are none.
+fn decimal_mark(plain: str, point: str) -> Option<str> {
+    let dots = plain.split(".").len() - 1
+    let commas = plain.split(",").len() - 1
+    if dots == 0 && commas == 0 { return .Some("") }
+    if dots > 0 && commas > 0 {
+        let last: str = if (std.text.rfind(plain, ".") ?? 0) > (std.text.rfind(plain, ",") ?? 0) { "." } else { "," }
+        return if (if last == "." { dots } else { commas }) == 1 { .Some(last) } else { .None }
+    }
+    if dots + commas > 1 { return .Some("") }
+    let mark: str = if dots == 1 { "." } else { "," }
+    let at = std.text.rfind(plain, mark) ?? 0
+    // `1,500` may be grouped. `1,5`, `0,125` and `1500,125` can't be.
+    let may_group = plain.len() - at == 4 && at >= 1 && at <= 3 && plain.byte(0) != '0'
+    if may_group && mark != point { .Some("") } else { .Some(mark) }
+}
+
+/// The digits of a whole number without the marks between its groups, which must be in the right places.
+fn ungrouped(whole: str, decimal_mark: str) -> Option<str> {
+    let mark: str = if whole.contains(".") { "." } else { "," }
+    if mark == decimal_mark && whole.contains(mark) { return .None }
+    let groups = whole.split(mark)
+    let out: str = ""
+    for i in 0..groups.len() {
+        let n = groups[i].len()
+        if !is_digits(groups[i]) { return .None }
+        if groups.len() > 1 {
+            let last = i + 1 == groups.len()
+            // India groups in twos before the last three.
+            let right = if last { n == 3 } else if i == 0 { n >= 1 && n <= 3 } else { n == 2 || n == 3 }
+            if !right { return .None }
+        }
+        out.push(groups[i])
+    }
+    .Some(move out)
+}
+
+fn is_digits(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    true
+}
+
+/// A number the way `read_number` reads it back, for a field that's to be edited.
+pub fn write_number(x: decimal.Decimal, point: str) -> str { x.to_str().replace(".", point) }

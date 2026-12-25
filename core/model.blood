@@ -1,4 +1,5 @@
-/// The invoice document. Its JSON is the shape invoicely has always stored, so invoices already
+/// The document: an invoice, a quote or a credit note. It knows nothing of any country's rules; what
+/// those need goes in `extensions`. Its JSON is the shape invoicely has always stored, so invoices already
 /// saved in a browser still load.
 namespace invoice
 
@@ -71,27 +72,73 @@ pub enum RateKind {
     Percentage
 }
 
-/// A tax, discount or fee: an amount, or a percentage of the subtotal. Negative takes money off.
+/// What a rate is, which decides what a percentage is taken of: see `Invoice.totals`.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Role {
+    /// Takes money off.
+    Discount
+    /// Adds to what's taxed, such as delivery.
+    Fee
+    /// Less than zero for one the client holds back.
+    Tax
+}
+
+/// A tax, discount or fee: an amount, or a percentage.
 @derive(Eq, std.Json)
 pub struct Rate {
+    /// What the lines call it by, in `Item.untaxed`.
+    pub id: str = ""
+    pub role: Role = .Tax
     pub label: str = ""
     pub value: decimal.Decimal = decimal.Decimal.ZERO
     @std.Json(rename: "type")
     pub kind: RateKind = .Percentage
 }
 
+/// What the document is.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind {
+    Invoice
+    /// An offer, for which nothing is owed.
+    Quote
+    /// Takes off what a client owes. Its amounts are written without a minus sign.
+    Credit
+}
+
+pub const KINDS: [Kind; 3] = [.Invoice, .Quote, .Credit]
+
+pub fn Kind.name(k: Kind) -> str { match k { .Invoice => "invoice", .Quote => "quote", .Credit => "credit" } }
+
+pub fn Kind.title(k: Kind) -> str { match k { .Invoice => "Invoice", .Quote => "Quote", .Credit => "Credit note" } }
+
+pub fn Kind.parse(name: str) -> Option<Kind> {
+    for k in KINDS { if k.name() == name { return .Some(k) } }
+    .None
+}
+
+/// What the numbers of the first one start with.
+pub fn Kind.prefix(k: Kind) -> str { match k { .Invoice => "Invoice INV-", .Quote => "Quote QUO-", .Credit => "Credit note CN-" } }
+
 @derive(Eq, std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Details {
+    pub kind: Kind = .Invoice
     pub theme: Theme = Theme {}
     pub currency: str = "USD"
     pub prefix: str = "Invoice INV-"
     pub serial_number: str = "0001"
     /// `YYYY-MM-DD`, with no time or zone: an invoice date is the same day everywhere.
     pub date: str = ""
+    /// The last day to pay, or to accept a quote.
     pub due_date: Option<str> = .None
+    /// Numbers that others know the deal by, such as a purchase order's.
+    pub references: Vec<Field> = []
     pub payment_terms: str = ""
     pub billing_details: Vec<Rate> = []
+    /// Whether the percentages of tax are in the prices already, or are added to them.
+    pub prices_include_tax: bool = false
 }
 
 @derive(Eq, std.Json)
@@ -100,7 +147,12 @@ pub struct Item {
     pub name: str = ""
     pub description: str = ""
     pub quantity: decimal.Decimal = decimal.Decimal.ONE
+    /// Zero for something that's free, and less for something that's taken off.
     pub unit_price: decimal.Decimal = decimal.Decimal.ONE
+    /// The ids of the taxes that aren't charged on it. All the others are.
+    pub untaxed: Vec<str> = []
+    @std.Json(raw: true)
+    pub extensions: str = NOTHING
 }
 
 @derive(Eq, std.Json)
@@ -119,7 +171,13 @@ pub struct Invoice {
     pub invoice_details: Details
     pub items: Vec<Item> = []
     pub metadata: Extra = Extra {}
+    /// What others keep with it: a JSON object with a value under the name of each. Nothing here
+    /// reads it, and every edit leaves it as it was.
+    @std.Json(raw: true)
+    pub extensions: str = NOTHING
 }
+
+const NOTHING: str = "{}"
 
 /// What a new invoice starts from, dated `today` (`YYYY-MM-DD`). Who it's from and for is left to fill
 /// in, and its color is a near-black that goes with any logo.
@@ -129,35 +187,6 @@ pub fn Invoice.starter(today: str) -> Invoice {
         client_details: Client { name: "" }
         invoice_details: Details { theme: Theme { base_color: "#17181D", template: .Standard }, date: today.clone() }
     }
-}
-
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "lowercase")
-pub enum Status {
-    Pending
-    Success
-    Error
-    Expired
-    Refunded
-}
-
-pub const STATUSES: [Status; 5] = [.Pending, .Success, .Error, .Expired, .Refunded]
-
-pub fn Status.name(s: Status) -> str {
-    match s {
-        .Pending => "pending"
-        .Success => "success"
-        .Error => "error"
-        .Expired => "expired"
-        .Refunded => "refunded"
-    }
-}
-
-pub fn Status.parse(text: str) -> Option<Status> {
-    for s in STATUSES {
-        if s.name() == text { return .Some(s) }
-    }
-    .None
 }
 
 /// Where an invoice is kept: this browser, or the user's account.
@@ -175,40 +204,22 @@ pub fn Storage.name(s: Storage) -> str {
     }
 }
 
-/// A saved invoice. Instants are milliseconds since 1970. The `_day` fields are the same instants
-/// as `YYYY-MM-DD` in the reader's time zone, which only the browser knows; they aren't stored.
+/// A saved invoice. Instants are milliseconds since 1970. `created_day` is
+/// the same instant as `YYYY-MM-DD` in the reader's time zone, which only the browser knows; it isn't stored.
 @derive(Eq, std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Record {
     pub id: str
     @std.Json(rename: "type")
     pub storage: Storage
-    pub status: Status = .Pending
     pub invoice_fields: Invoice
     pub created_at: i64 = 0
     pub updated_at: i64 = 0
-    pub paid_at: Option<i64> = .None
+    /// What has happened to it, in the order it was noted. Its state follows from these.
+    pub events: Vec<Event> = []
     /// Names the last edit. Saving from an older copy is refused.
     pub revision: str = ""
     pub created_day: str = ""
-    pub paid_day: Option<str> = .None
-}
-
-/// Where the money for an invoice is.
-@derive(Eq)
-pub enum Standing {
-    Owed
-    /// Paid on this day, which is empty when it isn't known.
-    Paid(str)
-    Refunded
-}
-
-pub fn Record.standing(r: Record) -> Standing {
-    match r.status {
-        .Success => .Paid(r.paid_day.clone() ?? "")
-        .Refunded => .Refunded
-        _ => .Owed
-    }
 }
 
 /// `Invoice INV-0001`.
@@ -216,9 +227,9 @@ pub fn Invoice.number(inv: Invoice) -> str {
     "${inv.invoice_details.prefix}${inv.invoice_details.serial_number}"
 }
 
-/// `Invoice-Invoice INV-0001.pdf`: the number may hold characters a file name can't.
+/// `Invoice-Invoice INV-0001.pdf`, or `Quote-…`: the number may hold characters a file name can't.
 pub fn Invoice.file_name(inv: Invoice, extension: str) -> str {
-    let name: str = "Invoice-"
+    let name = "${inv.invoice_details.kind.title()}-"
     for c in inv.number().chars() {
         let unsafe_char = c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
         std.text.push_scalar(mut name, if unsafe_char { '-' } else { c })

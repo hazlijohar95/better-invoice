@@ -353,7 +353,7 @@ pub fn Mentions.number(m: Mentions, inv: Invoice) -> bool {
 
 pub fn Mentions.total(m: Mentions, inv: Invoice) -> bool {
     if m.amounts.is_empty() { return false }
-    let total = (try inv.total_rounded()).ok() ?? { return false }
+    let total = (try inv.total()).ok() ?? { return false }
     if !total.is_positive() { return false }
     for a in m.amounts { if decimal.Decimal.cmp(a, total) is .Equal { return true } }
     false

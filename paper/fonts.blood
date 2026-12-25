@@ -31,14 +31,19 @@ pub fn Face.file(f: Face) -> str {
 
 /// Fonts for characters the chosen one lacks, tried in order. They're only asked for when a
 /// document needs them: the Chinese one is 2.5 MB.
-pub const FALLBACKS: [str; 2] = ["notosans/NotoSans-Regular.ttf", "notosanssc/NotoSansSC-Regular.ttf"]
+const FALLBACKS: [str; 2] = ["notosans/NotoSans-Regular.ttf", "notosanssc/NotoSansSC-Regular.ttf"]
+const KOREAN: [str; 1] = ["notosanskr/NotoSansKR-Regular.ttf"]
+
+fn is_korean(c: u32) -> bool { (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x3131 && c <= 0x318e) }
 
 struct Loaded { file: str, font: Font }
 
-/// The fonts loaded so far. `wanted` lists the files the last document needed and didn't have.
+/// The fonts loaded so far. `wanted` lists the files the last document needed and didn't have, and
+/// `undrawn` the kinds of writing in it that come out wrong with all of them.
 pub struct Library {
     priv loaded: Vec<Loaded> = []
     pub wanted: Vec<str> = []
+    pub undrawn: Vec<str> = []
 }
 
 pub fn Library.new() -> Library { Library {} }
@@ -67,12 +72,45 @@ pub struct Glyph { pub font: u64, pub id: u64 }
 /// The glyph for a character, from the font `main` or else a fallback, or `.None` while a font that
 /// may have it is still to be loaded. A character no font has is the "missing" box of `main`.
 fn Library.glyph(mut lib: Library, main: u64, c: u32) -> Option<Glyph> {
+    if joins(c) { lib.note(c) }
     let id = lib.font(main).glyph(c)
     if id != 0 { return .Some(Glyph { font: main, id }) }
-    for fallback in FALLBACKS {
+    let fallbacks: [str] = if is_korean(c) { KOREAN } else { FALLBACKS }
+    for fallback in fallbacks {
         let .Some(i) = lib.find(fallback) else { return .None }
         let other = lib.font(i).glyph(c)
         if other != 0 { return .Some(Glyph { font: i, id: other }) }
     }
+    lib.note(c)
     .Some(Glyph { font: main, id: 0 })
+}
+
+fn Library.note(mut lib: Library, c: u32) {
+    let kind = writing_of(c)
+    if !lib.undrawn.contains(kind) { lib.undrawn.push(kind) }
+}
+
+/// Whether a character changes shape beside others. Each is drawn by itself here, which is wrong for
+/// these even with a font that has them.
+fn joins(c: u32) -> bool { c >= 0x900 && c <= 0xdff }
+
+/// What the writing a character belongs to is called.
+fn writing_of(c: u32) -> str {
+    for (first, last, name) in WRITINGS { if c >= first && c <= last { return name.clone() } }
+    "special characters"
+}
+
+const WRITINGS: [(u32, u32, str); 16] = [
+    (0x590, 0x5ff, "Hebrew"), (0xfb1d, 0xfb4f, "Hebrew"),
+    (0x600, 0x6ff, "Arabic"), (0x750, 0x77f, "Arabic"), (0x8a0, 0x8ff, "Arabic"), (0xfb50, 0xfdff, "Arabic"), (0xfe70, 0xfefc, "Arabic"),
+    (0x900, 0xdff, "Indian scripts"),
+    (0xe00, 0xe7f, "Thai"),
+    (0x1100, 0x11ff, "Korean"), (0x3130, 0x318f, "Korean"), (0xac00, 0xd7af, "Korean"),
+    (0x2600, 0x27bf, "emoji"), (0x1f000, 0x1faff, "emoji"),
+    (0x530, 0x58f, "Armenian"), (0x10a0, 0x10ff, "Georgian"),
+]
+
+/// Marks that text copied from other apps carries, which say how to lay it out and aren't seen.
+fn is_unseen(c: u32) -> bool {
+    c == 0xad || c == 0xfeff || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || (c >= 0xfe00 && c <= 0xfe0f)
 }

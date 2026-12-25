@@ -17,6 +17,8 @@ pub struct Event {
     pub noon: i64 = 0
     /// `YYYY-MM-DD` where the reader is.
     pub today: str = ""
+    /// The reader's decimal mark, `.` or `,`.
+    pub point: str = "."
     /// A fresh random id, for whatever this event may create.
     pub id: str = ""
 }
@@ -75,7 +77,7 @@ pub fn send(app: u64, input: [u8]) -> u32 {
         let reply = Reply {
             html: state.view()
             title: state.title()
-            unsaved: state.unsaved() || state.vault.busy()
+            unsaved: state.loose() || state.vault.busy()
             commands: std.mem.take(mut state.commands)
             pages: std.mem.take(mut state.pages)
         }
