@@ -121,6 +121,29 @@ function isOurs(headers, body, secret) {
 
 `body` is the text exactly as it arrived.
 
+## Connect an AI
+
+An AI can work with your invoices through the [Model Context Protocol](https://modelcontextprotocol.io). The address is `{origin}/api/mcp`, and it takes the same key as the rest. In Claude Code:
+
+```sh
+claude mcp add --transport http invoice {origin}/api/mcp --header "Authorization: Bearer $KEY"
+```
+
+In another program, add a remote server (Streamable HTTP) with that address and an `Authorization` header. One that can only log in with OAuth can't connect yet.
+
+| Tool | What it does |
+| --- | --- |
+| `find_invoices` | Lists invoices by words, kind, state, currency or date |
+| `read_invoice` | Gives one with its events and where it stands |
+| `get_figures` | What's billed, collected, outstanding and overdue, in each currency |
+| `search_documents` | Finds documents in the vault by their words |
+| `create_invoice` | Saves a new one, with the next number and the sender, taxes and look of the last |
+| `edit_invoice` | Changes only what it's given |
+| `add_event` | Notes a payment or another event |
+| `remove_event` | Takes one back |
+
+A **read only** key is offered just the first four. Start with one of those if you only have questions. No tool deletes an invoice or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
+
 ## Keep your own data with it
 
 An invoice, and each of its lines, has `extensions`: a JSON object of at most 64 KB, for whatever your program or your country needs. Put yours under a name of its own:

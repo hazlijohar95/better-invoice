@@ -138,7 +138,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 		method: request.method,
 		target: url.pathname + url.search,
 		// The only ones the API reads.
-		headers: ["Host", "Origin", "Cookie", "Authorization", "Content-Type"]
+		headers: ["Host", "Origin", "Cookie", "Authorization", "Content-Type", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"]
 			.map((name) => [name, request.headers.get(name)])
 			.filter(([, value]) => value)
 			.map(([name, value]) => `${name}: ${value}\r\n`)

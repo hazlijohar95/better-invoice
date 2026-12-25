@@ -1,0 +1,213 @@
+/// The MCP server, as clients of both the newer version and the older ones talk to it.
+namespace server
+
+@derive(std.Json)
+struct Content { text: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ToolResult { content: Vec<Content>, is_error: bool, result_type: str = "" }
+
+@derive(std.Json)
+struct Toolbox { result: ToolResult }
+
+/// A request in the newer version, with the headers that go with it.
+fn ask_mcp(key: str, method: str, params: str, name: str) -> http.Response needs { http.App } {
+    let headers = "${key}MCP-Protocol-Version: $MODERN\r\nMcp-Method: $method\r\n${if name.is_empty() { "" } else { "Mcp-Name: $name\r\n" }}"
+    let meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MODERN\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+    http.call(.Post, "/api/mcp", headers, "{\"jsonrpc\":\"2.0\",\"id\":\"q-1\",\"method\":\"$method\",\"params\":{$meta${if params.is_empty() { "" } else { ",$params" }}}}")
+}
+
+fn use_tool(key: str, name: str, input: str) -> ToolResult needs { http.App } fails { std.json.Bad } {
+    let r = ask_mcp(key, "tools/call", "\"name\":\"$name\",\"arguments\":$input", name)
+    assert r.status == 200
+    std.json.decode<Toolbox>(body_text(r))?.result
+}
+
+/// What a tool gives when it works.
+fn tool(key: str, name: str, input: str) -> str needs { http.App } fails { std.json.Bad } {
+    let out = use_tool(key, name, input)?
+    assert !out.is_error && out.result_type == "complete"
+    out.content[0].text.clone()
+}
+
+/// Why it doesn't.
+fn tool_problem(key: str, name: str, input: str) -> str needs { http.App } fails { std.json.Bad } {
+    let out = use_tool(key, name, input)?
+    assert out.is_error
+    out.content[0].text.clone()
+}
+
+test "an AI writes an invoice that carries on from the last, changes it and notes its payment" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let key = key_for(who, "write")?
+        // With nothing to go by, the sender is asked for.
+        assert tool_problem(key, "create_invoice", r#"{"id":"a","fields":{"clientDetails":{"name":"One"},"invoiceDetails":{"date":"2026-12-20"},"items":[{"name":"Paper","quantity":"1","unitPrice":"5"}]}}"#)?.starts_with("companyDetails.name")
+        assert tool_problem(key, "create_invoice", r#"{"id":"a","fields":{"companyDetails":{"name":"Acme"},"clientDetails":{"name":"One"},"invoiceDetails":{"date":"2026-12-20"},"items":[{"name":"Paper","quantity":"1","unitPrice":"5"}]}}"#)?.starts_with("invoiceDetails.currency")
+        let last = numbered("0041")
+        last.company_details.logo = .Some(picture(100))
+        last.invoice_details.currency = "EUR"
+        last.invoice_details.billing_details.push(invoice.Rate { id: "vat", label: "VAT", value: decimal.Decimal.parse("20")? })
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "old", revision: "r", invoice_fields: move last })).status == 201
+
+        let make = r#"{"id":"a","fields":{"clientDetails":{"name":"Harbour Pine"},"invoiceDetails":{"date":"2026-12-20","dueDate":"2027-01-19"},"items":[{"name":"Paper","quantity":"3","unitPrice":"19.90"}]}}"#
+        let made = tool(key, "create_invoice", make)?
+        let r = std.json.decode<invoice.Record>(made)?
+        assert r.invoice_fields.number() == "Invoice INV-0042" && r.invoice_fields.company_details.name == "Acme" && r.invoice_fields.invoice_details.currency == "EUR"
+        assert made.contains("\"total\":\"71.64\"")
+        assert record_in(http.call(.Get, "/api/invoices/a", who))?.invoice_fields.company_details.logo is .Some(_)
+        // Again, as after an answer that got lost: there's still one.
+        assert tool_problem(key, "create_invoice", make)?.contains("already")
+        assert std.json.decode<Found>(tool(key, "find_invoices", "{}")?)?.count == 2
+
+        let changed = std.json.decode<invoice.Record>(tool(key, "edit_invoice", r#"{"id":"a","fields":{"metadata":{"notes":"Thank you"}}}"#)?)?
+        assert changed.invoice_fields.metadata.notes == "Thank you" && changed.invoice_fields.items.len() == 1
+        // Neither the picture nor anything else it wasn't told about is gone.
+        assert record_in(http.call(.Get, "/api/invoices/a", who))?.invoice_fields.company_details.logo is .Some(_) && !tool(key, "read_invoice", r#"{"id":"a"}"#)?.contains("data:image")
+        assert tool_problem(key, "edit_invoice", "{\"id\":\"a\",\"revision\":\"${r.revision}\",\"fields\":{\"metadata\":{\"notes\":\"No\"}}}")?.contains("changed somewhere else")
+        assert tool_problem(key, "edit_invoice", r#"{"id":"a","fields":{"notes":"x"}}"#)?.starts_with("notes: ")
+        assert tool_problem(key, "edit_invoice", r#"{"id":"none","fields":{}}"#)? == NO_INVOICE
+
+        let pay = r#"{"id":"a","event":"bank-1","type":"paid","day":"2026-12-22","amount":"40.00"}"#
+        for _ in 0..2 { assert tool(key, "add_event", pay)?.contains("\"left\":\"31.64\"") }
+        assert tool_problem(key, "add_event", r#"{"id":"a","event":"x","type":"accepted","day":"2026-12-22"}"#)? == "An invoice can't be accepted."
+        let figures = tool(key, "get_figures", "{}")?
+        assert figures.contains("\"currency\":\"EUR\"") && figures.contains("\"collected\":\"40.00\"")
+        assert tool(key, "remove_event", r#"{"id":"a","event":"bank-1"}"#)?.contains("\"left\":\"71.64\"")
+        // A quote has numbers of its own.
+        assert std.json.decode<invoice.Record>(tool(key, "create_invoice", r#"{"id":"q","fields":{"clientDetails":{"name":"One"},"invoiceDetails":{"kind":"quote","date":"2026-12-20"},"items":[{"name":"Paper","quantity":"1","unitPrice":"5"}]}}"#)?)?.invoice_fields.number() == "Quote QUO-0001"
+        // Webhooks hear of all of it.
+        assert changes_in(http.call(.Get, "/api/changes", who))?.len() == 6
+    }
+}
+
+/// The ids of the invoices that are found, in order.
+fn ids(key: str, input: str) -> str needs { http.App } fails { std.json.Bad } {
+    let found = std.json.decode<Found>(tool(key, "find_invoices", input)?)?
+    std.text.join([b.id.clone() for b in found.invoices], " ")
+}
+
+test "an AI finds invoices by what's on them, and documents by their words" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        for i in 1..6 {
+            let inv = numbered("$i")
+            inv.client_details.name = if i > 3 { "Harbour Pine" } else { "Zed" }
+            inv.invoice_details.date = "2026-0$i-10"
+            if i == 5 { inv.invoice_details.currency = "EUR" }
+            assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "i$i", revision: "r", invoice_fields: move inv, created_at: .Some(i.to_i64()) })).status == 201
+        }
+        assert http.call(.Post, "/api/invoices/i2/events", who, r#"{"id":"p","type":"paid"}"#).status == 200
+        let key = key_for(who, "read")?
+        assert ids(key, "{}")? == "i5 i4 i3 i2 i1"
+        assert ids(key, r#"{"query":"harbour design"}"#)? == "i5 i4" && ids(key, r#"{"state":"paid"}"#)? == "i2" && ids(key, r#"{"currency":"eur"}"#)? == "i5"
+        assert ids(key, r#"{"from":"2026-02-01","to":"2026-03-31"}"#)? == "i3 i2" && ids(key, r#"{"kind":"quote"}"#)?.is_empty()
+        assert ids(key, r#"{"skip":1,"limit":2}"#)? == "i4 i3" && std.json.decode<Found>(tool(key, "find_invoices", r#"{"limit":2}"#)?)?.count == 5
+        assert tool_problem(key, "find_invoices", r#"{"state":"late"}"#)?.starts_with("state: ")
+
+        let _ = sql"INSERT INTO documents(user_id, id, file_name, format, category, size, hash, created_at) SELECT id, 'd', 'kedai receipt.pdf', 'pdf', '', 5, 'h', 5 FROM users".exec()?
+        assert tool(key, "search_documents", r#"{"query":"KEDAI"}"#)?.contains("kedai receipt.pdf") && tool(key, "search_documents", r#"{"query":"nothing"}"#)? == "[]"
+
+        let eve = key_for(signed_in(true, "eve")?, "write")?
+        assert std.json.decode<Found>(tool(eve, "find_invoices", "{}")?)?.count == 0 && tool_problem(eve, "read_invoice", r#"{"id":"i1"}"#)? == NO_INVOICE
+        assert tool_problem(eve, "edit_invoice", r#"{"id":"i1","fields":{}}"#)? == NO_INVOICE
+    }
+}
+
+test "a key that only reads is offered only the tools that do, and one that's gone nothing" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let reads = key_for(who, "read")?
+        let writes = key_for(who, "write")?
+        let few = body_text(ask_mcp(reads, "tools/list", "", ""))
+        let all = body_text(ask_mcp(writes, "tools/list", "", ""))
+        assert few.contains("find_invoices") && !few.contains("create_invoice") && all.contains("create_invoice")
+        // Every schema is whole JSON.
+        let listed = std.json.Value.parse(all)?.get("result")?.get("tools")?
+        assert listed.len() == TOOLS.len()
+        for i in 0..listed.len() { assert listed.at(i)?.get("inputSchema")?.get("type")?.as_str() == .Some("object") && !listed.at(i)?.encode().contains("{ID}") }
+        assert listed.at(3)?.get("inputSchema")?.get("properties")?.get("fields")?.get("properties")?.get("items")?.is_object()
+        assert tool_problem(reads, "add_event", r#"{"id":"a","event":"x","type":"sent","day":"2026-12-22"}"#)? == ONLY_READS
+
+        assert http.call(.Delete, "/api/keys/${my_keys(who)?[0].id}", who).status == 204
+        assert http.call(.Delete, "/api/keys/${my_keys(who)?[0].id}", who).status == 204
+        for method in ["tools/list", "server/discover"] { assert ask_mcp(reads, method, "", "").status == 401 }
+        assert ask_mcp(writes, "tools/call", "\"name\":\"get_figures\"", "get_figures").status == 401
+        // A session won't do, nor will a page of another site.
+        assert http.call(.Post, "/api/mcp", who, "{}").status == 401
+        assert http.call(.Post, "/api/mcp", "${writes}Host: a.test\r\nOrigin: https://b.test\r\n", "{}").status == 403
+        assert http.call(.Get, "/api/mcp", writes).status == 405
+    }
+}
+
+fn error_code(r: http.Response) -> i64 fails { std.json.Bad, NotFound } { std.json.Value.parse(body_text(r))?.get("error")?.get("code")?.as_i64() ?? 0 }
+
+test "both the newer version and the ones before it are spoken" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let key = key_for(signed_in(true, "ada")?, "read")?
+        let found = std.json.Value.parse(body_text(ask_mcp(key, "server/discover", "", "")))?
+        assert found.get("id")?.as_str() == .Some("q-1") && found.get("result")?.get("supportedVersions")?.at(0)?.as_str() == .Some(MODERN)
+        let gone = ask_mcp(key, "ping", "", "")
+        assert gone.status == 404 && error_code(gone)? == NO_METHOD
+        let misnamed = ask_mcp(key, "tools/call", "\"name\":\"get_figures\"", "find_invoices")
+        assert misnamed.status == 400 && error_code(misnamed)? == HEADER_MISMATCH
+        assert ask_mcp(key, "tools/call", "\"name\":\"get_figures\"", "=?base64?Z2V0X2ZpZ3VyZXM=?=").status == 200
+        assert error_code(ask_mcp(key, "tools/call", "\"name\":\"drop\"", "drop"))? == INVALID_PARAMS
+
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+        let headers = key
+        let bare = http.call(.Post, "/api/mcp", "${headers}MCP-Protocol-Version: $MODERN\r\nMcp-Method: tools/list\r\n", list)
+        assert bare.status == 400 && error_code(bare)? == INVALID_PARAMS
+        let later = http.call(.Post, "/api/mcp", "${headers}MCP-Protocol-Version: 2031-01-01\r\n", list)
+        assert later.status == 400 && error_code(later)? == UNSUPPORTED_VERSION && body_text(later).contains("\"requested\":\"2031-01-01\"")
+
+        for (asked, given) in [("2025-06-18", "2025-06-18"), ("2024-11-05", "2025-11-25")] {
+            let hello = std.json.Value.parse(body_text(http.call(.Post, "/api/mcp", headers, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$asked\",\"capabilities\":{}}}")))?
+            assert hello.get("id")?.as_i64() == .Some(0) && hello.get("result")?.get("protocolVersion")?.as_str() == .Some(given.clone()) && hello.get("result")?.get("serverInfo")?.is_object()
+        }
+        let ready = http.call(.Post, "/api/mcp", headers, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        assert ready.status == 202 && body_text(ready).is_empty()
+        let old = "${headers}MCP-Protocol-Version: 2025-11-25\r\n"
+        assert body_text(http.call(.Post, "/api/mcp", old, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)) == r#"{"jsonrpc":"2.0","id":2,"result":{}}"#
+        assert body_text(http.call(.Post, "/api/mcp", old, list)).contains("find_invoices") && body_text(http.call(.Post, "/api/mcp", headers, list)).contains("find_invoices")
+        assert body_text(http.call(.Post, "/api/mcp", old, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_figures","arguments":{}}}"#)).contains("\"isError\":false")
+        for wrong in ["", "[]", "nonsense", r#"{"jsonrpc":"2.0","id":1}"#, r#"{"jsonrpc":"2.0","id":{},"method":"ping"}"#] { assert http.call(.Post, "/api/mcp", headers, wrong).status == 400 }
+    }
+}
+
+/// What `create_invoice` is given for an invoice of 100 with a line that another program keeps data on.
+fn order(id: str, details: str) -> str {
+    "{\"id\":\"$id\",\"fields\":{\"companyDetails\":{\"name\":\"Acme\"},\"clientDetails\":{\"name\":\"One\"},\"invoiceDetails\":{$details},\"items\":[{\"name\":\"Paper\",\"quantity\":\"1\",\"unitPrice\":\"100\",\"extensions\":{\"com.erp\":{\"sku\":\"9\"}}}]}}"
+}
+
+test "an AI is told of a slip instead of something else being done" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let key = key_for(who, "write")?
+        let day = "\"date\":\"2026-12-20\""
+        assert tool_problem(key, "create_invoice", order("a", "\"currency\":\"EUR\""))?.starts_with("invoiceDetails.date")
+        assert tool_problem(key, "create_invoice", order("a", "$day,\"currency\":null"))?.starts_with("invoiceDetails.currency")
+        let _ = tool(key, "create_invoice", order("a", "$day,\"currency\":\"EUR\""))?
+
+        assert tool_problem(key, "add_event", r#"{"id":"a","event":"p","type":"paid","day":"2026-12-22","amout":"40"}"#)?.starts_with("amout: ")
+        assert tool_problem(key, "find_invoices", r#"{"status":"paid"}"#)?.starts_with("status: ") && tool_problem(key, "get_figures", r#"{"year":2026}"#)?.starts_with("year: ")
+        assert tool_problem(key, "find_invoices", r#"{"from":"2026/01/01"}"#)?.starts_with("from: ") && tool_problem(key, "find_invoices", r#"{"to":"2026-5-31"}"#)?.starts_with("to: ")
+        assert tool_problem(key, "edit_invoice", r#"{"id":"a","fields":{"invoiceDetails":{"kind":"quote"}}}"#)?.starts_with("invoiceDetails.kind")
+        assert tool_problem(key, "edit_invoice", r#"{"id":"a","fields":{"items":[{"name":"Paper","quantity":"1","unitPrice":"90"}]}}"#)?.starts_with("items.0.extensions")
+        assert tool(key, "read_invoice", r#"{"id":"a"}"#)?.contains("com.erp")
+
+        let eve = key_for(signed_in(true, "eve")?, "write")?
+        assert tool_problem(eve, "create_invoice", order("a", "$day,\"currency\":\"EUR\""))?.starts_with("id: This one is taken")
+
+        // The number of one that can't be read isn't known, so neither is the next.
+        let _ = sql"UPDATE invoices SET document = '{}' WHERE id = 'a'".exec()?
+        assert tool_problem(key, "create_invoice", order("b", "$day,\"currency\":\"EUR\""))?.starts_with("invoiceDetails.serialNumber")
+        assert tool(key, "create_invoice", order("b", "$day,\"currency\":\"EUR\",\"serialNumber\":\"0002\""))?.contains("0002")
+    }
+}

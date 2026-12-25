@@ -319,13 +319,14 @@ test("a key can only read, is counted by itself, and stops at once when it's del
   const other = await withKey("ada", "read")
   assert.equal((await use("POST", "/invoices", { invoiceFields: valid })).status, 403)
   assert.equal((await use("DELETE", "/me")).status, 403)
-  const statuses = []
-  for (let i = 0; i < KEY_LIMIT + 5; i++) {
+  // The count starts again with each minute of the clock, which may turn once on the way.
+  let last = 200
+  for (let i = 0; i < 2 * KEY_LIMIT + 1 && last === 200; i++) {
     const answer = await use("GET", "/health")
     await answer.text()
-    statuses.push(answer.status)
+    last = answer.status
   }
-  assert.equal(statuses.at(-1), 429)
+  assert.equal(last, 429)
   assert.equal((await other.use("GET", "/invoices")).status, 200)
   const headers = { Cookie: "invoicely_session=ada" }
   assert.equal((await worker.dispatchFetch(`${SITE}/api/invoices`, { headers })).status, 200)
@@ -420,4 +421,30 @@ test("more changes than one run sends all arrive, and old ones go after 90 days"
   assert.equal((await db.query("SELECT * FROM changes")).rows.length, 45)
   await sweep(91)
   assert.equal((await db.query("SELECT * FROM changes")).rows.length, 0)
+})
+
+test("an AI client reads and writes through MCP, in the newer version and an older one", async () => {
+  const { secret: key } = await withKey("ada", "write")
+  const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} }
+  const mcp = (method, params, headers) =>
+    worker.dispatchFetch(`${SITE}/api/mcp`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })
+  const modern = (method, params = {}) =>
+    mcp(method, { ...params, _meta: meta }, { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, ...(params.name && { "Mcp-Name": params.name }) })
+
+  assert.deepEqual((await (await modern("server/discover")).json()).result.supportedVersions, ["2026-07-28", "2025-11-25", "2025-06-18"])
+  const { tools } = (await (await modern("tools/list")).json()).result
+  assert.equal(tools.length, 8)
+  for (const { inputSchema } of tools) for (const name of inputSchema.required ?? []) assert.ok(inputSchema.properties[name])
+  // The Worker lets the headers through that the body is checked against.
+  assert.equal((await mcp("tools/list", { _meta: meta }, { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "ping" })).status, 400)
+
+  const made = (await (await modern("tools/call", { name: "create_invoice", arguments: { id: "a", fields: { companyDetails: { name: "Acme" }, clientDetails: { name: "Ñandú" }, invoiceDetails: { currency: "EUR", date: "2026-12-20" }, items: [{ name: "Paper", quantity: "3", unitPrice: "19.90" }] } } })).json()).result
+  assert.equal(made.isError, false, made.content[0].text)
+  assert.equal(JSON.parse(made.content[0].text).standing.total, "59.70")
+  const old = { "MCP-Protocol-Version": "2025-06-18" }
+  const paid = (await (await mcp("tools/call", { name: "add_event", arguments: { id: "a", event: "p", type: "paid", day: "2026-12-22" } }, old)).json()).result
+  assert.equal(JSON.parse(paid.content[0].text).standing.state, "paid")
+  const found = (await (await mcp("tools/call", { name: "find_invoices", arguments: { query: "ñandú", state: "paid" } }, old)).json()).result
+  assert.deepEqual(JSON.parse(found.content[0].text).invoices.map((i) => i.id), ["a"])
+  assert.equal((await worker.dispatchFetch(`${SITE}/api/mcp`, { headers: { Authorization: `Bearer ${key}` } })).status, 405)
 })

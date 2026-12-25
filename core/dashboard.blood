@@ -3,14 +3,16 @@
 namespace invoice
 
 /// What was invoiced and what was paid in one `YYYY-MM` month.
-@derive(Eq)
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct MonthFigures {
     pub month: str
     pub billed: decimal.Decimal
     pub collected: decimal.Decimal
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ClientFigures {
     pub key: str
     pub name: str
@@ -21,7 +23,8 @@ pub struct ClientFigures {
     pub outstanding: decimal.Decimal
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct CurrencyFigures {
     pub currency: str
     pub invoice_count: u64 = 0
