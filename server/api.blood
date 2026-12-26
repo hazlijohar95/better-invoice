@@ -63,6 +63,8 @@ enum Route {
     RegisterApp
     Token
     GiveUpToken
+    RegisterAgent
+    ClaimAgain
     AboutApp
     AnswerApp
     Apps
@@ -76,7 +78,7 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 52] = [
+const ROUTES: [Entry; 54] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -128,6 +130,8 @@ const ROUTES: [Entry; 52] = [
     Entry { method: .Post, path: "/api/oauth/register", route: .RegisterApp, open: true },
     Entry { method: .Post, path: "/api/oauth/token", route: .Token, open: true },
     Entry { method: .Post, path: "/api/oauth/revoke", route: .GiveUpToken, open: true },
+    Entry { method: .Post, path: "/api/agent/identity", route: .RegisterAgent, open: true },
+    Entry { method: .Post, path: "/api/agent/identity/claim", route: .ClaimAgain, open: true },
     Entry { method: .Get, path: "/api/connect", route: .AboutApp },
     Entry { method: .Post, path: "/api/connect", route: .AnswerApp },
     Entry { method: .Get, path: "/api/apps", route: .Apps },
@@ -302,6 +306,8 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .RegisterApp => register_app(req)?
         .Token => config.trade(req)?
         .GiveUpToken => give_up_token(req)?
+        .RegisterAgent => config.register_agent(req)?
+        .ClaimAgain => config.claim_again(req)?
         .AboutApp => config.about_app(caller(req)?, std.text.from_utf8_lossy(req.query()))?
         .AnswerApp => config.answer_app(caller(req)?, req.json<invoice.AppAnswer>()?)?
         .Apps => {

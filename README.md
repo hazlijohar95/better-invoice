@@ -61,6 +61,7 @@ Some places to start:
 - [How it works](docs/architecture.md), and the rules to keep when changing it
 - [Deploying, and getting lost data back](docs/deploy.md)
 - [Using the API, webhooks and MCP](content/developers.md), also at `/developers`
+- [How agents get into an account](content/auth.md), also at `/auth.md`
 - [What's different from Invoicely](docs/differences.md)
 
 ## Licenses of what's included

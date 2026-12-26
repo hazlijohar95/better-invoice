@@ -148,6 +148,8 @@ curl {origin}/api/mcp -H "Authorization: Bearer $KEY" -H "Content-Type: applicat
 
 If you make an AI app: connecting is OAuth 2.1 with PKCE, as the protocol describes it, and starts from the `WWW-Authenticate` header of a request without a token. An app says who it is with a [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) or registers itself. There's nothing to ask us for first. Access lasts an hour, and renews for as long as it's used within 30 days.
 
+An agent in a terminal, or anywhere else that people can't be sent back to, can let you type a code instead. Point it to [{origin}/auth.md](/auth.md), which tells it how.
+
 | Tool | What it does |
 | --- | --- |
 | `find_invoices` | Lists invoices by words, kind, state, currency or date |

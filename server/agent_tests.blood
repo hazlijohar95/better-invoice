@@ -1,0 +1,192 @@
+namespace server
+
+const JSON_TYPE: str = "Content-Type: application/json\r\n"
+
+fn register(email: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/agent/identity", JSON_TYPE, "{\"type\":\"service_auth\",\"login_hint\":\"$email\"}")
+}
+
+fn agent_for(email: str) -> MadeAgent needs { http.App } fails { std.json.Bad } { std.json.decode<MadeAgent>(body_text(register(email)))? }
+
+/// What's behind the `?` of the link that an agent shows.
+fn query_of(shown: Ceremony) -> str { shown.verification_uri.splitn("?", 2)[1].clone() }
+
+fn typed(who: str, shown: Ceremony, code: str, access: Option<invoice.Access>) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/connect", who, std.json.encode(invoice.AppAnswer { query: query_of(shown), access, code: code.clone() }))
+}
+
+/// A code that isn't the one shown.
+fn wrong_code(shown: Ceremony) -> str { if shown.user_code == "000000" { "000001" } else { "000000" } }
+
+fn poll(claim: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/oauth/token", FORM, fields([("grant_type", CLAIM_GRANT), ("claim_token", claim.clone())]))
+}
+
+/// The same, without having to wait between two of them.
+fn poll_later(claim: str) -> str needs { http.App, sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE claims SET polled_at = 0".exec()?
+    body_text(poll(claim))
+}
+
+fn assert_again(assertion: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/oauth/token", FORM, fields([("grant_type", ASSERTION_GRANT), ("assertion", assertion.clone()), ("resource", "http://localhost:3000/api/mcp")]))
+}
+
+fn claim_anew(claim: str, email: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/agent/identity/claim", JSON_TYPE, "{\"claim_token\":\"$claim\",\"email\":\"$email\"}")
+}
+
+fn agent_tokens(r: http.Response) -> AgentTokens fails { std.json.Bad } { std.json.decode<AgentTokens>(body_text(r))? }
+
+test "an agent finds out how to register" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let server = body_text(http.call(.Get, "/.well-known/oauth-authorization-server"))
+        assert (try std.json.Value.parse(server)).is_ok()
+        for part in ["\"skill\":\"http://localhost:3000/auth.md\"", "\"identity_endpoint\":\"http://localhost:3000/api/agent/identity\"", "\"claim_endpoint\":\"http://localhost:3000/api/agent/identity/claim\"", "\"identity_types_supported\":[\"service_auth\"]", CLAIM_GRANT, ASSERTION_GRANT, "authorization_code"] { assert server.contains(part) }
+
+        for (body, code) in [("{\"type\":\"anonymous\"}", "anonymous_not_enabled"), ("{\"type\":\"identity_assertion\",\"assertion\":\"x\"}", "issuer_not_enabled"), ("{}", "invalid_request"), ("no", "invalid_request"),
+            ("{\"type\":\"service_auth\"}", "invalid_login_hint"), ("{\"type\":\"service_auth\",\"login_hint\":\"ada\"}", "invalid_login_hint"), ("{\"type\":\"service_auth\",\"login_hint\":\"a@b@c\"}", "invalid_login_hint"), ("{\"type\":\"service_auth\",\"login_hint\":\"a\\nb@c\"}", "invalid_login_hint")] {
+            let r = http.call(.Post, "/api/agent/identity", JSON_TYPE, body)
+            assert r.status == 400 && body_text(r).contains("\"error\":\"$code\"")
+        }
+        assert sql"SELECT count(*) FROM claims".scalar<i64>()? == 0
+    }
+}
+
+test "an agent is let in with its code, and goes on by itself" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(false, "ada")?
+        let made = register(" Ada@Example.com ")
+        assert made.status == 200 && header_of(made, "Cache-Control") == "no-store"
+        let agent = std.json.decode<MadeAgent>(body_text(made))?
+        assert agent.claim.user_code.len() == 6 && agent.claim.expires_in == 600 && agent.claim.interval == 5 && agent.claim_token_expires.ends_with("Z")
+        assert agent.claim.verification_uri.starts_with("http://localhost:3000/connect?claim=") && !agent.claim.verification_uri.contains(agent.claim.user_code)
+        // Nothing that was shown is in the database.
+        assert sql"SELECT count(*) FROM claims WHERE hash = ${agent.claim_token} OR code_hash = ${agent.claim.user_code} OR code_hash = ${hash_token(agent.claim.user_code)}".scalar<i64>()? == 0
+
+        assert body_text(poll(agent.claim_token)).contains("authorization_pending") && body_text(poll(agent.claim_token)).contains("slow_down")
+        assert poll_later(agent.claim_token)?.contains("authorization_pending")
+        assert about("", query_of(agent.claim)).status == 401
+        let ask = std.json.decode<invoice.AppAsk>(body_text(about(ada, query_of(agent.claim))))?
+        assert ask.by_code && ask.writes && !ask.syncs && ask.email == "ada@example.com"
+
+        let yes = typed(ada, agent.claim, agent.claim.user_code, .Some(.Write))
+        assert yes.status == 200 && std.json.decode<invoice.AppReply>(body_text(yes))?.to.is_empty()
+        // The link is used up, and it isn't connected before it has its tokens.
+        assert about(ada, query_of(agent.claim)).status == 422 && apps_of(ada)?.is_empty()
+        assert claim_anew(agent.claim_token, "ada@example.com").status == 409
+
+        let got = poll(agent.claim_token)
+        let t = agent_tokens(got)?
+        assert got.status == 200 && header_of(got, "Cache-Control") == "no-store" && t.scope == "read write" && t.expires_in == 3600 && t.token_type == "Bearer"
+        assert listing(t.access_token) == 200 && http.call(.Get, "/api/invoices", bearer(t.access_token)).status == 403
+        assert tool(bearer(t.access_token), "create_invoice", order("one", "\"date\":\"2026-12-20\",\"currency\":\"EUR\""))?.contains("\"id\":\"one\"")
+        let mine = apps_of(ada)?
+        assert mine.len() == 1 && mine[0].by_code && mine[0].access is .Write
+
+        let _ = sql"UPDATE connection_tokens SET ends_at = 1 WHERE kind = 'access'".exec()?
+        assert listing(t.access_token) == 401
+        for _ in 0..2 {
+            let next = agent_tokens(assert_again(t.identity_assertion))?
+            assert next.identity_assertion == t.identity_assertion && listing(next.access_token) == 200
+        }
+        // The kinds of tokens don't stand in for each other.
+        assert listing(t.identity_assertion) == 401 && assert_again(t.access_token).status == 400 && assert_again(agent.claim_token).status == 400
+        assert renew(AGENT, t.identity_assertion).status == 400 && trade_code(AGENT, "", agent.claim_token, "").status == 400
+        assert listing(agent_tokens(assert_again(t.identity_assertion))?.access_token) == 200
+
+        assert http.call(.Delete, "/api/apps/${mine[0].id}", ada).status == 204
+        let refused = assert_again(t.identity_assertion)
+        assert refused.status == 400 && body_text(refused).contains("invalid_grant") && poll(agent.claim_token).status == 400
+    }
+}
+
+test "a claim is traded once more when the answer got lost, and not after that" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let agent = agent_for("ada@example.com")?
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 200
+        let first = agent_tokens(poll(agent.claim_token))?
+        let second = agent_tokens(poll(agent.claim_token))?
+        assert first.scope == "read" && listing(first.access_token) == 200 && listing(second.access_token) == 200
+        let _ = sql"UPDATE connection_tokens SET spent_at = spent_at - 61000 WHERE spent_at IS NOT NULL".exec()?
+        // One that goes on asking doesn't lose what it has.
+        assert body_text(poll(agent.claim_token)).contains("expired_token") && listing(second.access_token) == 200
+        assert apps_of(ada)?.len() == 1
+        assert http.call(.Post, "/api/oauth/revoke", FORM, fields([("token", second.access_token)])).status == 200
+        assert listing(first.access_token) == 401 && assert_again(first.identity_assertion).status == 400 && apps_of(ada)?.is_empty()
+    }
+}
+
+test "only whoever an agent asks can answer it" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let agent = agent_for("ada@example.com")?
+        assert about(eve, query_of(agent.claim)).status == 403
+        assert typed(eve, agent.claim, agent.claim.user_code, .Some(.Read)).status == 403 && typed(eve, agent.claim, "", .None).status == 403
+        assert typed("", agent.claim, agent.claim.user_code, .Some(.Read)).status == 401
+        assert apps_of(eve)?.is_empty() && poll_later(agent.claim_token)?.contains("authorization_pending")
+        // A key, or an app that's in, is no person.
+        let t = connected(ada, .Write)?
+        assert typed(bearer(t.access_token), agent.claim, agent.claim.user_code, .Some(.Read)).status == 403
+        assert typed("${ada}Origin: https://evil.test\r\n", agent.claim, agent.claim.user_code, .Some(.Read)).status == 403
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 200
+    }
+}
+
+test "a code can't be guessed, and a new one replaces it" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let agent = agent_for("ada@example.com")?
+        for _ in 0..MAX_TRIES { assert typed(ada, agent.claim, wrong_code(agent.claim), .Some(.Read)).status == 422 }
+        // Now the right one is of no use either, and the agent hears that it needs another.
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 422
+        assert poll_later(agent.claim_token)?.contains("expired_token")
+
+        let again = std.json.decode<MadeAgain>(body_text(claim_anew(agent.claim_token, "ada@example.com")))?
+        assert again.registration_id == agent.registration_id && again.status == "initiated" && again.claim_attempt.verification_uri != agent.claim.verification_uri
+        assert about(ada, query_of(agent.claim)).status == 422 && poll_later(agent.claim_token)?.contains("authorization_pending")
+
+        let _ = sql"UPDATE claims SET code_ends_at = 1".exec()?
+        assert typed(ada, again.claim_attempt, again.claim_attempt.user_code, .Some(.Read)).status == 422 && poll_later(agent.claim_token)?.contains("expired_token")
+        let last = std.json.decode<MadeAgain>(body_text(claim_anew(agent.claim_token, "ada@example.com")))?
+        assert typed(ada, last.claim_attempt, last.claim_attempt.user_code, .Some(.Read)).status == 200 && poll(agent.claim_token).status == 200
+    }
+}
+
+test "a refusal, or a day, ends what an agent asked" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let agent = agent_for("ada@example.com")?
+        // It takes no code to say no.
+        assert typed(ada, agent.claim, "", .None).status == 200
+        assert body_text(poll(agent.claim_token)).contains("expired_token") && claim_anew(agent.claim_token, "ada@example.com").status == 401 && apps_of(ada)?.is_empty()
+
+        let old = agent_for("ada@example.com")?
+        let _ = sql"UPDATE claims SET ends_at = 1".exec()?
+        assert body_text(poll(old.claim_token)).contains("expired_token") && claim_anew(old.claim_token, "ada@example.com").status == 401
+        // The next one that registers clears it away.
+        let _ = agent_for("ada@example.com")?
+        assert sql"SELECT count(*) FROM claims".scalar<i64>()? == 1
+    }
+}
+
+test "an agent counts as one of the account's apps" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        for _ in 0..invoice.MAX_APPS { let _ = connected(ada, .Read)? }
+        let agent = agent_for("ada@example.com")?
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 403
+        // It can still be let in once there's room.
+        assert http.call(.Delete, "/api/apps/${apps_of(ada)?[0].id}", ada).status == 204
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 200 && poll(agent.claim_token).status == 200
+    }
+}

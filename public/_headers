@@ -5,8 +5,10 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
 
-# Nothing to find here without an app that asks.
+# Nothing to find here without an app that asks. An agent's link is a secret, so visits aren't counted,
+# as with shared invoices below.
 /connect
+  Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'
   X-Robots-Tag: noindex
 
 # Shared invoices are for whoever has the link, not for search engines. The address is the key to one,

@@ -10,9 +10,17 @@ pub struct Connect {
     logged_out: bool = false
     /// Why there's nothing to allow.
     lost: str = ""
+    /// Whether that's because someone else is asked.
+    other: bool = false
+    /// What was typed of the code that an agent showed.
+    code: str = ""
     access: invoice.Access = .Read
     /// The answer is on its way.
     busy: bool = false
+    /// Whether that was yes.
+    allowed: bool = false
+    /// Whether it arrived, and there's nowhere to go: an agent finds out by itself.
+    done: bool = false
 }
 
 pub struct Apps {
@@ -37,18 +45,22 @@ fn App.on_connect(mut app: App, e: Event) -> bool {
         "connect.asked" => {
             app.connect.ask = e.read<invoice.AppAsk>()
             app.connect.logged_out = !e.ok && e.code == "401"
+            app.connect.other = !e.ok && e.code == "403"
             app.connect.lost = if app.connect.ask.is_some() || app.connect.logged_out { "" } else if e.ok { "The answer could not be read." } else { e.value.clone() }
         }
         "connect.access" => { app.connect.access = invoice.Access.parse(e.value) ?? .Read }
+        "connect.code" => { app.connect.code = e.value.clone() }
         "connect.answer" => {
-            if app.connect.busy || app.connect.ask is .None { return true }
+            if app.connect.busy || app.connect.done || app.connect.ask is .None { return true }
+            app.connect.allowed = e.key == "allow"
+            if app.connect.allowed && app.connect.lacks_code() { return true }
             app.connect.busy = true
-            let access: Option<invoice.Access> = if e.key == "allow" { .Some(app.connect.access) } else { .None }
-            app.commands.push(http("POST /api/connect", std.json.encode(invoice.AppAnswer { query: app.connect.query.clone(), access })).then("connect.answered", ""))
+            let access: Option<invoice.Access> = if app.connect.allowed { .Some(app.connect.access) } else { .None }
+            app.commands.push(http("POST /api/connect", std.json.encode(invoice.AppAnswer { query: app.connect.query.clone(), access, code: digits(app.connect.code) })).then("connect.answered", ""))
         }
         "connect.answered" => {
             if e.read<invoice.AppReply>() is .Some(reply) {
-                app.commands.push(Command { name: "leave", key: reply.to.clone() })
+                if reply.to.is_empty() { app.connect.done = true } else { app.commands.push(Command { name: "leave", key: reply.to.clone() }) }
             } else {
                 app.connect.busy = false
                 app.connect.logged_out = e.code == "401"
@@ -75,6 +87,16 @@ fn App.on_connect(mut app: App, e: Event) -> bool {
     }
     true
 }
+
+/// The digits of a code, however it was written down.
+fn digits(code: str) -> str {
+    let out: str = ""
+    for c in code.chars() { if c >= '0' && c <= '9' { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+/// Whether there's a code to type that isn't all there yet.
+fn Connect.lacks_code(c: Connect) -> bool { c.ask is .Some(ask) && ask.by_code && digits(c.code).len() != invoice.CODE_DIGITS }
 
 fn drop_app(id: str) -> Command { http("DELETE /api/apps/$id", "").then("apps.dropped", id) }
 
@@ -108,25 +130,37 @@ fn may_line(can: bool, shown: bool, text: str) -> str {
     "<li class=\"${if can { "can" } else { "cannot" }}${when(!shown, " folded")}\"><div>${icon(picture)}<span>$text</span></div></li>"
 }
 
+/// Nothing of the app's own screens is loaded here, so this has to load the page again.
+const TO_INVOICES: str = "<a class=\"button outline\" href=\"/dashboard\" target=\"_self\">Go to your invoices</a>"
+
 fn App.connect_view(app: App) -> str {
     let mark = "<img src=\"/official/mark.svg\" alt=\"Invoice by Better-Accountant\" width=\"34\" height=\"34\">"
     let c = app.connect
     let inner = if c.logged_out {
         "<div class=\"meet\"><span class=\"tile-app\">$mark</span></div><h1>Log in to connect an app</h1><p class=\"lead\">Then you choose what it may do.</p>${app.google_button()}"
+    } else if c.done {
+        let (title, text): (str, str) = if c.allowed { ("Your agent is connected", "Go back to it. It goes on by itself in a few seconds.") } else { ("Your agent wasn't let in", "It can't reach your account.") }
+        empty(if c.allowed { "tick" } else { "x" }, title, text, TO_INVOICES)
     } else if c.ask is .Some(ask) {
-        let here = ask.site.is_empty()
+        let here = ask.site.is_empty() && !ask.by_code
         let from = if here { "${icon("computer")}On this computer (localhost)" } else { esc(ask.site) }
-        let warning = when(here, alert("warn", "Did you just start this yourself?", "We can't check which program on this computer is asking. If it wasn't you, cancel."))
+        let warning = if ask.by_code {
+            alert("warn", "Did your own agent show you this link?", "If someone else sent you the link or the code, cancel. They would get into your account.")
+        } else {
+            when(here, alert("warn", "Did you just start this yourself?", "We can't check which program on this computer is asking. If it wasn't you, cancel."))
+        }
+        // Password managers open over a field that's called a code.
+        let code = when(ask.by_code, Input { label: "The 6 digits your agent shows you", path: "", value: c.code.clone(), placeholder: "000000", kind: "number", event: "connect.code" }.view([]))
         let choice = when(ask.writes, segments("connect.access", "What it may do", ACCESS, c.access.name()))
         let off = when(c.busy, " disabled")
-        "<div class=\"meet\"><span class=\"tile-app\" aria-hidden=\"true\">${esc(first_letter(ask.name))}</span><i></i><span class=\"tile-app\">$mark</span></div><h1>${esc(ask.name)} wants to use your invoices</h1><p class=\"from\">$from</p>$warning<div class=\"as\"><span class=\"avatar\">${esc(first_letter(ask.email))}</span><span>${esc(ask.email)}</span><a href=\"${app.sign_in_address()}\">Switch account</a></div>$choice${may_do(c.access, ask.syncs)}<div class=\"answers\"><button type=\"button\" class=\"button outline\" data-on=\"connect.answer\" data-key=\"cancel\"$off>Cancel</button><button type=\"button\" class=\"button\" data-on=\"connect.answer\" data-key=\"allow\"$off>${when(c.busy, icon("loader-circle"))}Allow</button></div><p class=\"later\">You can disconnect it any time in Settings.</p>"
+        let not_yet = when(c.busy || c.lacks_code(), " disabled")
+        "<div class=\"meet\"><span class=\"tile-app\" aria-hidden=\"true\">${esc(first_letter(ask.name))}</span><i></i><span class=\"tile-app\">$mark</span></div><h1>${esc(ask.name)} wants to use your invoices</h1>${when(!from.is_empty(), "<p class=\"from\">$from</p>")}$warning<div class=\"as\"><span class=\"avatar\">${esc(first_letter(ask.email))}</span><span>${esc(ask.email)}</span><a href=\"${app.sign_in_address()}\">Switch account</a></div>$code$choice${may_do(c.access, ask.syncs)}<div class=\"answers\"><button type=\"button\" class=\"button outline\" data-on=\"connect.answer\" data-key=\"cancel\"$off>Cancel</button><button type=\"button\" class=\"button\" data-on=\"connect.answer\" data-key=\"allow\"$not_yet>${when(c.busy, icon("loader-circle"))}Allow</button></div><p class=\"later\">You can disconnect it any time in Settings.</p>"
     } else if c.lost.is_empty() {
         empty("loader-circle", "Opening…", "", "")
     } else {
-        // Nothing of the app's own screens is loaded here, so this has to load the page again.
-        empty("triangle-alert", "This app can't be connected", c.lost, "<a class=\"button outline\" href=\"/dashboard\" target=\"_self\">Go to your invoices</a>")
+        empty("triangle-alert", "This app can't be connected", c.lost, if c.other { "<a class=\"button\" href=\"${app.sign_in_address()}\">Switch account</a>" } else { TO_INVOICES })
     }
-    "<div class=\"connect${when(c.ask.is_some(), " asks")}\"><main data-id=\"connect\">$inner</main></div>"
+    "<div class=\"connect${when(c.ask.is_some() && !c.done, " asks")}\"><main data-id=\"connect\">$inner</main></div>"
 }
 
 fn App.connect_title(app: App) -> str { if app.connect.ask is .Some(ask) { "Connect ${ask.name}" } else { "Connect an app" } }
@@ -141,7 +175,7 @@ fn App.apps_settings(app: App) -> str {
 
 fn app_view(a: invoice.ConnectedApp) -> str {
     let used = if a.used_day.is_empty() { "never used" } else { "last used ${day_text(a.used_day)}" }
-    let site: str = if a.site.is_empty() { "On a computer" } else { a.site.clone() }
+    let site: str = if a.by_code { "With a code" } else if a.site.is_empty() { "On a computer" } else { a.site.clone() }
     setting("${esc(a.name)} ${access_badge(a.access)}", "${esc(site)} · connected ${day_text(a.created_day)} · $used", button("outline", "apps.drop", a.id, "Disconnect"))
 }
 

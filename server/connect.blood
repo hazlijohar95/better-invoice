@@ -6,6 +6,8 @@
 /// 1. The app sends the person to `/connect`, a screen of the app. That asks `about_app` who wants in.
 /// 2. `answer_app` turns their answer into the address they're sent back to, with a code when it's yes.
 /// 3. The app trades the code at `/api/oauth/token`, and later its refresh token, in `trade`.
+///
+/// An agent that can't send people anywhere asks for a code to show them instead, in `agent.blood`.
 namespace server
 
 const CODE_MS: i64 = 5 * 60 * 1000
@@ -40,7 +42,7 @@ fn Config.resource_metadata(c: Config) -> http.Response {
 
 fn Config.oauth_metadata(c: Config) -> http.Response {
     let at = c.origin
-    no_store(200, "{\"issuer\":\"$at\",\"authorization_endpoint\":\"$at${invoice.CONNECT}\",\"token_endpoint\":\"$at/api/oauth/token\",\"registration_endpoint\":\"$at/api/oauth/register\",\"revocation_endpoint\":\"$at/api/oauth/revoke\",\"scopes_supported\":[\"read\",\"write\"],\"response_types_supported\":[\"code\"],\"response_modes_supported\":[\"query\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_post\",\"client_secret_basic\"],\"code_challenge_methods_supported\":[\"S256\"],\"client_id_metadata_document_supported\":true,\"authorization_response_iss_parameter_supported\":true,\"service_documentation\":\"$at/developers\"}")
+    no_store(200, "{\"issuer\":\"$at\",\"authorization_endpoint\":\"$at${invoice.CONNECT}\",\"token_endpoint\":\"$at/api/oauth/token\",\"registration_endpoint\":\"$at/api/oauth/register\",\"revocation_endpoint\":\"$at/api/oauth/revoke\",\"scopes_supported\":[\"read\",\"write\"],\"response_types_supported\":[\"code\"],\"response_modes_supported\":[\"query\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\",\"$ASSERTION_GRANT\",\"$CLAIM_GRANT\"],\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_post\",\"client_secret_basic\"],\"code_challenge_methods_supported\":[\"S256\"],\"client_id_metadata_document_supported\":true,\"authorization_response_iss_parameter_supported\":true,\"service_documentation\":\"$at/developers\",\"agent_auth\":{\"skill\":\"$at/auth.md\",\"identity_endpoint\":\"$at/api/agent/identity\",\"claim_endpoint\":\"$at/api/agent/identity/claim\",\"identity_types_supported\":[\"service_auth\"]}}")
 }
 
 /// Tells an app that isn't let in where to ask.
@@ -242,6 +244,8 @@ fn Config.is_tools(c: Config, resource: str) -> bool {
 }
 
 fn Config.about_app(c: Config, who: Caller, query: str) -> http.Response needs { sql.Db, Web } fails { http.Answered, sql.Error } {
+    let link = agent_link(query)
+    if !link.is_empty() { return about_agent(who, link)? }
     let user = find_user(who)? ?? { return refuse(401, LOG_IN) }
     let wish = c.read_wish(query)?
     json(200, invoice.AppAsk { name: wish.name.clone(), site: wish.site.clone(), writes: wish.writes, email: user.email.clone(), syncs: user.syncs != 0 })
@@ -258,17 +262,22 @@ fn Config.back_to(c: Config, wish: Wish, key: str, value: str) -> str {
 }
 
 fn Config.answer_app(c: Config, who: Caller, said: invoice.AppAnswer) -> http.Response needs { sql.Db, Web, std.sys.Random } fails { http.Answered, sql.Error, std.os.Errno } {
+    let link = agent_link(said.query)
+    if !link.is_empty() { return answer_agent(who, link, said)? }
     need_user(find_user(who)?)?
     let wish = c.read_wish(said.query)?
     let access = said.access ?? { return json(200, invoice.AppReply { to: c.back_to(wish, "error", "access_denied") }) }
     if access is .Write && !wish.writes { return refuse(422, "This app only asked to read.") }
     let code = "bac_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
-    if !connect_app(who, wish, access, code)?.known()? { return refuse(403, TOO_MANY_APPS) }
+    if !connect_app(who, wish, access, First { hash: hash_token(code), kind: "code", ends_at: who.now + CODE_MS })?.known()? { return refuse(403, TOO_MANY_APPS) }
     json(200, invoice.AppReply { to: c.back_to(wish, "code", code) })
 }
 
-/// Lets an app in, once it trades `code`. False when the account has the most apps it may.
-fn connect_app(who: Caller, wish: Wish, access: invoice.Access, code: str) -> Asked<bool> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+/// What someone who's let in trades first, for the tokens they use from then on.
+struct First { hash: str, kind: str, ends_at: i64 }
+
+/// Lets an app in, once it makes its first trade. False when the account has the most apps it may.
+fn connect_app(who: Caller, wish: Wish, access: invoice.Access, first: First) -> Asked<bool> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
     let b = sql.batch()
     let user = who.ask(mut b)
@@ -279,7 +288,9 @@ fn connect_app(who: Caller, wish: Wish, access: invoice.Access, code: str) -> As
         SELECT $id, id, ${wish.client}, ${wish.name}, ${wish.site}, ${access.name()}, ${who.now} FROM users
         WHERE id = ${who.id()} AND (SELECT count(*) FROM connections WHERE user_id = ${who.id()}) < ${invoice.MAX_APPS.to_i64()}")
     let _ = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at, redirect, challenge)
-        SELECT ${hash_token(code)}, id, 'code', ${who.now + CODE_MS}, ${wish.redirect}, ${wish.challenge} FROM connections WHERE id = $id")
+        SELECT ${first.hash}, id, ${first.kind}, ${first.ends_at}, ${wish.redirect}, ${wish.challenge} FROM connections WHERE id = $id")
+    // An agent that's in isn't waiting any more.
+    if first.kind == "claim" { let _ = b.exec(sql"DELETE FROM claims WHERE hash = ${first.hash} AND EXISTS (SELECT 1 FROM connections WHERE id = $id)") }
     // What it makes has to have somewhere to go. The screen says so.
     if access is .Write { let _ = b.exec(sql"UPDATE users SET syncs = 1 WHERE id = ${who.id()} AND EXISTS (SELECT 1 FROM connections WHERE id = $id)") }
     let out = b.run()?
@@ -298,12 +309,15 @@ struct Granted { client: str, access: str }
 @derive(std.Json)
 struct Tokens { access_token: str, token_type: str, expires_in: i64, refresh_token: str, scope: str }
 
-/// Trades a code, or a refresh token, for a new pair of tokens.
+/// Trades a code, or a refresh token, for a new pair of tokens. Agents have trades of their own.
 fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
-    let first = field_of(form, "grant_type") == "authorization_code"
-    if !first && field_of(form, "grant_type") != "refresh_token" { return oauth_error(400, "unsupported_grant_type", "grant_type has to be authorization_code or refresh_token.") }
+    let grant = field_of(form, "grant_type")
+    if !std.slice.any(["authorization_code", "refresh_token", CLAIM_GRANT, ASSERTION_GRANT], { g => g == grant }) { return oauth_error(400, "unsupported_grant_type", "This grant_type isn't one of grant_types_supported.") }
     if !c.is_tools(field_of(form, "resource")) { return oauth_error(400, "invalid_target", "resource has to be ${c.tools()}.") }
+    if grant == CLAIM_GRANT { return trade_claim(field_of(form, "claim_token"))? }
+    if grant == ASSERTION_GRANT { return trade_assertion(field_of(form, "assertion"))? }
+    let first = grant == "authorization_code"
     let (client, secret) = login_of(req) ?? (field_of(form, "client_id"), field_of(form, "client_secret"))
     if !knows_secret(client, secret) { return oauth_error(401, "invalid_client", "The client_id or client_secret is wrong.") }
     let (kind, shown): (str, str) = if first { ("code", field_of(form, "code")) } else { ("refresh", field_of(form, "refresh_token")) }
@@ -326,10 +340,9 @@ fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, s
     let access = "${TOKEN}_${held.access}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
     let refresh = "bar_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
     let b = sql.batch()
-    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE connection_id = ${was.connection_id} AND (ends_at < $now OR spent_at < ${now - DAY_MS})")
-    // It may have been disconnected just now.
-    let made = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at) SELECT ${hash_token(access)}, id, 'access', ${now + ACCESS_MS} FROM connections WHERE id = ${was.connection_id}")
-    let _ = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at) SELECT ${hash_token(refresh)}, id, 'refresh', ${now + REFRESH_MS} FROM connections WHERE id = ${was.connection_id}")
+    drop_old_tokens(mut b, was.connection_id, now)
+    let made = add_token(mut b, was.connection_id, "access", access, now + ACCESS_MS)
+    let _ = add_token(mut b, was.connection_id, "refresh", refresh, now + REFRESH_MS)
     let out = b.run()?
     if out.exec(made)? == 0 { return gone }
     no_store(200, std.json.encode(Tokens {
@@ -337,8 +350,21 @@ fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, s
         token_type: "Bearer"
         expires_in: ACCESS_MS / 1000
         refresh_token: move refresh
-        scope: if held.access == "write" { "read write" } else { "read" }
+        scope: scope_of(held.access)
     }))
+}
+
+fn scope_of(access: str) -> str { if access == "write" { "read write" } else { "read" } }
+
+fn drop_old_tokens(mut b: sql.Batch, connection: str, now: i64) {
+    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE connection_id = $connection AND (ends_at < $now OR spent_at < ${now - DAY_MS})")
+}
+
+/// Adds a token to a connection, or has one that's there last longer. Changes nothing when it was
+/// disconnected just now.
+fn add_token(mut b: sql.Batch, connection: str, kind: str, token: str, ends_at: i64) -> sql.ExecSlot {
+    b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at) SELECT ${hash_token(token)}, id, $kind, $ends_at FROM connections WHERE id = $connection
+        ON CONFLICT(hash) DO UPDATE SET ends_at = excluded.ends_at")
 }
 
 fn challenge_of(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) }
@@ -375,13 +401,14 @@ fn give_up_token(req: http.Request) -> http.Response needs { sql.Db } fails { sq
 // What its owner sees
 
 @derive(sql.Row)
-struct ConnectionRow { id: str, name: str, site: str, access: str, created_at: i64, used_at: Option<i64> }
+struct ConnectionRow { id: str, client: str, name: str, site: str, access: str, created_at: i64, used_at: Option<i64> }
 
 fn ConnectionRow.app(row: ConnectionRow) -> invoice.ConnectedApp {
     invoice.ConnectedApp {
         id: row.id.clone()
         name: row.name.clone()
         site: row.site.clone()
+        by_code: row.client == AGENT
         access: invoice.Access.parse(row.access) ?? .Read
         created_at: row.created_at
         used_at: row.used_at
@@ -390,8 +417,8 @@ fn ConnectionRow.app(row: ConnectionRow) -> invoice.ConnectedApp {
 
 fn list_apps(who: Caller) -> Asked<Vec<invoice.ConnectedApp>> needs { sql.Db } fails { sql.Error } {
     // One that never came for its tokens isn't connected.
-    who.rows<ConnectionRow>(sql"SELECT id, name, site, access, created_at, used_at FROM connections
-        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind = 'refresh' AND ends_at > ${who.now})
+    who.rows<ConnectionRow>(sql"SELECT id, client, name, site, access, created_at, used_at FROM connections
+        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind IN ('refresh', 'assertion') AND ends_at > ${who.now})
         ORDER BY created_at DESC, id")?
         .map({ move rows => [row.app() for row in rows] })
 }

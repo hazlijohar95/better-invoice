@@ -7,6 +7,9 @@ pub const CONNECT: str = "/connect"
 /// The most apps an account may have connected.
 pub const MAX_APPS: u64 = 50
 
+/// How long the code is that an agent shows.
+pub const CODE_DIGITS: u64 = 6
+
 /// An app that asks, and whose account it would get into.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -19,13 +22,15 @@ pub struct AppAsk {
     pub writes: bool
     pub email: str
     pub syncs: bool
+    /// Whether it's an agent, which showed them a code to type. Where it runs isn't known.
+    pub by_code: bool = false
 }
 
 /// The person's answer, with the query they were asked by. No access is a refusal.
 @derive(std.Json)
-pub struct AppAnswer { pub query: str, pub access: Option<Access> = .None }
+pub struct AppAnswer { pub query: str, pub access: Option<Access> = .None, pub code: str = "" }
 
-/// Where the browser goes with it.
+/// Where the browser goes with it, or "" for an agent, which finds out by itself.
 @derive(std.Json)
 pub struct AppReply { pub to: str }
 
@@ -35,8 +40,9 @@ pub struct AppReply { pub to: str }
 pub struct ConnectedApp {
     pub id: str
     pub name: str
-    /// As in `AppAsk`.
+    /// These two are as in `AppAsk`.
     pub site: str
+    pub by_code: bool = false
     pub access: Access
     pub created_at: i64
     /// To within an hour, or none when it hasn't been used.

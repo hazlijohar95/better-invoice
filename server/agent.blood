@@ -1,0 +1,249 @@
+/// Letting in an agent that has no screen to send people from, such as one in a terminal: auth.md, as
+/// WorkOS describes it (https://workos.com/auth-md, version 0.6). `content/auth.md` tells agents how.
+///
+/// 1. The agent says whose account it wants, and gets a link and a code to show them, in `register_agent`.
+/// 2. They open the link, which is the screen for apps in `connect.blood`, log in and type the code.
+/// 3. Meanwhile the agent asks at `/api/oauth/token` whether it's in, in `trade_claim`. Then it has a
+///    connection like any app's.
+///
+/// Of the protocol's three ways in this is `service_auth`. `anonymous` would need accounts without an
+/// owner, and `identity_assertion` a list of companies that we'd believe about who someone is.
+namespace server
+
+const CLAIM_GRANT: str = "urn:workos:agent-auth:grant-type:claim"
+const ASSERTION_GRANT: str = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+/// Stands in a connection where an app has its client id. No app can have this one.
+const AGENT: str = "agent"
+
+const CLAIM_MS: i64 = 24 * 60 * 60 * 1000
+const USER_CODE_MS: i64 = 10 * 60 * 1000
+/// How often a code may be typed. It's short, so this is what keeps it from being guessed.
+const MAX_TRIES: i64 = 5
+/// How long an agent is told to wait before it asks again, and how much sooner it may be.
+const POLL_MS: i64 = 5 * 1000
+const EARLY_MS: i64 = 1000
+const MAX_EMAIL: u64 = 254
+
+const OLD_LINK: str = "This link doesn't work any more. Ask your agent for a new one."
+const WRONG_CODE: str = "That isn't the code your agent showed you. After $MAX_TRIES tries you need a new one."
+
+fn agent_error(status: u16, code: str, why: str) -> http.Response { no_store(status, "{\"error\":\"$code\",\"message\":${std.json.encode(why)}}") }
+
+// What the agent asks
+
+@derive(std.Json)
+struct NewAgent {
+    @std.Json(rename: "type")
+    kind: str = ""
+    login_hint: str = ""
+}
+
+/// What an agent shows its owner.
+@derive(std.Json)
+struct Ceremony { user_code: str, expires_in: i64, verification_uri: str, interval: i64 }
+
+@derive(std.Json)
+struct MadeAgent {
+    registration_id: str
+    registration_type: str
+    claim_url: str
+    claim_token: str
+    claim_token_expires: str
+    post_claim_scopes: Vec<str>
+    claim: Ceremony
+}
+
+@derive(std.Json)
+struct ClaimAgain { claim_token: str = "", email: str = "" }
+
+@derive(std.Json)
+struct MadeAgain { registration_id: str, claim_attempt_id: str, status: str, expires_at: str, claim_attempt: Ceremony }
+
+/// A link and its code, of which only the hashes are kept.
+struct Attempt { link: str, code: str }
+
+fn Attempt.new() -> Attempt needs { std.sys.Random } fails { std.os.Errno } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(6)? { n = n * 256 + b.to_u64() }
+    let digits = "${n % 1_000_000}"
+    Attempt { link: "clv_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}", code: "${"0".repeat(invoice.CODE_DIGITS - digits.len())}$digits" }
+}
+
+/// The code is hashed with its link: by itself it's too short for a hash to hide it.
+fn hash_code(link: str, code: str) -> str { hash_token("$link.$code") }
+
+fn Config.ceremony(c: Config, a: Attempt) -> Ceremony {
+    Ceremony { user_code: a.code.clone(), expires_in: USER_CODE_MS / 1000, verification_uri: "${c.origin}${invoice.CONNECT}?claim=${a.link}", interval: POLL_MS / 1000 }
+}
+
+fn iso(ms: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 }) }
+
+/// An email address as it's compared, or none when it can't be one.
+fn read_email(text: str) -> Option<str> {
+    let email = std.text.lower(text.trim())
+    let parts = email.split("@")
+    if email.len() > MAX_EMAIL || parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return .None }
+    for c in email.chars() { if c <= 32 || c == 127 { return .None } }
+    .Some(email)
+}
+
+fn Config.register_agent(c: Config, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let new = (try std.json.decode_bytes<NewAgent>(req.body_bytes())).ok() ?? { return agent_error(400, "invalid_request", "This isn't a registration in JSON.") }
+    match new.kind {
+        "service_auth" => {}
+        "anonymous" => return agent_error(400, "anonymous_not_enabled", "An agent needs someone's account here. Register with type service_auth.")
+        "identity_assertion" => return agent_error(400, "issuer_not_enabled", "No provider's assertions are accepted here. Register with type service_auth.")
+        _ => return agent_error(400, "invalid_request", "type has to be service_auth.")
+    }
+    let email = read_email(new.login_hint) ?? { return agent_error(400, "invalid_login_hint", "login_hint has to be the email address of the account's owner.") }
+    let id = "reg_${new_id()?}"
+    let token = "clm_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let a = Attempt.new()?
+    let now = now_ms()
+    let b = sql.batch()
+    // What's over goes first, anyone's.
+    let _ = b.exec(sql"DELETE FROM claims WHERE ends_at < $now")
+    let _ = b.exec(sql"INSERT INTO claims(hash, id, email, link_hash, code_hash, code_ends_at, ends_at)
+        VALUES(${hash_token(token)}, $id, $email, ${hash_token(a.link)}, ${hash_code(a.link, a.code)}, ${now + USER_CODE_MS}, ${now + CLAIM_MS})")
+    let _ = b.run()?
+    // Whether there's such an account isn't said.
+    no_store(200, std.json.encode(MadeAgent {
+        registration_id: move id
+        registration_type: "service_auth"
+        claim_url: "${c.origin}/api/agent/identity/claim"
+        claim_token: move token
+        claim_token_expires: iso(now + CLAIM_MS)
+        post_claim_scopes: ["read", "write"]
+        claim: c.ceremony(a)
+    }))
+}
+
+@derive(sql.Row)
+struct ClaimId { id: str }
+
+/// A new link and code for an agent whose owner was too late. The ones before stop working.
+fn Config.claim_again(c: Config, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let again = (try std.json.decode_bytes<ClaimAgain>(req.body_bytes())).ok() ?? { return agent_error(400, "invalid_request", "This isn't a claim in JSON.") }
+    let email = read_email(again.email) ?? { return agent_error(400, "invalid_request", "email has to be the email address of the account's owner.") }
+    let hash = hash_token(again.claim_token)
+    let a = Attempt.new()?
+    let now = now_ms()
+    let b = sql.batch()
+    let found = b.returning_opt<ClaimId>(sql"UPDATE claims SET email = $email, link_hash = ${hash_token(a.link)}, code_hash = ${hash_code(a.link, a.code)}, code_ends_at = ${now + USER_CODE_MS}, tries = 0
+        WHERE hash = $hash AND ends_at > $now RETURNING id")
+    let done = b.query_opt<Joined>(sql"SELECT connection_id FROM connection_tokens WHERE hash = $hash AND kind = 'claim'")
+    let out = b.run()?
+    let .Some(claim) = out.opt(found)? else {
+        if out.opt(done)? is .Some(_) { return agent_error(409, "claimed_or_in_flight", "You were let in already. Trade the claim_token at ${c.origin}/api/oauth/token.") }
+        return agent_error(401, "invalid_claim_token", "This claim_token doesn't work. It may be too old, or its owner refused.")
+    }
+    no_store(200, std.json.encode(MadeAgain {
+        registration_id: claim.id.clone()
+        claim_attempt_id: "cla_${new_id()?}"
+        status: "initiated"
+        expires_at: iso(now + USER_CODE_MS)
+        claim_attempt: c.ceremony(a)
+    }))
+}
+
+// What its owner answers
+
+/// The token in the link that an agent showed, or "" when it's an app that asks.
+fn agent_link(query: str) -> str { field_of(http.Form.parse(query), "claim") }
+
+@derive(sql.Row)
+struct ClaimRow { hash: str, email: str, ends_at: i64 }
+
+/// The agent that asks with a link, for the person it asks. Nobody else gets to see or answer it.
+fn find_claim(who: Caller, link: str) -> (User, ClaimRow) needs { sql.Db } fails { http.Answered, sql.Error } {
+    let asked = who.row<ClaimRow>(sql"SELECT hash, email, ends_at FROM claims WHERE link_hash = ${hash_token(link)} AND code_ends_at > ${who.now} AND tries < $MAX_TRIES")?
+    let user = asked.user.clone() ?? fail http.Answered { answer: refuse(401, LOG_IN) }
+    let claim = asked.known()? ?? fail http.Answered { answer: refuse(422, OLD_LINK) }
+    if std.text.lower(user.email) != claim.email { fail http.Answered { answer: refuse(403, "Your agent asked for the account of ${claim.email}, and you're logged in as ${user.email}.") } }
+    (move user, move claim)
+}
+
+fn about_agent(who: Caller, link: str) -> http.Response needs { sql.Db } fails { http.Answered, sql.Error } {
+    let (user, _) = find_claim(who, link)?
+    json(200, invoice.AppAsk { name: "An agent", site: "", writes: true, email: user.email.clone(), syncs: user.syncs != 0, by_code: true })
+}
+
+fn answer_agent(who: Caller, link: str, said: invoice.AppAnswer) -> http.Response needs { sql.Db, std.sys.Random } fails { http.Answered, sql.Error, std.os.Errno } {
+    let (_, claim) = find_claim(who, link)?
+    let access = said.access ?? {
+        let _ = sql"DELETE FROM claims WHERE hash = ${claim.hash}".exec()?
+        return json(200, invoice.AppReply { to: "" })
+    }
+    // Counted before it's looked at, so that many at once are no way around the limit.
+    let counted = sql"UPDATE claims SET tries = tries + 1 WHERE hash = ${claim.hash} AND link_hash = ${hash_token(link)} AND tries < $MAX_TRIES".exec()?
+    if counted == 0 { return refuse(422, OLD_LINK) }
+    let right = sql"SELECT count(*) FROM claims WHERE hash = ${claim.hash} AND code_hash = ${hash_code(link, said.code.trim())}".scalar<i64>()?
+    if right == 0 { return refuse(422, WRONG_CODE) }
+    let wish = Wish { client: AGENT, name: "Agent", redirect: "", site: "", state: "", challenge: "", writes: true }
+    if !connect_app(who, wish, access, First { hash: claim.hash.clone(), kind: "claim", ends_at: claim.ends_at })?.known()? { return refuse(403, TOO_MANY_APPS) }
+    json(200, invoice.AppReply { to: "" })
+}
+
+// What it shows
+
+@derive(sql.Row)
+struct Joined { connection_id: str }
+
+@derive(sql.Row)
+struct Waiting { open: i64, polled_at: i64 }
+
+/// What an agent gets. The assertion is for a new access token, as often as it likes. For the protocol
+/// it's a JWT, but only we ever read it, so it's a token like our others: one that ends with the connection.
+@derive(std.Json)
+struct AgentTokens { access_token: str, token_type: str, expires_in: i64, scope: str, identity_assertion: str, assertion_expires: str }
+
+/// Tells an agent whether it's been let in, with its tokens when it has.
+fn trade_claim(token: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let hash = hash_token(token)
+    let now = now_ms()
+    // It works once more for a while, for an agent that didn't get the answer.
+    let took = sql"UPDATE connection_tokens SET spent_at = COALESCE(spent_at, $now)
+        WHERE hash = $hash AND kind = 'claim' AND ends_at > $now AND (spent_at IS NULL OR spent_at > ${now - GRACE_MS})
+        RETURNING connection_id".returning_opt<Joined>()?
+    if took is .Some(held) {
+        let assertion = "bas_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+        return give_agent(held.connection_id, assertion, now)?
+    }
+    let b = sql.batch()
+    let found = b.query_opt<Waiting>(sql"SELECT CASE WHEN code_ends_at > $now AND tries < $MAX_TRIES THEN 1 ELSE 0 END AS open, polled_at FROM claims WHERE hash = $hash AND ends_at > $now")
+    let _ = b.exec(sql"UPDATE claims SET polled_at = $now WHERE hash = $hash")
+    let out = b.run()?
+    let waiting = out.opt(found)? ?? { return oauth_error(400, "expired_token", "This claim_token doesn't work any more. It was traded, is too old, or its owner refused.") }
+    if waiting.open == 0 { return oauth_error(400, "expired_token", "The code is too old, or was typed wrong too often. Get a new one at the claim_endpoint.") }
+    if now - waiting.polled_at < POLL_MS - EARLY_MS { return oauth_error(400, "slow_down", "Wait at least ${POLL_MS / 1000} seconds before you ask again.") }
+    oauth_error(400, "authorization_pending", "Your owner hasn't typed the code yet.")
+}
+
+/// Gives an agent that's in a new access token.
+fn trade_assertion(assertion: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let held = sql"SELECT connection_id FROM connection_tokens WHERE hash = ${hash_token(assertion)} AND kind = 'assertion' AND ends_at > ${now_ms()}".query_opt<Joined>()?
+    let was = held ?? { return oauth_error(400, "invalid_grant", "This assertion doesn't work any more. Register again.") }
+    give_agent(was.connection_id, assertion, now_ms())?
+}
+
+/// Makes an access token, and has the assertion last from now on.
+fn give_agent(connection: str, assertion: str, now: i64) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let gone = oauth_error(400, "invalid_grant", LOST_APP)
+    let held = sql"SELECT client, access FROM connections WHERE id = $connection".query_opt<Granted>()? ?? { return gone }
+    let access = "${TOKEN}_${held.access}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let b = sql.batch()
+    drop_old_tokens(mut b, connection, now)
+    let made = add_token(mut b, connection, "access", access, now + ACCESS_MS)
+    let _ = add_token(mut b, connection, "assertion", assertion, now + REFRESH_MS)
+    let out = b.run()?
+    if out.exec(made)? == 0 { return gone }
+    no_store(200, std.json.encode(AgentTokens {
+        access_token: move access
+        token_type: "Bearer"
+        expires_in: ACCESS_MS / 1000
+        scope: scope_of(held.access)
+        identity_assertion: assertion.clone()
+        assertion_expires: iso(now + REFRESH_MS)
+    }))
+}
