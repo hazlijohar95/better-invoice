@@ -3,9 +3,10 @@ namespace web
 
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
-const PLACES: [(str, str, str); 5] = [
+const PLACES: [(str, str, str); 6] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
+    ("/books", "book", "Books"),
     ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
     ("/create/invoice", "receipt", "Create Invoice"),
@@ -16,6 +17,7 @@ fn App.path(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard"
         .Invoices => "/invoices"
+        .Books => "/books"
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
@@ -62,6 +64,7 @@ fn App.view(app: App) -> str {
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
+        .Books => app.books_view()
         .Vault => app.vault_view()
         .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
@@ -108,6 +111,7 @@ fn App.bar_actions(app: App) -> str {
     match app.route {
         .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}$create"
         .Invoices => create
+        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(!app.library.records().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
         .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
         _ => ""

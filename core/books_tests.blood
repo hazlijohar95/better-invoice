@@ -1,0 +1,188 @@
+namespace invoice
+
+fn num(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
+
+/// An invoice for 100 of work, with these charges and events, on the days they're given.
+fn booked(kind: Kind, rates: [(Role, str, str)], acts: [(Act, str, str)]) -> Record {
+    let inv = Invoice.starter("2026-12-01")
+    inv.invoice_details.kind = kind
+    inv.client_details.name = "John Doe"
+    inv.items = [Item { name: "Work", unit_price: num("100") }]
+    for (role, label, value) in rates { inv.invoice_details.billing_details.push(Rate { id: label.clone(), role, label: label.clone(), value: num(value) }) }
+    let events: Vec<Event> = []
+    for (act, day, amount) in acts { events.push(Event { id: "e${events.len()}", act, day: day.clone(), amount: (try decimal.Decimal.parse(amount)).ok() }) }
+    Record { id: "r", storage: .Local, invoice_fields: move inv, events: move events, created_at: 1 }
+}
+
+/// The postings in short: `12-01 Accounts receivable 100, Sales -100`.
+fn told(b: Books) -> str {
+    let out: Vec<str> = []
+    for p in b.postings { out.push("${p.day[5..]} ${std.text.join([("${l.name()} ${l.amount.normalize().to_str()}") for l in p.lines], ", ")}") }
+    std.text.join(out, "\n")
+}
+
+fn balance(b: Books, account: BookAccount) -> str {
+    let out = decimal.Decimal.ZERO
+    for f in b.accounts("USD", "") { if f.account == account { out = out.saturating_add(f.balance) } }
+    out.normalize().to_str()
+}
+
+fn balances(b: Books) -> bool {
+    for p in b.postings {
+        let left = decimal.Decimal.ZERO
+        for l in p.lines { left = left.saturating_add(l.amount) }
+        if !left.is_zero() { return false }
+    }
+    true
+}
+
+test "an invoice counts when it's issued, or as it's paid" {
+    let r = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Sent, "2026-12-01", ""), (.Paid, "2026-12-05", "55"), (.Paid, "2027-01-02", "")])
+    let accrual = Books.of([r], .Accrual)
+    assert told(accrual) == "12-01 Accounts receivable 110, Tax payable: VAT -10, Sales -100\n12-05 Bank 55, Accounts receivable -55\n01-02 Bank 55, Accounts receivable -55"
+    assert told(Books.of([r], .Cash)) == "12-05 Bank 55, Tax payable: VAT -5, Sales -50\n01-02 Bank 55, Tax payable: VAT -5, Sales -50"
+    assert [p.id.clone() for p in accrual.postings] == ["r", "r/e1", "r/e2"]
+    assert accrual.findings.is_empty()
+}
+
+test "tax a client holds back, a tax in the price and a discount go where they belong" {
+    let r = booked(.Invoice, [(.Discount, "Less", "10"), (.Tax, "VAT", "20"), (.Tax, "WHT", "-10")], [])
+    assert told(Books.of([r], .Accrual)) == "12-01 Accounts receivable 99, Tax withheld: WHT 9, Tax payable: VAT -18, Sales -90"
+    let within = booked(.Invoice, [(.Tax, "VAT", "25")], [])
+    within.invoice_fields.invoice_details.prices_include_tax = true
+    assert told(Books.of([within], .Accrual)) == "12-01 Accounts receivable 100, Tax payable: VAT -20, Sales -80"
+}
+
+test "a credit note, a void invoice and money given back undo what was counted" {
+    assert told(Books.of([booked(.Credit, [(.Tax, "VAT", "10")], [(.Refunded, "2026-12-03", "")])], .Accrual)) == "12-01 Tax payable: VAT 10, Sales 100, Accounts receivable -110\n12-03 Accounts receivable 110, Bank -110"
+    assert told(Books.of([booked(.Credit, [(.Tax, "VAT", "10")], [(.Refunded, "2026-12-03", "")])], .Cash)) == "12-03 Tax payable: VAT 10, Sales 100, Bank -110"
+    assert told(Books.of([booked(.Invoice, [], [(.Voided, "2026-12-03", "")])], .Accrual)) == "12-01 Accounts receivable 100, Sales -100\n12-03 Sales 100, Accounts receivable -100"
+    // On a settled invoice it isn't owed again, and on one that isn't it is.
+    assert told(Books.of([booked(.Invoice, [], [(.Paid, "2026-12-02", ""), (.Refunded, "2026-12-03", "30")])], .Accrual)).ends_with("12-03 Refunds 30, Bank -30")
+    assert told(Books.of([booked(.Invoice, [], [(.Paid, "2026-12-02", "60"), (.Refunded, "2026-12-03", "60")])], .Accrual)).ends_with("12-03 Accounts receivable 60, Bank -60")
+    assert Books.of([booked(.Quote, [], [(.Accepted, "2026-12-02", "")])], .Accrual).postings.is_empty()
+}
+
+test "the books always balance, and owe what the invoices have left" {
+    let stories: [[(Act, str)]] = [[], [(.Paid, "40")], [(.Paid, "150")], [(.Paid, "150"), (.Refunded, "50")], [(.Paid, "150"), (.Refunded, "70")], [(.Paid, "60"), (.Refunded, "60"), (.Paid, "40")], [(.Paid, ""), (.Refunded, ""), (.Paid, "")], [(.Paid, ""), (.Refunded, ""), (.Paid, "40")], [(.Paid, "33.33"), (.Paid, "33.33"), (.Paid, "")], [(.Refunded, "40")], [(.Refunded, "")]]
+    let charges: [[(Role, str, str)]] = [[], [(.Tax, "VAT", "7.7"), (.Tax, "VAT", "1.1"), (.Tax, "WHT", "-3")]]
+    for story in stories {
+        for kind in [Kind.Invoice, Kind.Credit] {
+            for rates in charges {
+                let acts: Vec<(Act, str, str)> = []
+                for (act, amount) in story { acts.push((act, "2026-12-02", amount.clone())) }
+                let r = booked(kind, rates, acts)
+                let s = r.standing("2026-12-24") ?? { return assert false }
+                let accrual = Books.of([r], .Accrual)
+                let cash = Books.of([r], .Cash)
+                assert balances(accrual) && balances(cash) && balance(accrual, .Bank) == balance(cash, .Bank)
+                let owed = num(balance(accrual, .Receivable))
+                if kind is .Invoice { assert (r.excess() ?? { return assert false }).normalize().to_str() == (if owed.is_negative() { owed.neg() } else { decimal.Decimal.ZERO }).normalize().to_str() }
+                let left = if kind is .Credit { s.left.neg() } else { s.left }
+                // Only money that was paid on top is less than what's left, which is never below zero.
+                if !(kind is .Invoice && owed.is_negative()) { assert owed.normalize().to_str() == left.normalize().to_str() }
+            }
+        }
+    }
+}
+
+fn doubts(r: Record) -> Vec<Doubt> { [f.doubt for f in Books.of([r], .Accrual).findings] }
+
+test "what only the owner can put right is pointed out" {
+    let undated = booked(.Invoice, [], [(.Paid, "", "")])
+    assert doubts(undated) == [Doubt.Undated(.Paid)] && Books.of([undated], .Accrual).postings.len() == 1
+    assert doubts(booked(.Invoice, [], [(.Paid, "2026-12-02", ""), (.Voided, "2026-12-03", "")])) == [Doubt.PaidVoid]
+    assert doubts(booked(.Invoice, [], [(.Paid, "2026-12-02", ""), (.Voided, "2026-12-03", ""), (.Refunded, "2026-12-04", "100")])).is_empty()
+    let over = booked(.Invoice, [], [(.Paid, "2026-12-02", "150")])
+    assert doubts(over) == [Doubt.Overpaid] && Books.of([over], .Cash).findings[0].amount.normalize().to_str() == "50"
+    assert doubts(booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-02", ""), (.Refunded, "2026-12-04", "")])) == [Doubt.TaxKept]
+    assert doubts(booked(.Invoice, [], [(.Paid, "2026-12-02", ""), (.Refunded, "2026-12-04", "")])).is_empty()
+    let large = booked(.Invoice, [], [])
+    large.invoice_fields.items[0].unit_price = num("79228162514264337593543950335")
+    large.invoice_fields.items[0].quantity = num("9")
+    assert doubts(large) == [Doubt.TooLarge] && Books.of([large], .Accrual).postings.is_empty()
+}
+
+fn figures_of(b: Books, period: str) -> str {
+    std.text.join([("${f.account.name()} ${f.debit.normalize().to_str()} ${f.credit.normalize().to_str()} ${f.balance.normalize().to_str()}") for f in b.accounts("USD", period)], ", ")
+}
+
+test "an account has what moved in the period, and all there is by its end" {
+    let b = Books.of([booked(.Invoice, [], [(.Paid, "2026-12-05", "30"), (.Paid, "2027-01-02", "20")])], .Accrual)
+    assert figures_of(b, "2026-12") == "Bank 30 0 30, Accounts receivable 100 30 70, Sales 0 100 -100"
+    assert figures_of(b, "2027") == "Bank 20 0 50, Accounts receivable 0 20 50, Sales 0 0 -100"
+    assert figures_of(b, "2026-11").is_empty() && b.accounts("EUR", "").is_empty()
+}
+
+test "a spreadsheet gets plain numbers, and no formulas" {
+    let r = booked(.Invoice, [], [(.Paid, "2026-12-05", "")])
+    r.invoice_fields.items[0].unit_price = num("1234.5")
+    r.invoice_fields.client_details.name = "=HYPERLINK(\"x\"), Ltd"
+    let rows = [l.clone() for l in std.text.split(Books.of([r], .Accrual).csv("USD", "2026-12"), "\r\n")]
+    assert rows.len() == 6 && rows[0] == "Date,Entry,Description,Client,Number,Account,Debit,Credit,Currency"
+    let number = r.invoice_fields.short_number()
+    assert rows[1] == "2026-12-01,r,Invoice $number,\"'=HYPERLINK(\"\"x\"\"), Ltd\",$number,Accounts receivable,1234.50,,USD"
+    assert rows[2].ends_with(",Sales,,1234.50,USD") && rows[3].starts_with("2026-12-05,r/e0,Payment of $number,")
+    // In a spreadsheet that splits at `;`, or at a line break.
+    r.invoice_fields.client_details.name = "Acme;=1+1; \"@x\nA; B"
+    assert Books.of([r], .Accrual).csv("USD", "").contains(",\"Acme;'=1+1; \"\"'@x A; B\",")
+    // A name that starts with a letter of more than one byte.
+    r.invoice_fields.client_details.name = "Élan"
+    assert Books.of([r], .Accrual).csv("USD", "").contains(",Élan,")
+}
+
+test "money counts on the day it moved, whenever that was noted" {
+    let r = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2027-01-05", "110"), (.Paid, "2026-12-20", "110")])
+    assert told(Books.of([r], .Cash)) == "12-20 Bank 110, Tax payable: VAT -10, Sales -100\n01-05 Bank 110, Accounts receivable -110"
+    // What it says itself agrees: the refund was of a settled invoice.
+    let back = booked(.Invoice, [], [(.Refunded, "2026-12-09", "100"), (.Paid, "2026-12-02", "100")])
+    assert (back.standing("2026-12-24") ?? { return assert false }).state is .Refunded
+    assert told(Books.of([back], .Accrual)).ends_with("12-02 Bank 100, Accounts receivable -100\n12-09 Refunds 100, Bank -100")
+    // Without a day it stays after what it was noted after.
+    let old = booked(.Invoice, [], [(.Paid, "2026-12-02", ""), (.Refunded, "", "")])
+    assert (old.standing("2026-12-24") ?? { return assert false }).state is .Refunded && doubts(old) == [Doubt.Undated(.Refunded)]
+}
+
+test "older charges that may be no taxes aren't booked as taxes" {
+    let r = booked(.Invoice, [], [])
+    r.invoice_fields.invoice_details.billing_details = [Rate { label: "Shipping", value: num("15"), kind: .Fixed }, Rate { label: "Discount", value: num("-10"), kind: .Fixed }, Rate { label: "VAT", value: num("8") }]
+    assert told(Books.of([r], .Accrual)) == "12-01 Accounts receivable 113, Tax payable: VAT -8, Sales -105"
+    assert doubts(r) == [Doubt.Unclear]
+}
+
+test "an invoice without a date is left out whole, and one below zero gets no money it never had" {
+    let undated = booked(.Invoice, [], [(.Paid, "2026-12-02", "")])
+    undated.invoice_fields.invoice_details.date = ""
+    assert doubts(undated) == [Doubt.Undated(.Issued)] && Books.of([undated], .Accrual).postings.is_empty()
+    let below = booked(.Invoice, [], [(.Paid, "2026-12-02", "")])
+    below.invoice_fields.items[0].unit_price = num("-50")
+    assert told(Books.of([below], .Accrual)) == "12-01 Sales 50, Accounts receivable -50"
+}
+
+test "what's printed balances too, in any currency and however it's written" {
+    let r = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-02", "60.004"), (.Paid, "2026-12-03", "60.004")])
+    let yen = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-02", "33.4")])
+    yen.invoice_fields.invoice_details.currency = "jpy"
+    yen.invoice_fields.items[0].unit_price = num("100.45")
+    for basis in [Basis.Accrual, Basis.Cash] {
+        for p in Books.of([r.clone(), yen.clone()], basis).postings {
+            let left = decimal.Decimal.ZERO
+            for l in p.lines {
+                let printed = num(plain_number(p.currency, l.amount))
+                assert printed == l.amount
+                left = left.saturating_add(printed)
+            }
+            assert left.is_zero()
+        }
+    }
+}
+
+test "what a credit note paid back without owing it is pointed out" {
+    let void = booked(.Credit, [], [(.Refunded, "2026-12-02", ""), (.Voided, "2026-12-03", "")])
+    let over = booked(.Credit, [], [(.Refunded, "2026-12-02", "130")])
+    for (r, amount) in [(void, "100"), (over, "30")] {
+        let books = Books.of([r], .Accrual)
+        assert [f.doubt for f in books.findings] == [Doubt.PaidBack] && books.findings[0].amount == num(amount) && balance(books, .Receivable) == amount
+    }
+    assert doubts(booked(.Credit, [], [(.Refunded, "2026-12-02", "")])).is_empty() && doubts(booked(.Credit, [], [(.Voided, "2026-12-02", "")])).is_empty()
+}

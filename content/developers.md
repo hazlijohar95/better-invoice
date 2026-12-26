@@ -81,7 +81,7 @@ curl {origin}/api/invoices/order-1042/events \
   -d '{ "id": "bank-8841", "type": "paid", "day": "2026-12-22", "amount": "40.00", "note": "Bank transfer" }'
 ```
 
-`type` is `sent`, `paid`, `refunded`, `accepted`, `declined` or `voided`. The same `id` again replaces the event, so a retry never counts twice. Without an `amount`, a payment is all that's left. One that can't happen, such as a payment of a quote, is refused.
+`type` is `sent`, `paid`, `refunded`, `accepted`, `declined` or `voided`. The same `id` again replaces the event, so a retry never counts twice. Without an `amount`, a payment is all that's left. Payments and refunds count in the order of their days. One that can't happen, such as a payment of a quote, is refused.
 
 `DELETE /api/invoices/{id}/events/{event}` takes one back.
 

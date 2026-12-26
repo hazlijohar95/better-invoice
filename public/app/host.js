@@ -131,6 +131,8 @@ const commands = {
     const { pdf, documents } = JSON.parse(value)
     return saveBundle(new File([read(FILE, wasm.inv_file_size(app) >>> 0)], pdf, { type: "application/pdf" }), documents, key)
   },
+  // Text as a file, `key` being its type. Excel takes the mark at its start to mean that it's UTF-8.
+  text: ({ key, value, tag }) => saveFile(new Blob(["\ufeff", value], { type: `${key};charset=utf-8` }), tag),
   copy: saveCopy,
   png: ({ value }, pages) => savePictures(pages, value),
 }

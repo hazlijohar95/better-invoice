@@ -3,6 +3,9 @@ namespace invoice
 
 /// One discount, fee or tax as it's added up.
 pub struct Charge {
+    pub role: Role
+    /// See `Rate.is_unclear`.
+    pub unclear: bool
     pub label: str
     /// The percentage, unless it's a fixed amount.
     pub percent: Option<decimal.Decimal>
@@ -26,7 +29,8 @@ pub struct Totals {
 /// How many decimals amounts in a currency have, from ISO 4217's list of 2026-09-17. Coins aren't in
 /// it: they get eight. Anything else gets two.
 pub fn decimals_of(code: str) -> u8 {
-    match code {
+    // Other programs may write `jpy`, which has to be added up the way it's printed.
+    match std.text.upper(code.trim()) {
         "BIF" | "BYR" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0
         "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3
         "CLF" | "UYW" => 4
@@ -149,7 +153,7 @@ fn Invoice.tax(inv: Invoice, rate: Rate, insides: [decimal.Decimal], subtotal: d
     let tax = payable(amount, code)?
     let alone = parts.len() == 1 && parts[0].inside == percent(rate.value)?
     let of = if alone { payable(if taxed == subtotal { net } else { shared(taxed, net, subtotal)? }, code)?.checked_sub(tax)? } else { payable(base, code)? }
-    Charge { label: rate.label.clone(), percent: .Some(rate.value), base: of, amount: tax, included: true }
+    Charge { role: rate.role, unclear: rate.is_unclear(), label: rate.label.clone(), percent: .Some(rate.value), base: of, amount: tax, included: true }
 }
 
 /// The share of `net` that belongs to lines worth `part` of the `subtotal`.
@@ -171,6 +175,8 @@ fn Rate.charge(rate: Rate, base: decimal.Decimal, code: str) -> Charge fails { s
     }
     let amount = payable(full, code)?
     Charge {
+        role: rate.role
+        unclear: rate.is_unclear()
         label: rate.label.clone()
         percent: if rate.kind is .Percentage { .Some(value) } else { .None }
         base
@@ -279,6 +285,12 @@ fn written(code: str, amount: decimal.Decimal, decimals: u8) -> str {
 pub fn format_number(code: str, amount: decimal.Decimal) -> str {
     let p = parts_of(amount, decimals_of(code))
     "${if p.negative { "-" } else { "" }}${joined(p, PLAIN)}"
+}
+
+/// `1234.50`: the same for another program to read, with nothing between the digits.
+fn plain_number(code: str, amount: decimal.Decimal) -> str {
+    let p = parts_of(amount, decimals_of(code))
+    "${if p.negative { "-" } else { "" }}${p.whole}${if p.fraction.is_empty() { "" } else { ".${p.fraction}" }}"
 }
 
 const PLAIN: Style = Style { group: ",", point: "." }

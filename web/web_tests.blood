@@ -726,7 +726,7 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 10
+    assert invoice.SCREENS.len() == 11
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
@@ -1630,4 +1630,109 @@ test "the lists under Settings are asked for before someone gets to them" {
     assert again.len() == 1 && again[0] == "GET /api/keys" && !app.view().contains("Loading")
     tell(mut app, "go", "/invoices", "")
     assert !std.slice.any([c.key.clone() for c in app.commands], { p => p == "GET /api/keys" })
+}
+
+/// An invoice for 100 with a 10% tax, and what happened to it.
+fn booked(id: str, day: str, events: [invoice.Event]) -> invoice.Record {
+    let inv = new_invoice(day)
+    inv.invoice_details.serial_number = id.clone()
+    inv.items[0].unit_price = dec("100")
+    inv.invoice_details.billing_details = [invoice.Rate { id: "v", role: .Tax, label: "VAT", value: dec("10") }]
+    invoice.Record { id: id.clone(), storage: .Local, invoice_fields: move inv, created_at: 5, events: [e.clone() for e in events] }
+}
+
+fn with_books(records: [invoice.Record]) -> App {
+    let app = started("/books", false)
+    tell(mut app, "local", "", std.text.join([std.json.encode(r) for r in records], "\n"))
+    app
+}
+
+test "the books open on the latest month, and count sales by invoice or by payment" {
+    let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid, day: "2026-11-02" }]), booked("2", "2027-02-01", [])])
+    // Not the one in February, which is yet to come.
+    assert app.view().contains("<option value=\"2026-11\" selected>November 2026</option>") && app.view().contains("Payment of ") && !app.view().contains("Tax payable: VAT</td>")
+    tell(mut app, "books.basis", "", "cash")
+    assert (asked(app, "remember") ?? { return assert false }).key == "books-basis" && app.view().contains("Tax payable: VAT</td>")
+    tell(mut app, "books.period", "", "2026")
+    tell(mut app, "books.recalled", "", "accrual")
+    assert app.view().contains("2 entries")
+    // Choosing an account shows its entries, and choosing it again shows them all.
+    tell(mut app, "books.account", "Sales", "")
+    assert app.view().contains("aria-pressed=\"true\">Sales") && app.view().contains("Sales · 2026 · USD · 1 entry")
+    tell(mut app, "books.account", "Sales", "")
+    assert app.view().contains("2 entries")
+}
+
+test "the books are handed over as a file" {
+    let app = with_books([booked("1", "2026-10-05", [])])
+    tell(mut app, "books.export", "", "")
+    let file = asked(app, "text") ?? { return assert false }
+    assert file.tag == "books-2026-10-usd-accrual.csv" && file.key == "text/csv" && file.value.contains("Accounts receivable,110.00,,USD")
+    let none = started("/books", false)
+    tell(mut none, "books.export", "", "")
+    assert asked(none, "text") is .None && none.view().contains("Your books write themselves")
+}
+
+test "a currency with nothing paid stays when only payments count" {
+    let euro = booked("2", "2026-10-05", [])
+    euro.invoice_fields.invoice_details.currency = "EUR"
+    let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid, day: "2026-10-06" }]), euro])
+    tell(mut app, "currency", "", "EUR")
+    tell(mut app, "books.basis", "", "cash")
+    assert app.view().contains("Nothing in EUR has been paid yet") && app.view().contains("When invoiced</label>")
+}
+
+test "what the books need from their owner comes with the way to do it" {
+    let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid }]), booked("2", "2026-10-05", [invoice.Event { id: "p", act: .Paid, day: "2026-10-06", amount: .Some(dec("150")) }])])
+    let page = app.view()
+    assert page.contains("2 things to put right") && page.contains("has no day") && page.contains("was overpaid by $$40.00")
+    assert page.contains("data-on=\"events\" data-key=\"local/1\"")
+    tell(mut app, "events", "local/1", "")
+    assert app.prompt.dialog is .Events(_)
+    // Giving back what was paid too much only has to be confirmed.
+    tell(mut app, "events", "local/2", "")
+    tell(mut app, "confirm", "", "")
+    let refund = event_in(app)?.add ?? { return assert false }
+    assert refund.act is .Refunded && refund.amount == .Some(dec("40"))
+}
+
+test "a payment without a day gets one where it is" {
+    let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid }, invoice.Event { id: "r", act: .Refunded }])])
+    assert app.view().contains("A payment on ") && app.view().contains("Add the day")
+    tell(mut app, "events", "local/1", "")
+    assert app.view().contains("data-input=\"event.date\" data-key=\"p\"")
+    // The first digits of a year, and a day that's yet to come.
+    for wrong in ["0202-10-06", "2026-12-25", ""] {
+        tell(mut app, "event.date", "p", wrong)
+        assert asked(app, "db.event") is .None
+    }
+    tell(mut app, "event.date", "p", "2026-10-06")
+    let dated = event_in(app)?.add ?? { return assert false }
+    assert dated.id == "p" && dated.act is .Paid && dated.day == "2026-10-06" && dated.amount is .None
+}
+
+test "books that are missing invoices say so" {
+    let app = started("/books", true)
+    refuse(mut app, "server", "1", "No answer.")
+    assert app.view().contains("Your books are unavailable") && !app.view().contains("write themselves")
+    tell(mut app, "local", "", std.json.encode(booked("1", "2026-10-05", [])))
+    tell(mut app, "books.export", "", "")
+    assert (asked(app, "text") ?? { return assert false }).tag.ends_with("-incomplete.csv") && (asked(app, "toast") ?? { return assert false }).key == "bad"
+}
+
+test "older charges are pointed out where they're chosen" {
+    let r = booked("1", "2026-10-05", [])
+    r.invoice_fields.invoice_details.billing_details = [invoice.Rate { label: "Shipping", kind: .Fixed, value: dec("15") }]
+    let app = with_books([r])
+    assert app.view().contains("may have a discount or fee")
+    tell(mut app, "go", "/edit/local/1", "")
+    assert app.view().contains("Check what each of these is")
+}
+
+test "another currency opens on its newest entries" {
+    let app = with_books([booked("1", "2026-10-05", [])])
+    tell(mut app, "books.page", "2", "")
+    assert app.ledger.page == 2
+    tell(mut app, "currency", "", "EUR")
+    assert app.ledger.page == 0
 }

@@ -6,6 +6,7 @@ namespace web
 pub enum Route {
     Dashboard
     Invoices
+    Books
     Vault
     /// One document in the vault.
     Paper(Place)
@@ -53,6 +54,7 @@ pub struct App {
     library: Library = Library {}
     editor: Editor = Editor {}
     prompt: Prompt = Prompt {}
+    ledger: Ledger = Ledger {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
     webhooks: Webhooks = Webhooks {}
@@ -87,6 +89,7 @@ fn route_of(address: str) -> Route {
     match path {
         "/dashboard" => .Dashboard
         "/invoices" => .Invoices
+        "/books" => .Books
         "/vault" => .Vault
         "/create/invoice" => .Create
         "/connect" => .Connect
@@ -168,6 +171,7 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(list_drafts().then("drafts", ""))
             app.library.papers.load(.Local, mut app.commands)
             app.commands.push(Command { name: "recall", key: "vault-view", then: "vault.recalled" })
+            app.commands.push(Command { name: "recall", key: "books-basis", then: "books.recalled" })
             app.commands.push(Command { name: "recall", key: "starred", then: "star.recalled" })
             app.arrive(e.key)
         }
@@ -208,7 +212,10 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(Command { name: "theme", key: e.value.clone() })
         }
         "months" => { app.months = if e.value == "12" { 12 } else { 6 } }
-        "currency" => { app.currency = e.value.clone() }
+        "currency" => {
+            app.currency = e.value.clone()
+            app.ledger.page = 0
+        }
         "filter" => app.filter_by(e.key, e.value)
         "sort" => {
             app.page = 0
@@ -237,6 +244,7 @@ fn App.handle(mut app: App, e: Event) {
             }
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
+        _ if e.name.starts_with("books.") => app.on_books(e)
         _ if e.name.starts_with("search") => app.on_search(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }

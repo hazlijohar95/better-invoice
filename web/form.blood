@@ -40,6 +40,8 @@ pub struct Form {
     pub filled: str = ""
     /// The decimal mark the numbers are written with.
     pub point: str = "."
+    /// It came with charges that may not be the taxes they're read as.
+    pub unclear: bool = false
     pub issues: Vec<invoice.Issue> = []
     /// Saving or downloading was tried, so what's still to fill in counts as wrong.
     pub tried: bool = false
@@ -78,6 +80,8 @@ pub fn Form.open(move inv: invoice.Invoice, saved: Option<Place>, revision: str,
 
 /// Gives each tax, discount and fee an id for the lines to call it by, if it has none.
 fn Form.name_rates(mut form: Form) {
+    // With an id they count as what's chosen, so whoever saves it has to be told.
+    form.unclear = std.slice.any(form.invoice.invoice_details.billing_details, { r => r.is_unclear() })
     for i in 0..form.invoice.invoice_details.billing_details.len() {
         if form.invoice.invoice_details.billing_details[i].id.is_empty() { form.invoice.invoice_details.billing_details[i].id = form.free_id() }
     }

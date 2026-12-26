@@ -96,6 +96,10 @@ pub struct Rate {
     pub kind: RateKind = .Percentage
 }
 
+/// Whether it may be no tax at all. Rates from before there were roles have no id and read as taxes, also
+/// those that take money off or are a fixed amount, which were mostly discounts and delivery.
+pub fn Rate.is_unclear(r: Rate) -> bool { r.id.is_empty() && r.role is .Tax && (r.value.is_negative() || r.kind is .Fixed) }
+
 /// What the document is.
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "lowercase")

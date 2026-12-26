@@ -29,6 +29,9 @@ pub fn Act.parse(name: str) -> Option<Act> {
 
 pub fn Act.has_amount(a: Act) -> bool { a is .Paid || a is .Refunded }
 
+/// Whether it moves money of such a document.
+fn Act.moves(a: Act, kind: Kind) -> bool { a.has_amount() && a.suits(kind) }
+
 /// Whether it can happen to such a document.
 pub fn Act.suits(a: Act, kind: Kind) -> bool {
     match a {
@@ -120,7 +123,12 @@ pub struct Standing {
 }
 
 /// Money that moved: when, and how much. Less than zero when it went to the client.
-pub struct Move { pub day: str, pub amount: decimal.Decimal }
+pub struct Move {
+    pub day: str
+    pub amount: decimal.Decimal
+    /// What the client owes from then on. Less than zero for what's owed to them.
+    pub owed: decimal.Decimal
+}
 
 /// What has been paid on an invoice, as its payments and refunds come in. A refund before it's paid in
 /// full, like of a payment that bounced, leaves that much more to pay. One after that doesn't: the invoice
@@ -128,6 +136,11 @@ pub struct Move { pub day: str, pub amount: decimal.Decimal }
 struct Purse { held: decimal.Decimal = decimal.Decimal.ZERO, given_back: decimal.Decimal = decimal.Decimal.ZERO }
 
 fn Purse.has(p: Purse) -> decimal.Decimal { above_zero(p.held.saturating_sub(p.given_back)) }
+
+/// What's owed on an invoice of `total`. Paying too much makes it less than zero, until that's given back.
+fn Purse.owed(p: Purse, total: decimal.Decimal) -> decimal.Decimal {
+    if decimal.Decimal.lt(p.held, total) { total.saturating_sub(p.held) } else { above_zero(p.held.saturating_sub(p.given_back).saturating_sub(total)).neg() }
+}
 
 fn Purse.pay(mut p: Purse, amount: decimal.Decimal) {
     p.held = p.has().saturating_add(amount)
@@ -138,25 +151,47 @@ fn Purse.refund(mut p: Purse, amount: decimal.Decimal, total: decimal.Decimal) {
     if decimal.Decimal.lt(p.held, total) { p.held = above_zero(p.held.saturating_sub(amount)) } else { p.given_back = p.given_back.saturating_add(amount) }
 }
 
-/// The payments and refunds, with the amount of those that say "all of it" worked out, and what they
-/// leave of the money.
+/// The events in the order they happened, which isn't always the one they were noted in. On the same day
+/// it is. One whose day isn't known stays right after the one that was noted before it.
+fn in_day_order(events: [Event]) -> Vec<view Event> {
+    let spots: Vec<(str, u64)> = []
+    let day: str = ""
+    for i in 0..events.len() {
+        if is_day(events[i].day) { day = events[i].day.clone() }
+        spots.push((day.clone(), i))
+    }
+    spots.sort_by { a, b =>
+        let by_day = std.text.cmp(a.0, b.0)
+        if by_day is .Equal { if a.1 < b.1 { .Less } else { .Greater } } else { by_day }
+    }
+    let out: Vec<view Event> = []
+    for (_, i) in spots {
+        let one: view Event = events[i]
+        out.push(one)
+    }
+    out
+}
+
+/// The payments and refunds in the order they happened, with the amount of those that say "all of it"
+/// worked out, and what they leave of the money. What was paid is rounded to what the currency can pay.
 fn Invoice.count_money(inv: Invoice, events: [Event], total: decimal.Decimal) -> (Vec<Move>, Purse) {
     let out: Vec<Move> = []
     let kind = inv.invoice_details.kind
     let purse = Purse {}
     let refunded = decimal.Decimal.ZERO
-    for e in events {
-        if !e.act.has_amount() || !e.act.suits(kind) { continue }
+    for e in in_day_order(events) {
+        if !e.act.moves(kind) { continue }
+        let given: Option<decimal.Decimal> = if e.amount is .Some(a) { .Some(payable(a, inv.invoice_details.currency) ?? a) } else { .None }
         if e.act is .Paid {
-            let amount = e.amount ?? above_zero(total.saturating_sub(purse.has()))
+            let amount = given ?? above_zero(total.saturating_sub(purse.has()))
             purse.pay(amount)
-            out.push(Move { day: e.day.clone(), amount })
+            out.push(Move { day: e.day.clone(), amount, owed: purse.owed(total) })
         } else {
             let all = if kind is .Credit { above_zero(total.saturating_sub(refunded)) } else { purse.has() }
-            let amount = e.amount ?? all
+            let amount = given ?? all
             refunded = refunded.saturating_add(amount)
             purse.refund(amount, total)
-            out.push(Move { day: e.day.clone(), amount: amount.neg() })
+            out.push(Move { day: e.day.clone(), amount: amount.neg(), owed: if kind is .Credit { refunded.saturating_sub(total) } else { purse.owed(total) } })
         }
     }
     (move out, move purse)
@@ -227,6 +262,14 @@ pub fn Invoice.standing(inv: Invoice, events: [Event], today: str) -> Standing f
     out.left = if nothing { decimal.Decimal.ZERO } else { above_zero(total.saturating_sub(if credit { out.refunded } else { purse.held })) }
     out.day = if credit || out.state is .Refunded { refund_day } else { paid_day }
     out
+}
+
+/// What the client paid that isn't owed, and hasn't been given back: all of it once the invoice is void.
+pub fn Record.excess(r: Record) -> decimal.Decimal fails { std.Overflow } {
+    if !(r.invoice_fields.invoice_details.kind is .Invoice) { return decimal.Decimal.ZERO }
+    let total = r.invoice_fields.total()?
+    let (_, purse) = r.invoice_fields.count_money(r.events, total)
+    if std.slice.any(r.events, { e => e.act is .Voided }) { purse.has() } else { above_zero(purse.owed(total).neg()) }
 }
 
 pub fn Record.standing(r: Record, today: str) -> Standing fails { std.Overflow } { r.invoice_fields.standing(r.events, today)? }

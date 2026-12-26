@@ -27,6 +27,12 @@ test("an event is added once, survives an edit, and can be taken back", async ()
   await changeEvents(STORE, { id: "a", add: paid })
   assert.deepEqual((await changeEvents(STORE, { id: "a", add: paid })).events, [paid])
   assert.deepEqual((await save(STORE, { from: "1", record: saved("2", { events: [] }) })).events, [paid])
+  // A changed one stays where it is: a refund still comes after its payment.
+  const refunded = { id: "r", type: "refunded" }
+  await changeEvents(STORE, { id: "a", add: refunded })
+  const moved = { ...paid, day: "2026-12-21" }
+  assert.deepEqual((await changeEvents(STORE, { id: "a", add: moved })).events, [moved, refunded])
+  assert.deepEqual((await changeEvents(STORE, { id: "a", remove: "r" })).events, [moved])
   assert.deepEqual((await changeEvents(STORE, { id: "a", remove: "p" })).events, [])
   await assert.rejects(changeEvents(STORE, { id: "b", add: paid }), { code: "gone" })
 })

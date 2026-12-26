@@ -62,7 +62,7 @@ fn App.open_events(mut app: App, place: Place) {
     let .Some(r) = app.library.find(place) else { return }
     let s = r.standing(app.today) ?? { return app.bad("The total is too large to calculate", "Correct the invoice first.") }
     let act: invoice.Act = match r.invoice_fields.invoice_details.kind {
-        .Invoice => if s.left.is_positive() { .Paid } else { .Sent }
+        .Invoice => if s.left.is_positive() { .Paid } else if (r.excess() ?? decimal.Decimal.ZERO).is_positive() { .Refunded } else { .Sent }
         .Quote => if s.state is .Open { .Sent } else { .Accepted }
         .Credit => if s.state is .Open { .Sent } else { .Refunded }
     }
@@ -82,6 +82,11 @@ fn App.unsettled(app: App, entry: Entry) -> Option<decimal.Decimal> {
 /// What a payment or refund is most likely to be.
 fn App.usual_amount(app: App, entry: Entry) -> str {
     let left = app.unsettled(entry) ?? { return "" }
+    if entry.act is .Refunded && app.library.find(entry.place) is .Some(r) {
+        // What was paid too much goes back before anything else.
+        let excess = r.excess() ?? decimal.Decimal.ZERO
+        if excess.is_positive() { left = excess }
+    }
     if left.is_positive() { invoice.write_number(left, app.point) } else { "" }
 }
 
@@ -139,6 +144,19 @@ fn App.remove_event(mut app: App, id: str) {
     app.wait_for(delete_event(place, id).then("confirmed", "unevent ${place.key()}"))
 }
 
+/// Gives an event the day it happened, which wasn't known. It stays where it is among the others. While a
+/// year is typed its first digits are a day too, long ago.
+fn App.date_event(mut app: App, id: str, day: str) {
+    let place = match app.prompt.dialog { .Events(e) => e.place.clone(), _ => { return } }
+    if app.prompt.busy || !invoice.is_day(day) || std.text.cmp(day, "1900") is .Less { return }
+    if std.text.cmp(day, app.today) is .Greater { return app.bad("This can't be after today", "Choose the day it happened.") }
+    let old: Option<invoice.Event> = .None
+    if app.library.find(place) is .Some(r) { for e in r.events { if e.id == id { old = .Some(e.clone()) } } }
+    let event = old ?? { return }
+    event.day = day.clone()
+    app.wait_for(save_event(place, event).then("confirmed", "dated ${place.key()}"))
+}
+
 fn App.events_dialog(app: App, entry: Entry) -> str {
     let .Some(r) = app.library.find(entry.place) else { return "" }
     let d = r.invoice_fields.invoice_details
@@ -155,7 +173,8 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
         for e in r.events {
             let name = act_name(e.act, d.kind)
             let amount = if e.amount is .Some(a) { "<span class=\"number\">${esc(invoice.format_money(d.currency, a))}</span>" } else if e.act.has_amount() { "<span class=\"number\">In full</span>" } else { "" }
-            body.push("<li><div><strong>$name</strong><small>${if e.day.is_empty() { "Day not known" } else { day_text(e.day) }}${when(!e.note.is_empty(), " · ${esc(e.note)}")}</small></div>$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
+            let undated = when(!invoice.is_day(e.day), "<input type=\"date\" max=\"${app.today}\" aria-label=\"The day of: $name\" data-input=\"event.date\" data-key=\"${esc(e.id)}\" value=\"\">")
+            body.push("<li><div><strong>$name</strong><small>${if undated.is_empty() { day_text(e.day) } else { "Which day was this?" }}${when(!e.note.is_empty(), " · ${esc(e.note)}")}</small></div>$undated$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
         }
         body.push("</ul>")
     }
