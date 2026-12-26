@@ -27,9 +27,9 @@ fn App.ask_about(mut app: App, query: str) {
     app.commands.push(http("GET /api/connect?$query", "").then("connect.asked", ""))
 }
 
-/// Asks for the connected apps, on the screen that shows them.
+/// Asks for the connected apps, under Settings.
 fn App.load_apps(mut app: App) {
-    if app.route == Route.Settings(.Apps) && app.library.user is .Some(_) { app.commands.push(http("GET /api/apps", "").then("apps", "")) }
+    if app.wants(.Apps, app.apps.state) { app.commands.push(http("GET /api/apps", "").then("apps", "")) }
 }
 
 fn App.on_connect(mut app: App, e: Event) -> bool {
@@ -139,13 +139,13 @@ fn App.connect_title(app: App) -> str { if app.connect.ask is .Some(ask) { "Conn
 fn App.apps_settings(app: App) -> str {
     let about = "Let an AI app work with the invoices in your account."
     if app.library.user is .None { return group("Connected Apps", about, app.account_settings()) }
-    let body = match app.apps.state {
-        .Waiting => return group("Connected Apps", about, bones("Loading your apps"))
-        .Failed => return group("Connected Apps", about, setting("Your apps couldn't be loaded", "The server didn't answer.", button("outline", "apps.load", "", "Retry")))
-        .Ready => "<div class=\"new-key plain\"><strong>Connect an app</strong><p>In the app's settings, add a connector or MCP server with this address. It then sends you here to allow it.</p><div><input readonly aria-label=\"The address to give the app\" value=\"${esc(app.apps.address)}\">${button("", "apps.copy", "", "Copy")}</div></div>"
+    let address = "<div class=\"new-key plain\"><strong>Connect an app</strong><p>In the app's settings, add a connector or MCP server with this address. It then sends you here to allow it.</p><div><input readonly aria-label=\"The address to give the app\" value=\"${esc(app.apps.address)}\"><button type=\"button\" class=\"button\" data-on=\"apps.copy\" data-key=\"\"${when(app.apps.address.is_empty(), " disabled")}>Copy</button></div></div>"
+    let rows = match app.apps.state {
+        .Waiting => bones("Loading your apps")
+        .Failed => setting("Your apps couldn't be loaded", "The server didn't answer.", button("outline", "apps.load", "", "Retry"))
+        .Ready => std.text.join([app_view(a) for a in app.apps.list], "")
     }
-    let rows = std.text.join([app_view(a) for a in app.apps.list], "")
-    "${group("Connected Apps", about, body)}${when(!rows.is_empty(), group("Your apps", "", rows))}"
+    "${group("Connected Apps", about, address)}${when(!rows.is_empty(), group("Your apps", "", rows))}"
 }
 
 fn app_view(a: invoice.ConnectedApp) -> str {

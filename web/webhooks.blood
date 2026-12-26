@@ -11,9 +11,9 @@ pub struct Webhooks {
     secret: str = ""
 }
 
-/// Asks for the webhooks, on the screen that shows them.
+/// Asks for the webhooks, under Settings.
 fn App.load_webhooks(mut app: App) {
-    if app.route == Route.Settings(.Webhooks) && app.library.user is .Some(_) { app.commands.push(http("GET /api/webhooks", "").then("webhooks", "")) }
+    if app.wants(.Webhooks, app.webhooks.state) { app.commands.push(http("GET /api/webhooks", "").then("webhooks", "")) }
 }
 
 fn App.on_webhooks(mut app: App, e: Event) -> bool {

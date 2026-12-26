@@ -1548,3 +1548,19 @@ test "connected apps are listed, and disconnected" {
     tell(mut app, "signed-out", "", "")
     assert app.apps.list.is_empty()
 }
+
+test "the lists under Settings are asked for before someone gets to them" {
+    let app = started("/settings", true)
+    tell(mut app, "go", "/settings/details", "")
+    let paths = [c.key.clone() for c in app.commands if c.name == "http"]
+    for path in ["GET /api/keys", "GET /api/webhooks", "GET /api/apps"] { assert std.slice.any(paths, { p => p == path }) }
+    tell(mut app, "keys", "", "[]")
+    tell(mut app, "webhooks", "", "[]")
+    tell(mut app, "apps", "", r#"{"address":"https://ours.test/api/mcp","apps":[]}"#)
+    // Then only the one that's opened is, while what's known stays in view.
+    tell(mut app, "go", "/settings/keys", "")
+    let again = [c.key.clone() for c in app.commands if c.name == "http"]
+    assert again.len() == 1 && again[0] == "GET /api/keys" && !app.view().contains("Loading")
+    tell(mut app, "go", "/invoices", "")
+    assert !std.slice.any([c.key.clone() for c in app.commands], { p => p == "GET /api/keys" })
+}
