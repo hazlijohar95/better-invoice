@@ -7,7 +7,7 @@
 - Quotes and credit notes are written on the same form, each with numbers of its own. A quote can be turned into an invoice, which then refers to it.
 - A tax can be left off a line, or be in the prices already. A line can be free or take money off.
 - Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.
-- Visits are counted with Cloudflare Web Analytics, except on shared invoices. There's no error tracking, and avatars are initials: nothing else about a user goes to a third party except Google at sign-in. The blog's pictures come from Pexels, which sees who loads them.
+- Visits are counted with Cloudflare Web Analytics, except on shared invoices. There's no error tracking, and avatars are initials: nothing else about a user goes to a third party except Google at sign-in. There's no blog.
 - Shared links show one fixed picture instead of one made per page.
 - Text in PDFs isn't kerned.
 - Hebrew, Arabic, Thai and Korean print, each from a font that's loaded only when an invoice needs it. A long line of Thai can end between two syllables of a word. Hindi and the other Indian scripts don't print right yet, and the editor says so.

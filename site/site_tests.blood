@@ -1,22 +1,5 @@
 namespace site
 
-test "the blog posts load with their titles, headings and dark pictures" {
-    provide { std.sys.Host } {
-        let posts = load_posts("content/blogs", OUT)?
-        assert posts.len() == 5
-        for p in posts {
-            assert !p.title.is_empty() && !p.summary.is_empty() && !p.headings.is_empty()
-            assert !p.body.contains("<h1")
-        }
-        assert blogs_page("https://x.test", posts).as_str().contains("Create your first invoice with Invoicely")
-        let i = std.slice.find_index(posts, { p => p.slug == "create-professional-invoices" }) ?? 99
-        let page = blog_page("https://x.test", posts[i])
-        assert page.as_str().contains("process-image-dark.png")
-        assert page.as_str().contains("https://x.test/blog/create-professional-invoices")
-        assert sitemap("https://x.test", posts).contains("<loc>https://x.test/blog/create-professional-invoices</loc>")
-    }
-}
-
 test "the landing page says what the app has" {
     let page = home_page("https://x.test")
     let html = page.as_str()
@@ -73,6 +56,7 @@ test "the page after dark bills its line the way the app does" {
 test "every address of the app gets the app's page" {
     let text = redirects()
     assert text.contains("\n/settings/* /dashboard 200\n") && text.contains("\n/edit/* /dashboard 200\n")
+    assert text.contains("\n/blog/* / 301\n")
     // A page that's sent to itself would never load.
     assert !text.contains("\n/dashboard ")
     let page = app_page("https://x.test")
@@ -82,9 +66,9 @@ test "every address of the app gets the app's page" {
 
 test "the page for developers has its text, headings and this site's address" {
     provide { std.sys.Host } {
-        let post = parse_post(std.sys.Fs.read_text("content/developers.md")?)
-        assert !post.title.is_empty() && post.headings.len() > 5
-        let page = developers_page("https://x.test", post)
+        let guide = parse_guide(std.sys.Fs.read_text("content/developers.md")?)
+        assert !guide.title.is_empty() && guide.headings.len() > 5
+        let page = developers_page("https://x.test", guide)
         let html = page.as_str()
         assert html.contains("curl https://x.test/api/invoices") && !html.contains("{origin}")
         assert html.contains("<table>") && html.contains("href=\"/settings/keys\"") && html.contains("id=\"webhooks\"") && html.contains("https://x.test/api/mcp")
