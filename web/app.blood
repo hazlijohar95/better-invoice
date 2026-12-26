@@ -163,6 +163,7 @@ fn App.load_account(mut app: App) { app.commands.push(http("GET /api/me", "").th
 fn App.load_local(mut app: App) {
     app.commands.push(list_invoices(.Local).then("local", ""))
     app.library.purchases.load(.Local, mut app.commands)
+    app.library.closings.load(.Local, mut app.commands)
 }
 
 fn App.unsaved(app: App) -> bool { if app.editor.form is .Some(form) { form.unsaved() } else { false } }
@@ -217,7 +218,10 @@ fn App.handle(mut app: App, e: Event) {
             if app.library.me is .Failed { app.load_account() }
             app.load_local()
             app.library.load_server(mut app.commands)
-            if app.library.user is .Some(_) { app.library.purchases.load(.Server, mut app.commands) }
+            if app.library.user is .Some(_) {
+                app.library.purchases.load(.Server, mut app.commands)
+                app.library.closings.load(.Server, mut app.commands)
+            }
             app.load_papers()
         }
         "close" => { if !app.prompt.busy { app.prompt.dialog = .None } }

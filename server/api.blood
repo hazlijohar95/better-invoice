@@ -49,6 +49,9 @@ enum Route {
     DeletePurchase
     AddPayment
     RemovePayment
+    Closings
+    Close
+    Reopen
     Images
     AddImage
     Image
@@ -85,7 +88,7 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 60] = [
+const ROUTES: [Entry; 63] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -119,6 +122,9 @@ const ROUTES: [Entry; 60] = [
     Entry { method: .Delete, path: "/api/purchases/{id}", route: .DeletePurchase, keys: true },
     Entry { method: .Post, path: "/api/purchases/{id}/events", route: .AddPayment, keys: true },
     Entry { method: .Delete, path: "/api/purchases/{id}/events/{event}", route: .RemovePayment, keys: true },
+    Entry { method: .Get, path: "/api/closings", route: .Closings, keys: true },
+    Entry { method: .Put, path: "/api/closings/{id}", route: .Close, keys: true },
+    Entry { method: .Delete, path: "/api/closings/{id}", route: .Reopen, keys: true },
     Entry { method: .Get, path: "/api/images", route: .Images, keys: true },
     Entry { method: .Post, path: "/api/images", route: .AddImage, keys: true },
     Entry { method: .Get, path: "/api/images/{id}", route: .Image, keys: true },
@@ -299,6 +305,9 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             change_payment(who, id, event.id.clone(), .Some(event.clone()), today)?
         }
         .RemovePayment => change_payment(caller(req)?, id, req.param(1) ?? "", .None, today)?
+        .Closings => json(200, list_closings(caller(req)?)?.known()?)
+        .Close => close_months(caller(req)?, id, today)?
+        .Reopen => reopen_months(caller(req)?, id)?
         .Images => json(200, list_images(caller(req)?)?.known()?)
         .AddImage => {
             let who = caller(req)?

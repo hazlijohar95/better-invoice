@@ -230,7 +230,7 @@ fn App.purchase_form(app: App, form: PurchaseForm) -> str {
     let issues: Vec<invoice.Issue> = []
     for i in all { if form.tried || !i.missing { issues.push(i.clone()) } }
     let new = form.saved is .None
-    let out = ""
+    let out = app.closed_note(if form.saved is .Some(place) { place.storage } else { app.library.target() }, form.purchase.date)
 
     if app.twin_purchase(p) is .Some(twin) && !form.saving {
         out.push(alert("warn", "You may have this one already", "<a href=\"/expenses/${esc(purchase_place(twin).key())}\">${esc(purchase_name(twin))}</a>, ${day_text(twin.date)}, ${money(twin.currency, try twin.total())}"))

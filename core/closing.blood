@@ -1,0 +1,141 @@
+/// Closing a month: what the books said is kept, and stays that way. The documents can still change. What
+/// that does to a closed month is posted in the first one that's open, as a correction. So whoever took over
+/// a closed month never has to look at it again, and the balances still follow from the documents.
+///
+/// Only the entries that were closed are stored. A correction is the difference between those and what the
+/// documents say now, worked out each time like everything else in the books.
+///
+/// The browser and the account each close their own books, and a document goes by those of where it is.
+namespace invoice
+
+/// The entries of the months up to `through` that weren't closed yet, for both ways of counting.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Closing {
+    /// The last month in it, `2026-11`.
+    pub through: str
+    @std.Json(rename: "type")
+    pub storage: Storage
+    pub closed_at: i64
+    pub accrual: Vec<Posting>
+    pub cash: Vec<Posting>
+}
+
+fn Posting.month(p: Posting) -> str { p.day[0..7].clone() }
+
+fn is_after(month: str, last: str) -> bool { std.text.cmp(month, last) is .Greater }
+
+/// The month after this one.
+pub fn month_after(month: str) -> str {
+    let first = std.time.parse_date("$month-01") ?? { return month.clone() }
+    std.time.format_date(std.time.add_months(first, 1))[0..7].clone()
+}
+
+/// The last month that's closed in one place, or "".
+pub fn closed_through(closings: [Closing], storage: Storage) -> str {
+    let out: str = ""
+    for c in closings { if c.storage == storage && is_after(c.through, out) { out = c.through.clone() } }
+    out
+}
+
+/// Why the books can't be closed up to this month, or "". `last` is the last one that's closed.
+pub fn closing_problem(month: str, last: str, today: str) -> str {
+    if month.len() != 7 || !is_day("$month-01") { return "Write the month as YYYY-MM." }
+    if !is_after(month, last) { return "This month is closed already." }
+    if !(std.text.cmp("$month-31", today) is .Less) { return "This month isn't over yet." }
+    ""
+}
+
+/// Closes the months up to `through` in one place, on top of the earlier closings. These are its books for
+/// both ways of counting, as they'd be without any. What comes from the other place isn't in it.
+pub fn close_books(move accrual: Books, move cash: Books, closings: [Closing], storage: Storage, through: str, now: i64) -> Closing {
+    let last = closed_through(closings, storage)
+    Closing {
+        through: through.clone()
+        storage
+        closed_at: now
+        accrual: accrual.keep(closings, .Accrual).of_months(storage, last, through)
+        cash: cash.keep(closings, .Cash).of_months(storage, last, through)
+    }
+}
+
+/// The entries from one place in the months after `last`, up to `through`.
+fn Books.of_months(move b: Books, storage: Storage, last: str, through: str) -> Vec<Posting> {
+    let Books { postings, .. } = move b
+    postings.retain({ p => p.about.storage == storage && is_after(p.month(), last) && !is_after(p.month(), through) })
+    postings.sort_by { x, y => std.text.cmp(x.day, y.day) }
+    postings
+}
+
+/// Names a document in the place it's kept.
+fn Subject.key(s: Subject, storage: Storage) -> str { "${storage.name()}/${document_id(s)}" }
+
+/// What the closed months of one document are off by, in one currency.
+struct Drift { about: Subject, lines: Vec<Line> }
+
+struct Drifts { list: Vec<Drift>, places: std.Map<str, u64> }
+
+/// Adds these lines to what a document is off by, or takes them off it.
+fn Drifts.count(mut d: Drifts, about: Subject, lines: [Line], plus: bool) {
+    let key = "${about.key(about.storage)}:${about.currency}"
+    let at = d.places.lookup(key) ?? d.list.len()
+    if at == d.list.len() {
+        d.list.push(Drift { about: about.clone(), lines: [] })
+        d.places.insert(key, at)
+    }
+    for l in lines {
+        let amount = if plus { l.amount } else { l.amount.neg() }
+        match d.list[at].lines.find_index({ o => o.account == l.account && o.label == l.label }) {
+            .Some(i) => { d.list[at].lines[i].amount = sum(d.list[at].lines[i].amount, amount) }
+            .None => d.list[at].lines.push(Line { account: l.account, label: l.label.clone(), amount })
+        }
+    }
+}
+
+/// These books with the closed months as they were, and what has changed in those since as corrections in
+/// the first open one.
+pub fn Books.keep(move b: Books, closings: [Closing], basis: Basis) -> Books {
+    if closings.is_empty() { return b }
+    let (here, account) = (closed_through(closings, .Local), closed_through(closings, .Server))
+    let Books { postings, findings, currencies } = move b
+    let out = Books { postings: [], findings: move findings, currencies: move currencies }
+    let drifts = Drifts { list: [], places: std.Map.new() }
+    let taken: Set<str> = Set.new<str>()
+    let there: Set<str> = Set.new<str>()
+    for p in postings { let _ = there.insert(p.about.key(p.about.storage)) }
+    for c in closings {
+        let other: Storage = if c.storage is .Local { .Server } else { .Local }
+        let entries = match basis { .Accrual => c.accrual.clone(), .Cash => c.cash.clone() }
+        for p in move entries {
+            // It has moved, and goes by the closings of where it is now.
+            if !there.contains(p.about.key(c.storage)) && there.contains(p.about.key(other)) { continue }
+            drifts.count(p.about, p.lines, false)
+            let _ = taken.insert("${c.storage.name()}/${p.id}")
+            out.know(p.about)
+            out.postings.push(p)
+        }
+    }
+    for p in move postings {
+        if !is_after(p.month(), if p.about.storage is .Local { here.clone() } else { account.clone() }) {
+            drifts.count(p.about, p.lines, true)
+            continue
+        }
+        // It was in a closed month before its day was changed, and the entry there has its id.
+        let id = p.id.clone()
+        let n: u64 = 2
+        while taken.contains("${p.about.storage.name()}/$id") {
+            id = "${p.id}:$n"
+            n += 1
+        }
+        p.id = id
+        out.postings.push(p)
+    }
+    for d in drifts.list {
+        let lines = debits_first(d.lines)
+        if lines.is_empty() { continue }
+        let closed = if d.about.storage is .Local { here.clone() } else { account.clone() }
+        out.postings.push(Posting { id: "${document_id(d.about)}/correction:$closed:${d.about.currency}", day: "${month_after(closed)}-01", cause: .Corrected, about: d.about.clone(), lines: move lines })
+    }
+    out.sort()
+    out
+}

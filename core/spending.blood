@@ -37,7 +37,7 @@ fn largest_first(mut shares: Vec<Share>) {
 pub fn Books.spending(b: Books, currency: str, period: str) -> Spending {
     let out = Spending {}
     for p in b.postings {
-        if !(p.about.side is .Purchase) || p.about.currency != currency || !p.is_in(period) { continue }
+        if !(p.about.kind is .Purchase) || p.about.currency != currency || !p.is_in(period) { continue }
         for l in p.lines {
             if l.account is .Claimable { out.claimable = sum(out.claimable, l.amount) }
             if !(l.account is .Expenses) && !(l.account is .Returns) { continue }

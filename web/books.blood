@@ -16,6 +16,11 @@ pub struct Ledger {
 const MOST_FINDINGS: u64 = 3
 
 fn App.on_books(mut app: App, e: Event) {
+    match e.name {
+        "books.close" | "books.reopen" => return app.ask_closing(e)
+        "books.closed" | "books.reopened" => return app.on_closing(e)
+        _ => {}
+    }
     app.ledger.page = 0
     match e.name {
         "books.basis" => {
@@ -57,31 +62,31 @@ fn App.books_period(app: App, months: [str]) -> str {
 fn period_text(period: str) -> str { if period.is_empty() { "All time" } else { month_text(period) } }
 
 /// Everything that's saved, in double entry.
-fn App.books(app: App, basis: invoice.Basis) -> invoice.Books { invoice.Books.of(app.library.records(), app.library.purchases.all(), basis) }
+fn App.books(app: App, basis: invoice.Basis) -> invoice.Books { invoice.Books.of(app.library.records(), app.library.purchases.all(), basis).keep(app.library.closings.rows, basis) }
 
 /// Where the document that an entry is about is written.
 fn address_of(s: invoice.Subject) -> str {
     let key = Place { storage: s.storage, id: s.id.clone() }.key()
-    if s.side is .Purchase { "/expenses/$key" } else { "/edit/$key" }
+    if s.kind is .Purchase { "/expenses/$key" } else { "/edit/$key" }
 }
 
 fn App.export_books(mut app: App) {
-    if !app.library.records_settled() || !app.library.purchases_settled() { return app.bad("Still loading", "Try again once everything is here.") }
+    if !app.library.books_settled() { return app.bad("Still loading", "Try again once everything is here.") }
     let b = app.books(app.ledger.basis)
     let currency = app.books_currency(b)
     let months = b.months(currency)
     if months.is_empty() { return app.bad("Nothing to export yet", "Entries follow from your invoices, expenses and payments.") }
     let period = app.books_period(months)
     let part: str = if period.is_empty() { "all" } else { period }
-    app.commands.push(Command { name: "text", key: "text/csv", value: b.csv(currency, period), tag: "books-$part-${std.text.lower(currency)}-${app.ledger.basis.name()}${when(!app.trouble().is_empty(), "-incomplete")}.csv" })
-    if !app.trouble().is_empty() { app.bad("This file may be incomplete", app.trouble()) }
+    app.commands.push(Command { name: "text", key: "text/csv", value: b.csv(currency, period), tag: "books-$part-${std.text.lower(currency)}-${app.ledger.basis.name()}${when(!app.books_trouble().is_empty(), "-incomplete")}.csv" })
+    if !app.books_trouble().is_empty() { app.bad("This file may be incomplete", app.books_trouble()) }
 }
 
 fn App.books_view(app: App) -> str {
     let out = "<div class=\"page-body books\">"
-    let trouble = app.trouble()
+    let trouble = app.books_trouble()
     if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    if !app.library.records_settled() || !app.library.purchases_settled() {
+    if !app.library.books_settled() {
         out.push("${bones("Loading your books…")}</div>")
         return out
     }
@@ -97,6 +102,7 @@ fn App.books_view(app: App) -> str {
     let currencies = ""
     for c in b.currencies { currencies.push(option(c, c, currency)) }
     out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(months, period))}${picker("currency", "", "Currency", currencies)}<span></span>${segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name())}</div>")
+    out.push(app.closing_view(b, period))
     let accounts = b.accounts(currency, period)
     if accounts.is_empty() {
         out.push("${app.findings_view(b, currency)}${if app.ledger.basis is .Cash { empty("book", "Nothing in ${esc(currency)} has been paid yet", "Entries appear here as payments come in. Choose “When invoiced” to see what you billed and bought.", "") } else { empty("book", "No entries in ${esc(currency)}", "They follow from your invoices, expenses and payments.", "") }}</div>")
@@ -173,7 +179,7 @@ fn App.finding_view(app: App, f: invoice.Finding) -> str {
     let number = esc(f.about.name())
     let party = esc(f.about.party)
     let edit = "<a class=\"button outline xs\" href=\"${esc(address_of(f.about))}\">Edit</a>"
-    if f.about.side is .Purchase {
+    if f.about.kind is .Purchase {
         let pay = button("outline xs", "purchase.events", place.key(), "Payments")
         return match f.doubt {
             .Overpaid => finding_row("$number was paid $amount too much", "$party owes you that. Add the refund once you have it back.", pay)
@@ -190,7 +196,7 @@ fn App.finding_view(app: App, f: invoice.Finding) -> str {
                 .Issued => { return finding_row("$number has no date", "It's left out of the books, with its payments, until it has one.", edit) }
                 .Paid => "A payment on $number"
                 .Refunded => "A refund on $number"
-                .Voided => "The voiding of $number"
+                _ => "The voiding of $number"
             }
             ("$what has no day", "It's left out of the books until it has one.", button("outline xs", "events", place.key(), "Add the day"))
         }
@@ -235,17 +241,24 @@ fn App.postings_view(app: App, b: invoice.Books, currency: str, period: str, acc
     if shown.is_empty() { return "$out<p class=\"note\">Nothing moved in this account in ${period_text(period)}.</p></section>" }
     out.push("<div class=\"table-wrap\"><table class=\"entries\"><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\">Account</th><th scope=\"col\" class=\"number\">Debit</th><th scope=\"col\" class=\"number\">Credit</th></tr></thead>")
     let (start, end) = page_of(shown.len(), app.ledger.page)
-    for i in start..end { out.push(posting_view(b.postings[shown[i]])) }
+    for i in start..end { out.push(app.posting_view(b.postings[shown[i]])) }
     out.push("</table></div>${pager("books.page", start, end, shown.len())}</section>")
     out
 }
 
-fn posting_view(p: invoice.Posting) -> str {
+/// Whether the document an entry is about is still there. A closed month keeps the entries of one that isn't.
+fn App.is_there(app: App, s: invoice.Subject) -> bool {
+    let place = Place { storage: s.storage, id: s.id.clone() }
+    if s.kind is .Purchase { app.library.purchases.find(place) is .Some(_) } else { app.library.find(place) is .Some(_) }
+}
+
+fn App.posting_view(app: App, p: invoice.Posting) -> str {
+    let title = if app.is_there(p.about) { "<a href=\"${esc(address_of(p.about))}\">${esc(p.title())}</a>" } else { "<span>${esc(p.title())}</span>" }
     let span = p.lines.len()
     let out = "<tbody data-id=\"${esc(p.id)}\">"
     for i in 0..span {
         let l = p.lines[i]
-        let first = when(i == 0, "<td rowspan=\"$span\">${day_text(p.day)}</td><th scope=\"rowgroup\" rowspan=\"$span\"><a href=\"${esc(address_of(p.about))}\">${esc(p.title())}</a><small>${esc(p.about.party)}</small></th>")
+        let first = when(i == 0, "<td rowspan=\"$span\">${day_text(p.day)}</td><th scope=\"rowgroup\" rowspan=\"$span\">$title<small>${esc(p.about.party)}</small></th>")
         let amounts = if l.amount.is_negative() { "<td></td>${amount_cell(p.about.currency, l.amount.neg())}" } else { "${amount_cell(p.about.currency, l.amount)}<td></td>" }
         out.push("<tr>$first<td${when(l.amount.is_negative(), " class=\"credit\"")}>${esc(l.name())}</td>$amounts</tr>")
     }

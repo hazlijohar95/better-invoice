@@ -226,6 +226,8 @@ fn App.dialog_view(app: App) -> str {
         }
         .Conflict => app.modal("triangle-alert", "This was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .DropPurchase(place) => app.modal("trash", "Delete expense?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books, with its payments. A document that goes with it stays in the vault.")}${app.about_purchase(place)}", app.actions("danger", "Delete", true))
+        .Close(month) => app.close_dialog(month)
+        .Reopen(month) => app.reopen_dialog(month)
         .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
         .Share(place) => app.share_dialog(place)
         .DropKey(id) => app.drop_key_dialog(id)

@@ -101,6 +101,20 @@ It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with 
 
 `GET /api/purchases` lists them all and `GET /api/purchases/{id}` gives one, each with a `standing` like an invoice's. In the list, `null` stands for one that can't be read. `DELETE /api/purchases/{id}` deletes one for good.
 
+## Close a month
+
+Once someone has filed a month's figures or loaded them into other software, close it. Its entries in the books then stay as they are, whatever changes later:
+
+```sh
+curl -X PUT {origin}/api/closings/2026-11 -H "Authorization: Bearer $KEY"
+```
+
+This closes every month up to that one, for sales and expenses counted by invoice (`accrual`) and by payment (`cash`). The answer has the entries of the months that weren't closed yet. The same request again changes nothing. A month that isn't over can't be closed.
+
+Invoices and purchases can still be changed. What that does to a closed month is an entry in the first open one, with the cause `corrected`. So you never have to load a closed month twice.
+
+`GET /api/closings` lists them all, oldest first. `DELETE /api/closings/{month}` opens the last one again.
+
 ## Share a link
 
 `POST /api/invoices/{id}/link` lets anyone who has its link see an invoice. The answer is the invoice with its `link`, which goes at the end of the address to give to your client:
@@ -115,15 +129,15 @@ They see it as it is at that moment, with whether it's paid, and can download th
 
 ## What changed
 
-`GET /api/changes?after=0` lists what happened to the account's invoices and purchases, oldest first, up to 100 at a time:
+`GET /api/changes?after=0` lists what happened to the account's invoices, purchases and books, oldest first, up to 100 at a time:
 
 ```json
-[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "eventId": "bank-8841" } }]
+[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "month": null, "eventId": "bank-8841" } }]
 ```
 
-`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited` or `purchase.deleted`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
+`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited`, `purchase.deleted`, `books.closed` or `books.reopened`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
 
-A change says which invoice or purchase to read, by its `invoiceId` or `purchaseId`, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
+A change says which invoice or purchase to read, by its `invoiceId` or `purchaseId`, or which `month` was closed or reopened, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
 
 ## Webhooks
 

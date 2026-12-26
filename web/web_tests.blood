@@ -42,12 +42,14 @@ fn started(path: str, account: bool) -> App {
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Acme\"},\"clientDetails\":{\"name\":\"John Doe\"},\"updatedAt\":0}]")
     tell(mut app, "papers", "local", "[]")
     tell(mut app, "purchases", "local", "")
+    tell(mut app, "closings", "local", "[]")
     if account {
         tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}")
         tell(mut app, "server", "1", "")
         tell(mut app, "images.server", "", "[]")
         tell(mut app, "papers", "server/1", "[]")
         tell(mut app, "purchases", "server/1", "[]")
+        tell(mut app, "closings", "server/1", "[]")
     } else {
         tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
     }

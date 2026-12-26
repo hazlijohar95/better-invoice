@@ -386,6 +386,35 @@ test("a purchase keeps every payment that two devices note at once, in Postgres"
   assert.ok(changes.every((c) => c.data.purchaseId === "b" && c.data.invoiceId === null))
 })
 
+test("a month closed by two devices at once is closed once, with everything in it, in Postgres", async () => {
+  assert.equal((await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: { ...valid, invoiceDetails: { serialNumber: "1", date: "2026-11-20" }, items: [{ name: "Work", unitPrice: "100" }] } })).status, 201)
+  assert.equal((await api("ada", "POST", "/invoices/a/events", { id: "p", type: "paid", day: "2026-11-25" })).status, 200)
+  const bill = (amount) => ({ purchase: { vendor: "Ñandú", date: "2026-11-02", currency: "USD", lines: [{ category: "Travel", amount }] } })
+  assert.equal((await api("ada", "PUT", "/purchases/b", bill("40"))).status, 201)
+  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2027-01-02`)
+  const made = await Promise.all([close("2026-11"), close("2026-11")])
+  assert.deepEqual(made.map((r) => r.status).sort(), [200, 201])
+  const [one, other] = await Promise.all(made.map((r) => r.json()))
+  assert.deepEqual(one, other)
+  assert.deepEqual([one.type, one.accrual.map((p) => p.id), one.cash.map((p) => p.id)], ["server", ["purchase:b", "a", "a/p"], ["a/p"]])
+
+  assert.equal((await api("ada", "PUT", "/purchases/b", bill("50"))).status, 200)
+  // An edit that comes in the middle is in it, or corrected later, but never lost.
+  const [closed, edited] = await Promise.all([close("2026-12"), api("ada", "DELETE", "/invoices/a")])
+  assert.deepEqual([closed.status, edited.status], [201, 204])
+  const { accrual } = await closed.json()
+  assert.deepEqual(accrual.find((p) => p.about.id === "b"), {
+    id: "purchase:b/correction:2026-11:USD", day: "2026-12-01", cause: "corrected",
+    about: { id: "b", storage: "server", kind: "purchase", number: "", party: "Ñandú", currency: "USD" },
+    lines: [{ account: "expenses", label: "Travel", amount: "10" }, { account: "payable", label: "", amount: "-10" }],
+  })
+  assert.equal((await api("ada", "DELETE", "/closings/2026-11")).status, 409)
+  assert.equal((await api("ada", "DELETE", "/closings/2026-12")).status, 204)
+  assert.equal((await (await api("ada", "GET", "/closings")).json()).length, 1)
+  const changes = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(changes.filter((c) => c.data.month).map((c) => [c.type, c.data.month]), [["books.closed", "2026-11"], ["books.closed", "2026-12"], ["books.reopened", "2026-12"]])
+})
+
 test("a key can only read, is counted by itself, and stops at once when it's deleted", async () => {
   const { key, secret, use } = await withKey("ada", "read")
   const other = await withKey("ada", "read")

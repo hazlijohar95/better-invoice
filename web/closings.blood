@@ -1,0 +1,176 @@
+/// Closing the books: the months that are closed in this browser and in the account, the line on the books'
+/// screen that says so, and the two dialogs. `invoice.Books.keep` does what it's for.
+namespace web
+
+/// The closings in both places.
+pub struct Closings {
+    pub rows: Vec<invoice.Closing> = []
+    pub local_state: Load = .Waiting
+    pub server_state: Load = .Waiting
+    /// Stored ones that can't be read.
+    pub local_odd: u64 = 0
+    pub server_odd: u64 = 0
+    /// Which request for the account's list counts, and whether it's still on its way.
+    pub turn: u64 = 0
+    pub asked: bool = false
+}
+
+fn Closings.load(mut c: Closings, storage: invoice.Storage, mut out: Vec<Command>) {
+    if storage is .Local {
+        out.push(list_closings(.Local).then("closings", "local"))
+        return
+    }
+    c.turn += 1
+    c.asked = true
+    out.push(list_closings(.Server).then("closings", "server/${c.turn}"))
+}
+
+/// Takes a list. One that failed leaves what's here.
+fn Closings.fill(mut c: Closings, e: Event) {
+    let local = e.key == "local"
+    if !local {
+        if e.key != "server/${c.turn}" || !c.asked { return }
+        c.asked = false
+    }
+    let list = e.read<Vec<Option<invoice.Closing>>>()
+    let state = load_of(list.is_some())
+    if local { c.local_state = state } else { c.server_state = state }
+    let storage: invoice.Storage = if local { .Local } else { .Server }
+    let rows = list ?? { return }
+    c.rows.retain({ x => x.storage != storage })
+    let odd: u64 = 0
+    for each in rows { if each is .Some(found) { c.rows.push(invoice.Closing { storage, ..found.clone() }) } else { odd += 1 } }
+    if local { c.local_odd = odd } else { c.server_odd = odd }
+}
+
+fn Closings.forget(mut c: Closings, storage: invoice.Storage) {
+    c.rows.retain({ x => x.storage != storage })
+    if storage is .Local { c.local_odd = 0 } else {
+        c.server_odd = 0
+        c.server_state = .Waiting
+        c.asked = false
+    }
+}
+
+/// Whether everything the books are worked out from is in, or won't be coming.
+fn Library.books_settled(lib: Library) -> bool {
+    if !lib.records_settled() || !lib.purchases_settled() || lib.closings.local_state is .Waiting { return false }
+    lib.user is .None || !(lib.closings.server_state is .Waiting)
+}
+
+/// Why the books may be wrong, or "".
+fn App.books_trouble(app: App) -> str {
+    let c = app.library.closings
+    let out = app.trouble()
+    if c.local_state is .Failed || c.server_state is .Failed { out.push("Your closed months couldn't be loaded, so they show what your documents say now. ") }
+    if c.local_odd + c.server_odd > 0 { out.push("A closed month can't be read, so it shows what your documents say now. ") }
+    out
+}
+
+/// The last month that's closed where new things are saved, or "".
+fn App.closed(app: App) -> str { invoice.closed_through(app.library.closings.rows, app.library.target()) }
+
+/// The months with entries that would be closed along with this one, newest first.
+fn App.closes(app: App, b: invoice.Books, month: str) -> Vec<str> {
+    let (last, storage) = (app.closed(), app.library.target())
+    let out: Vec<str> = []
+    for n in 0..b.postings.len() {
+        let p = b.postings[b.postings.len() - 1 - n]
+        let m = p.day[0..7].clone()
+        if p.about.storage == storage && std.text.cmp(m, last) is .Greater && !(std.text.cmp(m, month) is .Greater) && !out.contains(m) { out.push(m) }
+    }
+    out
+}
+
+/// The month to offer: the one that's shown, or else the last one that's over. "" when there's nothing in it to close.
+fn App.closable(app: App, b: invoice.Books, period: str) -> str {
+    let month = if invoice.closing_problem(period, app.closed(), app.today).is_empty() { period.clone() } else { month_before(app.today[0..7]) }
+    if !invoice.closing_problem(month, app.closed(), app.today).is_empty() { return "" }
+    let months = app.closes(b, month)
+    if months.is_empty() { "" } else { months[0].clone() }
+}
+
+/// What's closed, and what can be.
+fn App.closing_view(app: App, b: invoice.Books, period: str) -> str {
+    let (last, month) = (app.closed(), app.closable(b, period))
+    if last.is_empty() && month.is_empty() { return "" }
+    let text = if last.is_empty() {
+        "<strong>Done with ${month_text(month)}?</strong><p>Close it, and its figures stay as they are now, whatever you change later.</p>"
+    } else {
+        "<strong>Closed through ${month_text(last)}</strong><p>What changes in those months is posted in ${month_text(invoice.month_after(last))}, as a correction.</p>"
+    }
+    "<section class=\"closing\" aria-label=\"Closed months\">${icon("lock")}<div>$text</div>${when(!last.is_empty(), button("ghost xs", "books.reopen", last, "Reopen"))}${when(!month.is_empty(), button("outline xs", "books.close", month, "Close ${month_text(month)}"))}</section>"
+}
+
+/// Asks to close the books up to this month, or to open the last ones again.
+fn App.ask_closing(mut app: App, e: Event) {
+    if !app.library.books_settled() { return app.bad("Still loading", "Try again once everything is here.") }
+    if !app.books_trouble().is_empty() { return app.bad("Your books aren't complete", app.books_trouble()) }
+    app.prompt.dialog = if e.name == "books.close" { .Close(e.key.clone()) } else { .Reopen(e.key.clone()) }
+}
+
+fn months_text(months: [str]) -> str {
+    if months.len() == 1 { return month_text(months[0]) }
+    "${month_text(months[months.len() - 1])} to ${month_text(months[0])}"
+}
+
+fn App.close_dialog(app: App, month: str) -> str {
+    let b = app.books(app.ledger.basis)
+    let months = app.closes(b, month)
+    let what = if months.is_empty() { month_text(month) } else { months_text(months) }
+    let body = "<p>The figures of $what stay as they are now, in every currency and for both ways of counting. You can still change your invoices and expenses: the difference is posted in ${month_text(invoice.month_after(month))}, as a correction.</p>"
+    if !b.findings.is_empty() { body.push(alert("warn", "${plural(b.findings.len(), "thing", "things")} to put right first", "Your books point ${if b.findings.len() == 1 { "it" } else { "them" }} out. What you put right after closing is a correction.")) }
+    let elsewhere: u64 = 0
+    let storage = app.library.target()
+    for p in b.postings { if p.about.storage != storage && !(std.text.cmp(p.day[0..7], month) is .Greater) { elsewhere += 1 } }
+    if storage is .Server && elsewhere > 0 { body.push(alert("warn", "Not everything is in your account", "${plural(elsewhere, "entry comes", "entries come")} from documents that are only in this browser, and won't be closed. Move those to your account first.")) }
+    app.modal("lock", "Close ${month_text(month)}?", "Do this once you've filed the figures or passed them on.", body, app.actions("", "Close ${month_text(month)}", true))
+}
+
+fn App.reopen_dialog(app: App, month: str) -> str {
+    let before: str = ""
+    for c in app.library.closings.rows { if c.storage == app.library.target() && c.through != month && std.text.cmp(c.through, before) is .Greater { before = c.through.clone() } }
+    let rest: str = if before.is_empty() { "No month stays closed." } else { "Everything through ${month_text(before)} stays closed." }
+    app.modal("lock", "Reopen ${month_text(month)}?", "Its figures follow your documents again.", "${alert("warn", "Its figures may change", "Corrections go back to the months they belong to, so your books may no longer match what you filed or passed on.")}<p>$rest</p>", app.actions("danger", "Reopen", true))
+}
+
+/// What there is to keep of one place's books, up to this month.
+fn App.closing_of(app: App, storage: invoice.Storage, month: str, now: i64) -> invoice.Closing {
+    let (records, purchases) = (app.library.records(), app.library.purchases.all())
+    invoice.close_books(invoice.Books.of(records, purchases, .Accrual), invoice.Books.of(records, purchases, .Cash), app.library.closings.rows, storage, month, now)
+}
+
+/// The month of the open dialog is to be closed.
+fn App.close_books(mut app: App, month: str, now: i64) {
+    let storage = app.library.target()
+    let ask = match storage {
+        .Local => keep_closing(app.closing_of(.Local, month, now), app.closed())
+        .Server => http("PUT /api/closings/$month?today=${app.today}", "")
+    }
+    app.wait_for(ask.then("books.closed", storage.name()))
+}
+
+/// The answer to closing or reopening.
+fn App.on_closing(mut app: App, e: Event) {
+    let storage: invoice.Storage = if e.key == "local" { .Local } else { .Server }
+    if e.name == "books.closed" {
+        let made = e.read<invoice.Closing>()
+        app.on_dropped(e, if made is .Some(c) { "Closed through ${month_text(c.through)}" } else { "Your books are closed" }, "These figures stay as they are.", "Could not close your books")
+        if made is .Some(c) { if !std.slice.any(app.library.closings.rows, { x => x.storage == storage && x.through == c.through }) { app.library.closings.rows.push(c.clone()) } }
+    } else {
+        app.on_dropped(e, "Reopened", "Your books follow your documents again.", "Could not reopen your books")
+        let last = app.closed()
+        if e.ok { app.library.closings.rows.retain({ x => x.storage != storage || x.through != last }) }
+    }
+    // Another tab or device may have done something too.
+    app.library.closings.load(storage, mut app.commands)
+}
+
+/// Says that what's written here belongs to a month that's closed.
+fn App.closed_note(app: App, storage: invoice.Storage, day: str) -> str {
+    if !invoice.is_day(day) { return "" }
+    let last = invoice.closed_through(app.library.closings.rows, storage)
+    if last.is_empty() || std.text.cmp(day[0..7], last) is .Greater { return "" }
+    let month = month_text(day[0..7].clone())
+    alert("", "$month is closed", "If its figures change, the difference is posted in ${month_text(invoice.month_after(last))}, as a correction.")
+}
