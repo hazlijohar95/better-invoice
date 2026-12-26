@@ -14,7 +14,9 @@ fn App.editor_view(app: App) -> str {
     }
     let view: str = match app.editor.view { .Form => "form", .Preview => "preview", .Both => "both" }
     let resumed = when(form.resumed && form.saved is .Some(_) && form.unsaved(), alert("", "Your unsaved changes are back", "They were kept in this browser, and aren't in the saved invoice yet. ${button("outline xs", "draft.delete", form.draft_id(), "Discard them")}"))
-    "<div class=\"editor\" data-view=\"$view\"><div class=\"form-side\">$resumed${app.known_names(form.invoice.invoice_details.currency)}${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Lines", form.lines_view())}${form.extra_fold()}${app.papers_fold(form)}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}${when(!app.editor.undrawn.is_empty(), alert("warn", "Some text can't be printed", app.editor.undrawn_text()))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
+    let details = form.invoice.invoice_details
+    let closed = when(!(details.kind is .Quote), app.closed_note(if form.saved is .Some(place) { place.storage } else { app.library.target() }, details.date))
+    "<div class=\"editor\" data-view=\"$view\"><div class=\"form-side\">$resumed$closed${app.known_names(form.invoice.invoice_details.currency)}${form.theme_bar()}${form.company_fold()}${form.client_fold()}${form.details_fold()}${fold("box", "Lines", form.lines_view())}${form.extra_fold()}${app.papers_fold(form)}</div><div class=\"paper-side\">${when(app.editor.clipped, alert("warn", "Some content doesn't fit", "One part of this invoice is taller than a page, so its end is cut off. Shorten it to show everything."))}${when(!app.editor.undrawn.is_empty(), alert("warn", "Some text can't be printed", app.editor.undrawn_text()))}<div id=\"preview\" data-keep aria-label=\"Invoice preview\"></div></div></div>"
 }
 
 fn App.toolbar(app: App, form: Form) -> str {

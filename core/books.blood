@@ -1,5 +1,6 @@
 /// The books: every invoice, purchase and payment in double entry, worked out from those each time. Nobody
-/// writes them and nothing stores them, so they can't differ from what the documents say.
+/// writes them, so they can't differ from what the documents say. Only the months that someone closed are
+/// stored: `closing.blood` has those.
 ///
 /// What a document puts in each account follows from three things: what it comes to, the money that
 /// moved, and what's owed. A posting is the difference that one event made to that. So every posting
@@ -7,7 +8,8 @@
 namespace invoice
 
 /// When a sale or an expense counts.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
 pub enum Basis {
     /// On the day of its invoice.
     Accrual
@@ -20,7 +22,8 @@ pub fn Basis.name(b: Basis) -> str { match b { .Accrual => "accrual", .Cash => "
 pub fn Basis.parse(name: str) -> Option<Basis> { match name { "accrual" => .Some(.Accrual), "cash" => .Some(.Cash), _ => .None } }
 
 /// The accounts, in the order they're listed. Another program maps them to its own.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
 pub enum BookAccount {
     Bank
     /// What clients owe. Less than zero for what they paid too much.
@@ -58,7 +61,7 @@ pub fn BookAccount.name(a: BookAccount) -> str {
 }
 
 /// An amount in an account: a debit when it's more than zero, and otherwise a credit.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Line {
     pub account: BookAccount
     /// Which tax it is, or which kind of expense.
@@ -71,18 +74,28 @@ fn BookAccount.with(a: BookAccount, label: str) -> str { if label.is_empty() { a
 
 pub fn Line.name(l: Line) -> str { l.account.with(l.label) }
 
-@derive(Copy, Eq)
-pub enum Cause { Issued, Paid, Refunded, Voided }
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Cause {
+    Issued
+    Paid
+    Refunded
+    Voided
+    /// A closed month would be different now.
+    Corrected
+}
 
-/// Whether it's something sold or something bought.
-@derive(Copy, Eq)
-pub enum Side { Sale(Kind), Purchase }
+/// What kind of document an entry can be about.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Source { Invoice, Credit, Purchase }
 
 /// The document that an entry is about.
+@derive(Eq, std.Json)
 pub struct Subject {
     pub id: str
     pub storage: Storage
-    pub side: Side
+    pub kind: Source
     /// "" for a purchase that has none.
     pub number: str
     /// The client or the vendor.
@@ -94,6 +107,7 @@ pub struct Subject {
 pub fn Subject.name(s: Subject) -> str { if s.number.is_empty() { s.party.clone() } else { s.number.clone() } }
 
 /// One entry in the books. Its lines add up to zero.
+@derive(Eq, std.Json)
 pub struct Posting {
     /// `9f2c` for the document itself and `9f2c/bank-8841` for an event on it, with `purchase:` before it
     /// for a purchase, since that and an invoice can have the same id. It stays the same when
@@ -107,17 +121,18 @@ pub struct Posting {
 
 pub fn Posting.title(p: Posting) -> str {
     let name = p.about.name()
-    match p.about.side {
+    if p.cause is .Corrected { return "Correction of $name" }
+    match p.about.kind {
         .Purchase => {
             let what: str = match p.cause { .Issued => "Purchase", .Refunded => "Refund on", _ => "Paid" }
             // Whoever shows it shows the vendor too.
             if p.about.number.is_empty() { if p.cause is .Refunded { "Refund" } else { what } } else { "$what $name" }
         }
-        .Sale(kind) => match p.cause {
-            .Issued => "${kind.title()} $name"
+        kind => match p.cause {
+            .Issued => if kind is .Credit { "${Kind.Credit.title()} $name" } else { "${Kind.Invoice.title()} $name" }
             .Paid => "Payment of $name"
             .Refunded => if kind is .Credit { "Paid back on $name" } else { "Refund of $name" }
-            .Voided => "Voided $name"
+            _ => "Voided $name"
         }
     }
 }
@@ -231,30 +246,37 @@ fn difference(before: [Line], after: [Line]) -> Vec<Line> fails { std.Overflow }
             .None => out.push(Line { amount: change, ..l.clone() })
         }
     }
-    // The debits come first.
-    let sorted = [l.clone() for l in out if l.amount.is_positive()]
-    for l in out { if l.amount.is_negative() { sorted.push(l.clone()) } }
-    sorted
+    debits_first(out)
+}
+
+/// Without the lines that come to nothing.
+fn debits_first(lines: [Line]) -> Vec<Line> {
+    let out = [l.clone() for l in lines if l.amount.is_positive()]
+    for l in lines { if l.amount.is_negative() { out.push(l.clone()) } }
+    out
 }
 
 fn Record.subject(r: Record) -> Subject {
     let d = r.invoice_fields.invoice_details
-    Subject { id: r.id.clone(), storage: r.storage, side: .Sale(d.kind), number: r.invoice_fields.short_number(), party: r.invoice_fields.client_details.name.trim(), currency: std.text.upper(d.currency.trim()) }
+    Subject { id: r.id.clone(), storage: r.storage, kind: if d.kind is .Credit { .Credit } else { .Invoice }, number: r.invoice_fields.short_number(), party: r.invoice_fields.client_details.name.trim(), currency: std.text.upper(d.currency.trim()) }
 }
 
 fn Purchase.subject(p: Purchase) -> Subject {
-    Subject { id: p.id.clone(), storage: p.storage, side: .Purchase, number: p.number.clone(), party: p.vendor.clone(), currency: std.text.upper(p.currency.trim()) }
+    Subject { id: p.id.clone(), storage: p.storage, kind: .Purchase, number: p.number.clone(), party: p.vendor.clone(), currency: std.text.upper(p.currency.trim()) }
 }
 
 fn Books.know(mut b: Books, about: Subject) { if !b.currencies.contains(about.currency) { b.currencies.push(about.currency.clone()) } }
 
 fn Books.doubt(mut b: Books, about: Subject, doubt: Doubt, amount: decimal.Decimal) { b.findings.push(Finding { doubt, about: about.clone(), amount }) }
 
+/// What the ids of its entries start with.
+fn document_id(s: Subject) -> str { if s.kind is .Purchase { "purchase:${s.id}" } else { s.id.clone() } }
+
 /// Adds one posting, unless it changes nothing. Gives whether its day is known, without which it can't be.
 fn Books.post(mut b: Books, about: Subject, cause: Cause, event: str, day: str, move lines: Vec<Line>) -> bool {
     if lines.is_empty() { return true }
     if !is_day(day) { return false }
-    let document = if about.side is .Purchase { "purchase:${about.id}" } else { about.id.clone() }
+    let document = document_id(about)
     b.postings.push(Posting { id: if event.is_empty() { move document } else { "$document/$event" }, day: day.clone(), cause, about: about.clone(), lines: move lines })
     true
 }
@@ -269,7 +291,7 @@ struct Ending { money: decimal.Decimal, owed: decimal.Decimal, back: decimal.Dec
 fn Books.follow(mut b: Books, about: Subject, day: str, move worth: Worth, terms: Terms, events: [Event], basis: Basis) -> Option<Ending> fails { std.Overflow } {
     let (moves, _) = terms.count_money(events)
     // Payments of a purchase leave, and what's owed on it is owed to someone else.
-    let bought = about.side is .Purchase
+    let bought = about.kind is .Purchase
     let zero = decimal.Decimal.ZERO
     let end = Ending { money: zero, owed: worth.total, back: zero, void: false }
     let now = worth.lines(basis, about.currency, end.money, end.owed)?
@@ -330,22 +352,36 @@ fn Books.add_purchase(mut b: Books, p: Purchase, basis: Basis) fails { std.Overf
 
 /// Takes out what there is of a document that turned out too large to add up.
 fn Books.leave_out(mut b: Books, about: Subject) {
-    let bought = about.side is .Purchase
-    b.postings.retain({ p => p.about.id != about.id || (p.about.side is .Purchase) != bought })
-    b.findings.retain({ f => f.about.id != about.id || (f.about.side is .Purchase) != bought })
+    let bought = about.kind is .Purchase
+    b.postings.retain({ p => p.about.id != about.id || (p.about.kind is .Purchase) != bought })
+    b.findings.retain({ f => f.about.id != about.id || (f.about.kind is .Purchase) != bought })
     b.doubt(about, .TooLarge, decimal.Decimal.ZERO)
 }
 
-/// The books of all these documents. Quotes aren't in them: nothing is owed for an offer.
+pub fn Books.new() -> Books { Books { postings: [], findings: [], currencies: [] } }
+
+/// Takes in one document. Quotes don't count: nothing is owed for an offer.
+pub fn Books.count(mut b: Books, r: Record, basis: Basis) {
+    if r.invoice_fields.invoice_details.kind is .Quote { return }
+    try { b.add(r, basis)? } catch { std.Overflow { .. } => b.leave_out(r.subject()) }
+}
+
+pub fn Books.count_purchase(mut b: Books, p: Purchase, basis: Basis) {
+    try { b.add_purchase(p, basis)? } catch { std.Overflow { .. } => b.leave_out(p.subject()) }
+}
+
+/// Sorts what was taken in, which everything else here expects.
+fn Books.sort(mut b: Books) {
+    b.postings.sort_by { x, y => std.text.cmp(x.day, y.day) }
+    b.currencies.sort_by { x, y => std.text.cmp(x, y) }
+}
+
+/// The books of all these documents.
 pub fn Books.of(records: [view Record], purchases: [view Purchase], basis: Basis) -> Books {
-    let out = Books { postings: [], findings: [], currencies: [] }
-    for r in records {
-        if r.invoice_fields.invoice_details.kind is .Quote { continue }
-        try { out.add(r, basis)? } catch { std.Overflow { .. } => out.leave_out(r.subject()) }
-    }
-    for p in purchases { try { out.add_purchase(p, basis)? } catch { std.Overflow { .. } => out.leave_out(p.subject()) } }
-    out.postings.sort_by { a, b => std.text.cmp(a.day, b.day) }
-    out.currencies.sort_by { a, b => std.text.cmp(a, b) }
+    let out = Books.new()
+    for r in records { out.count(r, basis) }
+    for p in purchases { out.count_purchase(p, basis) }
+    out.sort()
     out
 }
 

@@ -5,7 +5,7 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 6)
+    const request = indexedDB.open("invoicelygg", 7)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
@@ -18,6 +18,8 @@ function open() {
       for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts", "inv_purchases"]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
+      // The months that were closed, each by the last one in it.
+      if (!db.objectStoreNames.contains("inv_closings")) db.createObjectStore("inv_closings", { keyPath: "through" })
     }
     request.onsuccess = () => {
       // Lets another tab upgrade; the next call here opens it again.
@@ -62,15 +64,15 @@ const run = (store, mode, work) =>
 
 export const all = async (store) => {
   const rows = await run(store, "readonly", (s) => s.getAll())
-  return ["inv_invoices", "inv_documents", "inv_drafts", "inv_purchases"].includes(store) ? rows : rows.map(plain)
+  return ["inv_images", "inv_default_details"].includes(store) ? rows.map(plain) : rows
 }
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
 /** What every store holds, with invoices the app can't read too. Of the drafts only those that `email` may see. */
 export async function everything(email = "") {
-  const [invoices, images, defaultDetails, documents, purchases, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_purchases", "inv_drafts"].map(all))
-  return { invoices, images, defaultDetails, documents, purchases, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
+  const [invoices, images, defaultDetails, documents, purchases, closings, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_purchases", "inv_closings", "inv_drafts"].map(all))
+  return { invoices, images, defaultDetails, documents, purchases, closings, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */
@@ -176,6 +178,28 @@ export const changeEvents = (store, { id, add, remove }) =>
     }
     return () => now
   })
+
+/**
+ * Changes the closings, unless the last closed month isn't `after` any more: another tab has closed or reopened
+ * some since.
+ */
+const changeClosings = (after, work) =>
+  transact("inv_closings", "readwrite", (change, refuse) => {
+    const closings = change.objectStore("inv_closings")
+    closings.getAllKeys().onsuccess = ({ target: { result: months } }) => {
+      if ((months.at(-1) ?? "") !== after) return refuse("Your closed months were changed in another tab. Try again.", "changed")
+      work(closings)
+    }
+  })
+
+/** Keeps a closing on top of the ones up to `after`. */
+export const closeMonths = async ({ after, closing }) => {
+  await changeClosings(after, (closings) => closings.add(closing))
+  return closing
+}
+
+/** Drops the last closing. */
+export const reopenMonths = (through) => changeClosings(through, (closings) => closings.delete(through))
 
 /** What happened to an invoice. Earlier versions kept a status and a time of payment instead. */
 function eventsOf(r) {

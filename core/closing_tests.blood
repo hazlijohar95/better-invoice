@@ -1,0 +1,123 @@
+namespace invoice
+
+/// The books of these in this browser, closed up to this month on top of the earlier closings.
+fn closed(records: [view Record], purchases: [view Purchase], earlier: [Closing], through: str) -> Closing { close_books(Books.of(records, purchases, .Accrual), Books.of(records, purchases, .Cash), earlier, .Local, through, 7) }
+
+/// An invoice of 100 and VAT from November that was paid in December.
+fn autumn() -> Record {
+    let r = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-05", "")])
+    r.invoice_fields.invoice_details.date = "2026-11-20"
+    r
+}
+
+fn total_of(b: Books) -> str { std.text.join([("${a.account.name()} ${a.label} ${a.balance.normalize().to_str()}") for a in b.accounts("USD", "") if !a.balance.is_zero()], ", ") }
+
+fn ids(b: Books) -> Vec<str> { [p.id.clone() for p in b.postings] }
+
+test "a closed month stays as it was, and an edit is a correction in the next one" {
+    let r = autumn()
+    let kept = [closed([r], [], [], "2026-11")]
+    assert kept[0].accrual.len() == 1 && kept[0].cash.is_empty()
+    // Nothing changed, so the books are the same.
+    let live = Books.of([r], [], .Accrual)
+    assert told(live.clone().keep(kept, .Accrual)) == told(live)
+
+    r.invoice_fields.items[0].unit_price = num("150")
+    let now = Books.of([r], [], .Accrual)
+    let books = now.clone().keep(kept, .Accrual)
+    assert told(books) == "11-20 Accounts receivable 110, Tax payable: VAT -10, Sales -100\n12-01 Accounts receivable 55, Tax payable: VAT -5, Sales -50\n12-05 Bank 165, Accounts receivable -165"
+    assert ids(books) == ["r", "r/correction:2026-11:USD", "r/e0"] && books.postings[1].title().starts_with("Correction of ")
+    assert balances(books) && total_of(books) == total_of(now)
+    // It was paid in December, so nothing that was closed counts any differently as cash.
+    let cash = Books.of([r], [], .Cash)
+    assert told(cash.clone().keep(kept, .Cash)) == told(cash)
+}
+
+test "corrections are closed with the month they're in, and aren't made twice" {
+    let r = autumn()
+    let kept: Vec<Closing> = [closed([r], [], [], "2026-11")]
+    r.invoice_fields.items[0].unit_price = num("150")
+    let next = closed([r], [], kept, "2026-12")
+    kept.push(move next)
+    assert closed_through(kept, .Local) == "2026-12" && closed_through(kept, .Server) == "" && kept[1].accrual.len() == 2 && kept[1].cash.len() == 1
+    assert Books.of([r], [], .Accrual).keep(kept, .Accrual).postings.len() == 3
+    // Back to what it was: that's another correction, in January.
+    r.invoice_fields.items[0].unit_price = num("100")
+    for basis in [Basis.Accrual, Basis.Cash] {
+        let books = Books.of([r], [], basis).keep(kept, basis)
+        let last = books.postings[books.postings.len() - 1]
+        assert last.day == "2027-01-01" && last.id == "r/correction:2026-12:USD" && balances(books)
+        assert total_of(books) == total_of(Books.of([r], [], basis))
+    }
+}
+
+test "what's deleted, added late, moved to another month or another currency is corrected too" {
+    let r = autumn()
+    let kept: Vec<Closing> = [closed([r], [], [], "2026-11")]
+    let gone = Books.of([], [], .Accrual).keep(kept, .Accrual)
+    assert told(gone).ends_with("12-01 Tax payable: VAT 10, Sales 100, Accounts receivable -110") && gone.currencies == ["USD"]
+
+    let bill = bought([("Travel", "50", "0")], [])
+    bill.date = "2026-11-28"
+    bill.storage = .Local
+    let late = Books.of([r], [bill], .Accrual).keep(kept, .Accrual)
+    assert told(late).contains("12-01 Expenses: Travel 50, Accounts payable -50") && ids(late)[1] == "purchase:${bill.id}/correction:2026-11:USD"
+
+    // Its entry has moved to an open month, where it can't have the id of the one that was closed. The one
+    // it has there stays the same when more is closed.
+    r.invoice_fields.invoice_details.date = "2027-01-02"
+    let moved = Books.of([r], [], .Accrual).keep(kept, .Accrual)
+    assert ids(moved) == ["r", "r/correction:2026-11:USD", "r:2", "r/e0"] || ids(moved) == ["r", "r/correction:2026-11:USD", "r/e0", "r:2"]
+    assert total_of(moved) == total_of(Books.of([r], [], .Accrual))
+    let further = kept.clone()
+    let next = closed([r], [], kept, "2026-12")
+    further.push(move next)
+    let more = Books.of([r], [], .Accrual).keep(further, .Accrual)
+    assert told(more) == told(moved) && ids(more) == ids(moved)
+
+    r.invoice_fields.invoice_details.date = "2026-11-20"
+    r.invoice_fields.invoice_details.currency = "EUR"
+    let euro = Books.of([r], [], .Accrual).keep(kept, .Accrual)
+    assert euro.currencies == ["EUR", "USD"] && balances(euro) && balance(euro, .Sales) == "0"
+    assert euro.postings[1].id != euro.postings[2].id
+}
+
+test "a document goes by the closings of where it is" {
+    let r = autumn()
+    let kept: Vec<Closing> = [closed([r], [], [], "2026-11")]
+    // The account's own documents aren't closed by the browser.
+    let other = Record { id: "s", storage: .Server, ..autumn() }
+    other.invoice_fields.items[0].unit_price = num("70")
+    let both = Books.of([r, other], [], .Accrual)
+    assert told(both.clone().keep(kept, .Accrual)) == told(both)
+    // Moved to the account, which hasn't closed November, it's open again and counts once.
+    let moved = Record { storage: .Server, ..r.clone() }
+    let books = Books.of([moved], [], .Accrual)
+    assert told(books.clone().keep(kept, .Accrual)) == told(books)
+    // Moved to one that has, it's new there.
+    let theirs = close_books(Books.of([r, other], [], .Accrual), Books.of([r, other], [], .Cash), kept, .Server, "2026-11", 7)
+    assert theirs.accrual.len() == 1 && theirs.accrual[0].id == "s"
+    kept.push(move theirs)
+    assert told(Books.of([other, moved], [], .Accrual).keep(kept, .Accrual)).contains("12-01 Accounts receivable 110, Tax payable: VAT -10, Sales -100")
+}
+
+test "only a month that's over and still open can be closed" {
+    assert closing_problem("2026-11", "2026-10", "2026-12-01").is_empty() && closing_problem("2026-11", "", "2026-12-01").is_empty()
+    for (month, last, today) in [("2026-11", "2026-11", "2026-12-24"), ("2026-11", "2026-12", "2027-02-01"), ("2026-11", "", "2026-11-30"), ("2026-12", "", "2026-11-30"), ("2026-13", "", "2027-12-24"), ("2026", "", "2027-12-24"), ("2026-1é", "", "2027-12-24"), ("", "", "2027-12-24")] {
+        assert !closing_problem(month, last, today).is_empty()
+    }
+    assert month_after("2026-12") == "2027-01"
+}
+
+test "a closing is stored as text and read again" {
+    let bill = bought([("Travel", "50", "5")], [(.Paid, "2026-11-29", "")])
+    bill.date = "2026-11-28"
+    bill.storage = .Local
+    let credit = booked(.Credit, [], [])
+    credit.invoice_fields.invoice_details.date = "2026-11-02"
+    let c = closed([autumn(), credit], [bill], [], "2026-11")
+    let text = std.json.encode(c)
+    assert text.starts_with("{\"through\":\"2026-11\",\"type\":\"local\",\"closedAt\":7,\"accrual\":[{\"id\":\"r\"")
+    let again = std.json.decode<Closing>(text)?
+    assert again.accrual == c.accrual && again.cash == c.cash && c.cash.len() == 1
+}

@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import "fake-indexeddb/auto"
 
-const { all, changeEvents, clear, everything, put, remove, save } = await import("../public/app/store.js")
+const { all, changeEvents, clear, closeMonths, everything, put, remove, reopenMonths, save } = await import("../public/app/store.js")
 
 const STORE = "inv_invoices"
 const saved = (revision, more) => ({ id: "a", revision, ...more })
@@ -48,6 +48,17 @@ test("a purchase is kept like an invoice, with its payments", async () => {
   assert.deepEqual((await everything()).purchases, [saved("2", { vendor: "Best", events: [] })])
 })
 
+test("months are closed on top of each other, and only the last can be opened again", async () => {
+  const closing = (through) => ({ through, accrual: [], cash: [] })
+  assert.deepEqual(await closeMonths({ after: "", closing: closing("2026-10") }), closing("2026-10"))
+  // As a tab does that hasn't seen that one.
+  await assert.rejects(closeMonths({ after: "", closing: closing("2026-11") }), { code: "changed" })
+  await closeMonths({ after: "2026-10", closing: closing("2026-11") })
+  await assert.rejects(reopenMonths("2026-10"), { code: "changed" })
+  await reopenMonths("2026-11")
+  assert.deepEqual((await everything()).closings, [closing("2026-10")])
+})
+
 test("everything here is given, and emptied, together", async () => {
   await save(STORE, { record: saved("1") })
   assert.equal((await everything()).invoices.length, 1)
@@ -57,5 +68,5 @@ test("everything here is given, and emptied, together", async () => {
   assert.deepEqual((await everything("eve@example.com")).drafts.map((d) => d.id), ["b"])
   assert.deepEqual((await everything("ada@example.com")).drafts.map((d) => d.id), ["a", "b"])
   for (const id of ["a", "b"]) await remove("inv_drafts", id)
-  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], purchases: [], drafts: [] })
+  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], purchases: [], closings: [], drafts: [] })
 })

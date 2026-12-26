@@ -1,0 +1,58 @@
+namespace server
+
+fn put_bill(who: str, amount: str) -> u16 needs { sql.Db, Web, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.App } {
+    http.call(.Put, "/api/purchases/a", who, saving(BILL.replace("2026-12-01", "2026-11-05").replace("110.00", amount), "", "")).status
+}
+
+test "a month is closed once, keeps what it said, and is opened again from the last one" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let at = "/api/closings/2026-11?today=2026-12-24"
+        assert put_bill(who, "110.00") == 201
+        let r = http.call(.Put, at, who)
+        assert r.status == 201
+        let made = std.json.decode<invoice.Closing>(body_text(r))?
+        assert made.through == "2026-11" && made.storage is .Server && made.accrual.len() == 1 && made.accrual[0].id == "purchase:a" && made.cash.is_empty()
+        // Its answer may have been lost, so it's asked again.
+        assert http.call(.Put, at, who).status == 200
+        for wrong in ["2026-10?today=2026-12-24", "2026-12?today=2026-12-31", "soon?today=2026-12-24"] { assert http.call(.Put, "/api/closings/$wrong", who).status == 422 }
+
+        // What changed since is in the next one.
+        assert put_bill(who, "120") == 200
+        let next = std.json.decode<invoice.Closing>(body_text(http.call(.Put, "/api/closings/2026-12?today=2027-01-01", who)))?
+        assert next.accrual.len() == 1 && next.accrual[0].cause is .Corrected && next.accrual[0].day == "2026-12-01"
+        let listed = std.json.decode<Vec<Option<invoice.Closing>>>(body_text(http.call(.Get, "/api/closings", who)))?
+        assert listed.len() == 2 && body_text(http.call(.Get, "/api/me/data", who)).contains("\"closings\":[{\"through\":\"2026-11\"")
+
+        assert http.call(.Delete, "/api/closings/2026-11", who).status == 409
+        assert http.call(.Delete, "/api/closings/2026-12", eve).status == 404
+        assert http.call(.Delete, "/api/closings/2026-12", who).status == 204 && http.call(.Delete, "/api/closings/2026-12", who).status == 404
+        assert http.call(.Delete, "/api/closings/2026-11", who).status == 204
+        assert body_text(http.call(.Get, "/api/closings", who)) == "[]"
+
+        let kinds: Vec<str> = []
+        for c in std.json.decode<Vec<invoice.Change>>(body_text(http.call(.Get, "/api/changes", who)))? {
+            if c.data.month is .Some(m) { kinds.push("${c.kind} $m") } else { assert c.data.purchase_id is .Some(_) }
+        }
+        assert kinds == ["books.closed 2026-11", "books.closed 2026-12", "books.reopened 2026-12", "books.reopened 2026-11"]
+
+        assert http.call(.Get, "/api/closings").status == 401 && http.call(.Put, at).status == 401 && http.call(.Delete, at).status == 401
+        assert http.call(.Put, at, signed_in(false, "bob")?).status == 403
+    }
+}
+
+test "books that aren't complete can't be closed, nor what changed on the way" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert put_bill(who, "110.00") == 201
+        let ada = Caller.new(.Session, (who.split("=")[1]).trim())
+        assert store_closing(ada, "2026-11", "{}", 0)? is .Raced
+        assert store_closing(ada, "2026-11", "{}", 2)? is .Done
+        assert http.call(.Delete, "/api/closings/2026-11", who).status == 204
+        assert (try sql"UPDATE purchases SET document = 'x'".exec()).is_ok()
+        assert body_text(http.call(.Put, "/api/closings/2026-11?today=2026-12-24", who)).contains(INCOMPLETE)
+    }
+}

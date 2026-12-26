@@ -22,13 +22,17 @@ A new one is filled in from the vendor's last purchase and from its document in 
 
 ## The books
 
-`core/books.blood` turns the invoices, credit notes, purchases and payments into double-entry postings. They're worked out each time and never stored, so there's no ledger to keep in step: correcting an invoice or a purchase corrects the books. The screen at `/books` shows them and hands them over as CSV.
+`core/books.blood` turns the invoices, credit notes, purchases and payments into double-entry postings. They're worked out each time, so there's no ledger to keep in step: correcting an invoice or a purchase corrects the books. Only closed months are stored. The screen at `/books` shows them and hands them over as CSV.
 
 What a document has in each account follows from what it comes to, the money that moved, and what's owed. A posting is what one event changed in that, so it always balances, what's receivable is what the invoices have left, and what's payable is what the bills have left. When a sale or an expense counts, on its own date or as it's paid, is a choice between two sets of figures from the same documents.
 
-A posting's id is the document's, or the document's and the event's, with `purchase:` before a purchase's. It stays the same when either is edited, so whoever stored it knows what to replace. That also means an edit changes the books of a month that's over: nothing closes a period yet.
+A posting's id is the document's, or the document's and the event's, with `purchase:` before a purchase's. It stays the same when either is edited, so whoever stored it knows what to replace.
 
 Payments and refunds count in the order of their days, not the order they were noted in, both for an invoice's state and in the books. One without a day stays after the one noted before it. Charges from before there were discounts and fees all read as taxes; those that may not be one (`Rate.is_unclear`) count as sales until someone saves the invoice with what they are.
+
+Closing a month (`core/closing.blood`) stores the entries of every month up to it that wasn't closed yet, for both ways of counting. `Books.keep` then shows those instead of what the rules give now. The difference between the two, for each document and currency, is a posting on the first day of the first open month, with `/correction:` and the last closed month in its id. It's worked out like any other until its own month is closed. So a closed month never changes, and all months together always say what the documents say, also when a document is deleted, moved to another day or added late. Only the last closing can be opened again.
+
+The browser and the account each close their own books, since another device sees only the account's. A document goes by the closings of where it is, so one that's moved to the account leaves the browser's closings behind. The server works out an account's closing itself, one document at a time to save memory, and stores it only if `last_change` is still what it was before reading. An account's closings can take 8 MB together, about 7,000 paid invoices (`MAX_CLOSED` in `server/closings.blood`).
 
 What can't be posted, such as a payment without a day, is a `Finding`, which the screen shows with the way to put it right. Like the dashboard, the books count an invoice whether or not it was sent. Unlike it, they keep void and refunded invoices, with the entries that undo them.
 
@@ -80,7 +84,7 @@ The core knows no country's rules. An invoice, and each of its lines, has `exten
 
 ### Changes and webhooks
 
-Each change to an invoice or a purchase is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`. A new way to change either has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
+Each change to an invoice or a purchase, and each closing, is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`, and a month where it starts with `books.`. A new way to change any of them has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
 
 A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
 

@@ -83,12 +83,12 @@ async function take(id: string): Promise<{ hook: Hook; changes: Change[] } | und
 /** Sends one change, signed as https://www.standardwebhooks.com says. Gives what went wrong, or "". */
 async function post(hook: Hook, change: Change): Promise<string> {
 	const { number, kind, documentId, eventId, createdAt } = change;
-	const bought = kind.startsWith("purchase.");
+	const about = kind.startsWith("purchase.") ? "purchaseId" : kind.startsWith("books.") ? "month" : "invoiceId";
 	// The same as `GET /api/changes` gives.
 	const body = JSON.stringify({
 		type: kind,
 		timestamp: new Date(createdAt).toISOString().replace(/\.\d+Z$/, "Z"),
-		data: { number, invoiceId: bought ? null : documentId, purchaseId: bought ? documentId : null, eventId },
+		data: { number, invoiceId: null, purchaseId: null, month: null, eventId, [about]: documentId },
 	});
 	// It stays the same when a change is sent again.
 	const id = `${hook.id}-${number}`;

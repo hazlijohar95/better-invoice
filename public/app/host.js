@@ -4,7 +4,7 @@
 import { describe, documentCommands, dropped, forgetThumbs, pasted, saveBundle, showThumbs } from "./documents.js"
 import { morphChildren } from "./morph.js"
 import { checked, reach, saveFile } from "./net.js"
-import { all, changeEvents, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
+import { all, changeEvents, clear, closeMonths, dayOf, everything, lines, put, remove, reopenMonths, save, withDays } from "./store.js"
 import { syncViewer } from "./viewer.js"
 
 const root = document.getElementById("app")
@@ -81,6 +81,8 @@ const commands = {
   "db.event": async ({ key, value }) => dated(key, await changeEvents(key, JSON.parse(value))),
   "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
+  "db.close": async ({ value }) => JSON.stringify(await closeMonths(JSON.parse(value))),
+  "db.reopen": async ({ value }) => (await reopenMonths(value), ""),
   async "db.clear"() {
     commands.forget({ key: "sample" })
     await clear()

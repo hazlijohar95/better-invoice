@@ -661,6 +661,12 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 
 /* The books */
 
+.closing { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-width: 1px; border-radius: 14px; font-size: 13px; }
+.closing > div { flex: 1; min-width: 0; }
+.closing > .icon { flex: none; width: 18px; height: 18px; color: var(--muted-foreground); }
+.closing > .button { flex: none; }
+.closing strong { font-weight: 500; font-size: 14px; }
+.closing p { color: var(--muted-foreground); }
 .findings { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px 6px; border-radius: 14px; background: color-mix(in oklab, var(--yellow) 9%, transparent); animation: arrive var(--calm) var(--out); }
 .findings h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .findings h2 .icon { color: var(--yellow); }
@@ -1092,6 +1098,9 @@ thead .mark.some input { opacity: 0.45; }
   .page-body, .vault { padding-inline: 14px; }
   .books .dash-controls { flex-wrap: wrap; }
   .books .panel { padding: 14px; }
+  .closing { flex-wrap: wrap; }
+  .closing > div { flex-basis: calc(100% - 30px); }
+  .closing > div + .button { margin-left: 21px; }
   .books :is(th, td) { padding-inline: 8px; }
   .books .accounts :is(th, td) { padding-inline: 6px; white-space: normal; }
   .books .accounts :is(th, td):first-child { padding-left: 0; }

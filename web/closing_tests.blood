@@ -1,0 +1,83 @@
+namespace web
+
+/// The books of an invoice from October and one from November, opened on 24 December.
+fn autumn_books() -> App { with_books([booked("1", "2026-10-05", []), booked("2", "2026-11-05", [])]) }
+
+fn closing_in(app: App) -> LocalClosing fails { std.json.Bad } { std.json.decode<LocalClosing>((asked(app, "db.close") ?? Command { name: "none" }).value)? }
+
+/// Closes the books in this browser up to this month.
+fn close_in(mut app: App, month: str) fails { std.json.Bad } {
+    tell(mut app, "books.close", month, "")
+    tell(mut app, "confirm", "", "")
+    let kept = closing_in(app)?
+    tell(mut app, "books.closed", "local", std.json.encode(kept.closing))
+}
+
+test "a month is closed with the ones before it, and then keeps its figures" {
+    let app = autumn_books()
+    assert app.view().contains("Done with November 2026?") && app.view().contains("data-on=\"books.close\" data-key=\"2026-11\"")
+    // The one that's shown is offered first.
+    tell(mut app, "books.period", "", "2026-10")
+    assert app.view().contains("data-on=\"books.close\" data-key=\"2026-10\"")
+
+    tell(mut app, "books.close", "2026-11", "")
+    assert app.view().contains("Close November 2026?") && app.view().contains("October 2026 to November 2026")
+    tell(mut app, "confirm", "", "")
+    let kept = closing_in(app)?
+    assert kept.after.is_empty() && kept.closing.through == "2026-11" && kept.closing.accrual.len() == 2 && app.prompt.busy
+    tell(mut app, "books.closed", "local", std.json.encode(kept.closing))
+    assert app.prompt.dialog is .None && app.view().contains("Closed through November 2026") && !app.view().contains("data-on=\"books.close\"")
+
+    // An edit from another tab, and what was deleted there.
+    let edited = booked("2", "2026-11-05", [])
+    edited.invoice_fields.items[0].unit_price = dec("200")
+    tell(mut app, "local", "", std.json.encode(edited))
+    tell(mut app, "books.period", "", "2026-12")
+    let page = app.view()
+    assert page.contains("<span>Correction of INV-1</span>") && page.contains("Correction of INV-2</a>")
+    tell(mut app, "go", "/edit/local/2", "")
+    assert app.view().contains("November 2026 is closed") && app.view().contains("posted in December 2026")
+}
+
+test "the last months closed can be opened again" {
+    let app = autumn_books()
+    close_in(mut app, "2026-10")?
+    close_in(mut app, "2026-11")?
+    assert app.view().contains("data-on=\"books.reopen\" data-key=\"2026-11\"")
+    tell(mut app, "books.reopen", "2026-11", "")
+    assert app.view().contains("Everything through October 2026 stays closed")
+    tell(mut app, "confirm", "", "")
+    let ask = asked(app, "db.reopen") ?? { return assert false }
+    assert ask.value == "2026-11"
+    refuse(mut app, "books.reopened", "local", "Try again.")
+    assert app.closed() == "2026-11" && asked(app, "db.all") is .Some(_)
+    tell(mut app, "books.reopened", "local", "")
+    assert app.closed() == "2026-10" && app.view().contains("Closed through October 2026")
+}
+
+test "books that aren't complete can't be closed" {
+    let app = autumn_books()
+    refuse(mut app, "closings", "local", "No answer.")
+    assert app.view().contains("Your closed months couldn't be loaded")
+    tell(mut app, "books.close", "2026-11", "")
+    assert app.prompt.dialog is .None && (asked(app, "toast") ?? { return assert false }).key == "bad"
+}
+
+test "the account closes its own books, and says what's only in this browser" {
+    let app = started("/books", true)
+    let one = invoice.Record { storage: .Server, ..booked("1", "2026-11-05", []) }
+    tell(mut app, "server", "1", std.json.encode(one))
+    tell(mut app, "local", "", std.json.encode(booked("2", "2026-11-06", [])))
+    tell(mut app, "books.close", "2026-11", "")
+    assert app.view().contains("1 entry comes from documents that are only in this browser")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "PUT /api/closings/2026-11?today=2026-12-24"
+    let made = app.closing_of(.Server, "2026-11", 1)
+    tell(mut app, "books.closed", "server", std.json.encode(made))
+    assert app.closed() == "2026-11" && (asked(app, "http") ?? { return assert false }).key == "GET /api/closings"
+    // An answer to an earlier request is out of date.
+    tell(mut app, "closings", "server/1", "[]")
+    assert app.closed() == "2026-11"
+    tell(mut app, "signed-out", "", "")
+    assert app.closed().is_empty()
+}

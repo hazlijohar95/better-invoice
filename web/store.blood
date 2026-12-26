@@ -5,6 +5,7 @@ namespace web
 
 const INVOICES: str = "inv_invoices"
 const PURCHASES: str = "inv_purchases"
+const CLOSINGS: str = "inv_closings"
 const IMAGES: str = "inv_images"
 const DEFAULTS: str = "inv_default_details"
 
@@ -146,6 +147,28 @@ fn delete_invoice(place: Place) -> Command {
     match place.storage {
         .Local => drop_from(INVOICES, place.id)
         .Server => http("DELETE /api/invoices/${place.id}", "")
+    }
+}
+
+fn list_closings(storage: invoice.Storage) -> Command {
+    match storage {
+        .Local => Command { name: "db.all", key: CLOSINGS }
+        .Server => http("GET /api/closings", "")
+    }
+}
+
+/// A closing for this browser to keep, made when the last month that was closed was `after`. It's refused
+/// when that isn't so any more.
+@derive(std.Json)
+struct LocalClosing { after: str, closing: invoice.Closing }
+
+/// The account works out its own closings.
+fn keep_closing(move closing: invoice.Closing, after: str) -> Command { Command { name: "db.close", key: CLOSINGS, value: std.json.encode(LocalClosing { after: after.clone(), closing: move closing }) } }
+
+fn reopen(storage: invoice.Storage, month: str) -> Command {
+    match storage {
+        .Local => Command { name: "db.reopen", key: CLOSINGS, value: month.clone() }
+        .Server => http("DELETE /api/closings/$month", "")
     }
 }
 

@@ -38,6 +38,9 @@ pub enum Dialog {
     Erase(invoice.Storage, str)
     /// Deleting the purchase at this place.
     DropPurchase(Place)
+    /// Closing the books up to this month, and opening the last closed ones again.
+    Close(str)
+    Reopen(str)
     /// The open invoice or purchase was changed somewhere else since it was opened here.
     Conflict
     /// Leaving what's being written for this address, with changes that can be neither saved nor kept.
@@ -259,6 +262,15 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .DropPurchase(place) => {
             let ask = delete_purchase(place).then("purchase.deleted", place.key())
+            app.wait_for(move ask)
+        }
+        .Close(month) => {
+            let month = month.clone()
+            app.close_books(month, e.now)
+        }
+        .Reopen(month) => {
+            let storage = app.library.target()
+            let ask = reopen(storage, month).then("books.reopened", storage.name())
             app.wait_for(move ask)
         }
         .DropDraft(id) => {
