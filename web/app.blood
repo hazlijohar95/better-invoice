@@ -112,6 +112,8 @@ fn place_of(text: str) -> Option<Place> {
 
 fn Place.key(p: Place) -> str { "${p.storage.name()}/${p.id}" }
 
+fn record_place(r: invoice.Record) -> Place { Place { storage: r.storage, id: r.id.clone() } }
+
 fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
 /// Whether the open invoice can be left: it's saved, or its draft can be kept.
@@ -244,9 +246,7 @@ fn App.handle(mut app: App, e: Event) {
             if app.route is .Vault { app.seek() }
         }
         "me" => {
-            app.load_keys()
-            app.load_webhooks()
-            app.load_apps()
+            app.load_settings()
         }
         // They name people that a document may be from.
         "local" | "server" | "defaults" => app.interpret()
@@ -320,9 +320,7 @@ fn App.open(mut app: App, route: Route) {
         return
     }
     if route is .Connect { return }
-    app.load_keys()
-    app.load_webhooks()
-    app.load_apps()
+    app.load_settings()
     if keep { return }
     app.editor.close()
     app.read_open()

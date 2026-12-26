@@ -293,6 +293,5 @@ export async function openVein(canvas, count) {
       gl.uniform1i(light.at("soft"), 1)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     },
-    close: () => gl.getExtension("WEBGL_lose_context")?.loseContext(),
   }
 }

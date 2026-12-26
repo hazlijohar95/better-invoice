@@ -12,7 +12,7 @@ function crc32(bytes) {
 }
 
 /** Gives every file its own name: the second `a.pdf` becomes `a (2).pdf`. */
-export function distinct(names) {
+function distinct(names) {
   const taken = new Set()
   return names.map((name) => {
     const dot = name.lastIndexOf(".")

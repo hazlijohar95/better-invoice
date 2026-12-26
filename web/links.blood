@@ -33,8 +33,7 @@ fn App.on_links(mut app: App, e: Event) -> bool {
 fn App.set_link(mut app: App, method: str) {
     let place = match app.prompt.dialog { .Share(p) => p.clone(), _ => { return } }
     if app.prompt.busy || !(place.storage is .Server) { return }
-    app.prompt.busy = true
-    app.commands.push(http("$method /api/invoices/${place.id}/link", "").then("confirmed", "${if method == "POST" { "share" } else { "unshare" }} ${place.key()}"))
+    app.wait_for(http("$method /api/invoices/${place.id}/link", "").then("confirmed", "${if method == "POST" { "share" } else { "unshare" }} ${place.key()}"))
 }
 
 fn App.share_dialog(app: App, place: Place) -> str {
@@ -55,7 +54,7 @@ fn App.share_dialog(app: App, place: Place) -> str {
 fn App.shared_view(app: App) -> str {
     let brand = "<a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"22\" height=\"22\"><span>Invoice <small>by Better-Accountant</small></span></a>"
     let .Some(r) = app.shared.record else {
-        let main = if app.shared.lost.is_empty() { empty("loader-circle", "Opening…", "", "") } else { empty("file-alert", "There's nothing to show", esc(app.shared.lost), "") }
+        let main = if app.shared.lost.is_empty() { empty("loader-circle", "Opening…", "", "") } else { empty("file-alert", "There's nothing to show", app.shared.lost, "") }
         return "<div class=\"shared\"><header>$brand</header><main data-id=\"shared\">$main</main></div>"
     }
     // Whether it was sent is no news to whoever got it.

@@ -134,7 +134,6 @@ h1 span { display: inline-block; }
 .pipe { height: 34px; margin-bottom: 14px; margin-inline: -2px; border-block: 2px solid rgb(241 231 216 / 55%); position: relative; }
 .pipe::after { content: ""; position: absolute; left: 50%; top: -10px; bottom: -10px; width: 6px; margin-left: -3px; background: var(--bone); transition: rotate 0.35s var(--settle); }
 .open .pipe::after { rotate: 90deg; }
-.pipe::before { content: ""; position: absolute; }
 .valve { display: flex; align-items: center; gap: 14px; margin-top: 8px; font-weight: 700; }
 .valve input { appearance: none; position: relative; width: 56px; height: 30px; border: 2px solid var(--bone); cursor: pointer; }
 .valve input::after { content: ""; position: absolute; inset: 4px auto 4px 4px; width: 18px; background: var(--bone); transition: translate 0.25s var(--settle), background 0.25s; }

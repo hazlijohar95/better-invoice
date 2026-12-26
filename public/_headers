@@ -22,9 +22,6 @@
 /samples/*
   Cache-Control: public, max-age=3600
 
-/social/*
-  Cache-Control: public, max-age=604800
-
 /blogs/*
   Cache-Control: public, max-age=604800
 

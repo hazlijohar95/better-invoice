@@ -1,7 +1,7 @@
 // The vault's files. The app only knows what's written about a document; this file has the
 // documents themselves, and moves them between the disk, this browser and the account.
 
-import { checked, reach, saveFile } from "./net.js"
+import { reach, saveFile } from "./net.js"
 import { drawPage, openPdf, pdfText } from "./pdfs.js"
 import { MOST_TEXT, textOf } from "./texts.js"
 import { all, changeDocuments, dayOf, documentFile, documentText, dropDocuments, findDocuments, putDocument } from "./store.js"
@@ -29,7 +29,7 @@ const dated = (d) => ({ ...d, createdDay: dayOf(d.createdAt) })
 const json = (method, value) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) })
 const bytes = (method, body) => ({ method, headers: { "Content-Type": "application/octet-stream" }, body })
 const asText = (text) => json("PUT", { text: text.toWellFormed() })
-const answer = async (response) => dated(await (await checked(await response)).json())
+const answer = async (response) => dated(await (await response).json())
 
 /** Lets `AT_ONCE` pieces of work go on at a time, first come first served. */
 function lane(size) {
@@ -163,6 +163,9 @@ function forgetThumb(id) {
   shown.delete(id)
 }
 
+/** Lets go of the pictures of all of them. */
+export const forgetThumbs = () => [...shown.keys()].forEach(forgetThumb)
+
 /** Fills in the pictures of this browser's documents, which have no address of their own. */
 export function showThumbs(root) {
   for (const img of root.querySelectorAll("img[data-thumb]:not([src])")) {
@@ -215,7 +218,7 @@ async function send(d) {
 /** The bytes of a document, wherever it is. */
 export async function fileOf(place) {
   const { local, id } = own(place)
-  if (!local) return (await checked(await reach(`/api/documents/${id}/file`))).blob()
+  if (!local) return (await reach(`/api/documents/${id}/file`)).blob()
   const found = await documentFile(id)
   if (!found) throw new Error("This file is no longer in this browser.")
   return found.file
@@ -230,7 +233,7 @@ function sorted(places) {
 /** Makes one change to several documents, and gives them as they are after it. */
 async function edit(places, change) {
   const { there, here } = sorted(places)
-  const changed = there.length ? await (await checked(await reach("/api/documents", json("PUT", { ids: there, edit: change })))).json() : []
+  const changed = there.length ? await (await reach("/api/documents", json("PUT", { ids: there, edit: change }))).json() : []
   if (here.length) changed.push(...(await changeDocuments(here, change)))
   return changed.map(dated)
 }
@@ -238,7 +241,7 @@ async function edit(places, change) {
 /** The text of a document. One that hasn't been read yet is read now, and its text is stored. */
 async function readDocument({ storage, id, format, read }) {
   const local = storage === "local"
-  if (read) return local ? ((await documentText(id)) ?? "") : (await (await checked(await reach(`/api/documents/${id}/text`))).json()).text
+  if (read) return local ? ((await documentText(id)) ?? "") : (await (await reach(`/api/documents/${id}/text`)).json()).text
   const text = await textOf(await fileOf(`${storage}/${id}`), format)
   if (local) await changeDocuments([id], { read: true }, text)
   else await answer(reach(`/api/documents/${id}/text`, asText(text)))
@@ -249,7 +252,7 @@ async function readDocument({ storage, id, format, read }) {
 async function search(searches, signedIn) {
   const found = (await findDocuments(searches)).map((id) => `local/${id}`)
   if (!signedIn) return found
-  const lists = await Promise.all(searches.map(async (words) => (await checked(await reach(`/api/documents/search?${new URLSearchParams({ q: words.join(" ") })}`))).json()))
+  const lists = await Promise.all(searches.map(async (words) => (await reach(`/api/documents/search?${new URLSearchParams({ q: words.join(" ") })}`)).json()))
   return [...found, ...new Set(lists.flatMap(({ ids }) => ids.map((id) => `server/${id}`)))]
 }
 
@@ -272,7 +275,7 @@ async function move(d) {
 
 async function drop(places) {
   const { there, here } = sorted(places)
-  if (there.length) await checked(await reach("/api/documents/delete", json("POST", { ids: there })))
+  if (there.length) await reach("/api/documents/delete", json("POST", { ids: there }))
   if (here.length) await dropDocuments(here)
   here.forEach(forgetThumb)
 }
@@ -299,7 +302,7 @@ export async function saveBundle(file, list, zipName) {
 
 export const documentCommands = {
   "docs.list": async ({ key }) => {
-    const rows = key === "local" ? await all("inv_documents") : await (await checked(await reach("/api/documents"))).json()
+    const rows = key === "local" ? await all("inv_documents") : await (await reach("/api/documents")).json()
     return JSON.stringify(rows.map(dated))
   },
   "docs.send": ({ value }) => uploads(() => send(JSON.parse(value))),

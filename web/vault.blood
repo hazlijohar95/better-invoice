@@ -20,6 +20,20 @@ fn Papers.find(p: Papers, place: Place) -> Option<view invoice.Document> {
     .None
 }
 
+/// All of them, the account's first.
+fn Papers.all(p: Papers) -> Vec<view invoice.Document> {
+    let out: Vec<view invoice.Document> = []
+    for d in p.server {
+        let one: view invoice.Document = d
+        out.push(one)
+    }
+    for d in p.local {
+        let one: view invoice.Document = d
+        out.push(one)
+    }
+    out
+}
+
 fn paper_place(d: invoice.Document) -> Place { Place { storage: d.storage, id: d.id.clone() } }
 
 /// Asks for the documents in one place.
@@ -47,13 +61,19 @@ fn Papers.fill(mut p: Papers, e: Event) {
     }
 }
 
-fn Papers.put(mut p: Papers, d: invoice.Document, mut out: Vec<Command>) {
+/// Shows a document as it is now.
+fn Papers.set(mut p: Papers, d: invoice.Document) {
     let rows = if d.storage is .Local { std.mem.take(mut p.local) } else { std.mem.take(mut p.server) }
     match rows.find_index({ x => x.id == d.id }) {
         .Some(i) => { rows[i] = d.clone() }
         .None => rows.push(d.clone())
     }
     if d.storage is .Local { p.local = move rows } else { p.server = move rows }
+}
+
+/// The same for one that's stored already.
+fn Papers.put(mut p: Papers, d: invoice.Document, mut out: Vec<Command>) {
+    p.set(d)
     // A list that's still on its way was read before this.
     if d.storage is .Server && p.asked { p.load(.Server, mut out) }
 }
@@ -185,9 +205,7 @@ fn VaultFilter.spans(f: VaultFilter, d: invoice.Document) -> bool {
 
 /// Whether what's written about a document has all of these words.
 fn has_words(d: invoice.Document, words: [str]) -> bool {
-    let all = std.text.lower("${d.title} ${d.file_name} ${d.summary} ${d.party} ${d.amount}")
-    for word in words { if !all.contains(word) { return false } }
-    true
+    has_all("${d.title} ${d.file_name} ${d.summary} ${d.party} ${d.amount}", words)
 }
 
 /// Whether the filter lets a document through, apart from the words that are looked for.
@@ -280,15 +298,8 @@ struct Bundle { pdf: str, documents: Vec<Fetched> }
 fn App.papers_shown(app: App) -> Vec<view invoice.Document> {
     let f = app.vault.filter
     let words = invoice.search_words(f.text)
-    let rows: Vec<view invoice.Document> = []
-    for d in app.library.papers.server {
-        let one: view invoice.Document = d
-        if f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) { rows.push(one) }
-    }
-    for d in app.library.papers.local {
-        let one: view invoice.Document = d
-        if f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) { rows.push(one) }
-    }
+    let rows = app.library.papers.all()
+    rows.retain({ d => f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) })
     rows.sort_by { a, b => if f.descending { compare_papers(b, a, f.sort) } else { compare_papers(a, b, f.sort) } }
     rows
 }
@@ -306,12 +317,18 @@ fn App.papers_settled(app: App) -> bool {
     lib.user is .None || !(lib.papers.server_state is .Waiting)
 }
 
+/// Takes back the choice of documents that aren't shown any more. What can't be seen mustn't be deleted
+/// with the rest.
+fn App.unpick_hidden(mut app: App) {
+    if app.vault.chosen.is_empty() { return }
+    let shown = app.keys_shown()
+    app.vault.chosen.retain({ k => shown.contains(k) })
+}
+
 /// Shows the list as the filter now has it.
 fn App.refilter(mut app: App) {
     app.vault.page = 0
-    // What can't be seen mustn't be deleted with the rest.
-    let shown = app.keys_shown()
-    app.vault.chosen.retain({ k => shown.contains(k) })
+    app.unpick_hidden()
     app.commands.push(Command { name: "replace", key: app.vault.filter.address() })
 }
 
@@ -526,10 +543,15 @@ fn App.change_papers(mut app: App, keys: [str], edit: invoice.DocumentEdit) {
         let new = old.clone()
         new.apply(clean)
         if new == old { continue }
-        app.library.papers.put(new, mut app.commands)
+        app.library.papers.set(new)
         changed.push(key.clone())
     }
-    if !changed.is_empty() { app.commands.push(edit_documents(changed, clean).then("vault.edited", "")) }
+    if changed.is_empty() { return }
+    app.unpick_hidden()
+    // A list that's on its way was read before this, so it's asked for again once the change is stored.
+    let late = app.library.papers.asked && changed.any({ k => k.starts_with("server/") })
+    if late { app.library.papers.turn += 1 }
+    app.commands.push(edit_documents(changed, clean).then("vault.edited", when(late, "late")))
 }
 
 /// The open document, like `server/9f2c`, or "".
@@ -584,9 +606,7 @@ fn App.interpret(mut app: App) {
     let text = if app.vault.opened.text is .Some(t) { t.clone() } else { return }
     let names: Set<str> = Set.new<str>()
     for r in app.library.records() { names.insert(r.invoice_fields.client_details.name.clone()) }
-    for storage in [invoice.Storage.Server, invoice.Storage.Local] {
-        for d in app.library.papers.rows(storage) { names.insert(d.party.clone()) }
-    }
+    for d in app.library.papers.all() { names.insert(d.party.clone()) }
     // The client that new invoices used to start with isn't anybody.
     names.remove("John Doe")
     app.vault.opened.says = invoice.Reading.of(text, app.library.defaults.company_details.name, names.items_view())
@@ -607,16 +627,9 @@ fn App.take_text(mut app: App, e: Event) -> Option<str> {
 /// The documents that can be read and haven't been: ones from before there was a search, and ones
 /// whose upload was cut short.
 fn App.unread(app: App) -> Vec<view invoice.Document> {
-    let out: Vec<view invoice.Document> = []
-    for d in app.library.papers.server {
-        let one: view invoice.Document = d
-        if !d.read && d.format.readable() { out.push(one) }
-    }
-    for d in app.library.papers.local {
-        let one: view invoice.Document = d
-        if !d.read && d.format.readable() { out.push(one) }
-    }
-    out
+    let rows = app.library.papers.all()
+    rows.retain({ d => !d.read && d.format.readable() })
+    rows
 }
 
 fn App.read_all(mut app: App) {
@@ -663,16 +676,9 @@ fn App.take_suggestion(mut app: App, which: str) {
 
 /// The documents that go with the invoice `id`.
 fn App.attached(app: App, id: str) -> Vec<view invoice.Document> {
-    let out: Vec<view invoice.Document> = []
-    for d in app.library.papers.server {
-        let one: view invoice.Document = d
-        if d.invoice == id { out.push(one) }
-    }
-    for d in app.library.papers.local {
-        let one: view invoice.Document = d
-        if d.invoice == id { out.push(one) }
-    }
-    out
+    let rows = app.library.papers.all()
+    rows.retain({ d => d.invoice == id })
+    rows
 }
 
 /// Opens the list of documents to attach to the open invoice, and looks for ones that name it.
@@ -822,9 +828,8 @@ fn App.on_vault(mut app: App, e: Event) {
         }
         "vault.edit" => app.edit_paper(e)
         "vault.edited" => {
-            if e.ok { return }
-            app.bad("Your change wasn't saved", e.value)
-            app.load_papers()
+            if !e.ok { app.bad("Your change wasn't saved", e.value) }
+            if !e.ok || e.key == "late" { app.load_papers() }
         }
         "vault.move" => {
             let place = place_of(e.key) ?? { return }

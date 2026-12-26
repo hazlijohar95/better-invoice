@@ -211,7 +211,7 @@ fn plain(value: str) -> str {
 
 /// Runs a tool. What goes wrong in it is told to the AI, which can then do better, and only a key that
 /// doesn't work any more is a failure of the request.
-fn call_tool(who: Caller, may_write: bool, modern: bool, call: Call, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+fn call_tool(who: Caller, may_write: bool, modern: bool, call: Call, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
     let name = call.text(["name"])
     let at = TOOLS.find_index({ t => t.name == name }) ?? { return call.wrong(if name.is_empty() { 400 } else { 200 }, INVALID_PARAMS, "There's no tool named $name.", "") }
     let given = call.param(["arguments"]) ?? std.json.object().finish()
@@ -244,7 +244,7 @@ fn response_text(r: http.Response) -> str {
 }
 
 /// Carries out a tool, and answers as the API would.
-fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno, std.json.Bad, invoice.Unfit } {
+fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno, std.json.Bad, invoice.Unfit } {
     match name {
         "find_invoices" => {
             let wanted = std.json.decode<Wanted>(input)?

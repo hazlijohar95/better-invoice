@@ -69,11 +69,11 @@ fn App.filters(app: App) -> str {
     "<div class=\"filters\"><input type=\"search\" placeholder=\"Search number or client\" aria-label=\"Search number or client\" data-input=\"filter\" data-key=\"text\" value=\"${esc(f.text)}\">${picker("filter", "kind", "Kind", kinds)}${picker("filter", "storage", "Storage", storages)}${picker("filter", "status", "Status", statuses)}<span class=\"range\">${picker("filter", "date", "Which date", dates)}<input type=\"date\" aria-label=\"From\" data-input=\"filter\" data-key=\"from\" value=\"${esc(f.from)}\"><span>to</span><input type=\"date\" aria-label=\"To\" data-input=\"filter\" data-key=\"to\" value=\"${esc(f.to)}\"></span>${when(f.active(), button("ghost", "filter", "clear", "${icon("x")}Clear"))}</div>"
 }
 
-/// The rows of page `n`, or of the last page there is.
-fn page_of(rows: Vec<view invoice.Record>, n: u64) -> (u64, u64) {
-    let last = if rows.is_empty() { 0 } else { (rows.len() - 1) / PAGE }
+/// Which of `count` rows are on page `n`, or of the last page there is.
+fn page_of(count: u64, n: u64) -> (u64, u64) {
+    let last = if count == 0 { 0 } else { (count - 1) / PAGE }
     let start = std.num.min(n, last) * PAGE
-    (start, std.num.min(start + PAGE, rows.len()))
+    (start, std.num.min(start + PAGE, count))
 }
 
 /// Which rows are shown and the buttons to the others, or nothing when they're all there.
@@ -99,7 +99,7 @@ fn App.invoices_view(app: App) -> str {
     if !rows.is_empty() || app.filter.active() { out.push(app.filters()) }
     if !rows.is_empty() {
         out.push("<div class=\"table-wrap invoices\"><table><thead><tr>${app.column("", "Invoice")}${app.column("", "Status")}${app.column("total", "Total")}${app.column("items", "Items")}${app.column("date", "Invoice date")}${app.column("created", "Created")}${app.column("paid", "Paid")}${app.column("", "Storage")}<th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>")
-        let (start, end) = page_of(rows, app.page)
+        let (start, end) = page_of(rows.len(), app.page)
         for i in start..end { out.push(app.row_view(rows[i])) }
         out.push("</tbody></table></div>${pager("page", start, end, rows.len())}")
     } else if !app.library.records_settled() {
@@ -116,7 +116,7 @@ fn App.invoices_view(app: App) -> str {
 fn App.row_view(app: App, r: invoice.Record) -> str {
     let d = r.invoice_fields.invoice_details
     let number = esc(r.invoice_fields.short_number())
-    let key = "${r.storage.name()}/${esc(r.id)}"
+    let key = record_place(r).key()
     let paid = day_text(moved_day(r))
     let name = std.text.lower(d.kind.title())
     let state: invoice.State = .Open
@@ -143,19 +143,18 @@ fn App.find_field(app: App, hint: str) -> str {
 
 /// Every saved invoice, to choose one from. A click on it is `event`.
 fn App.choose_invoice(app: App, event: str) -> str {
-    let rows = app.library.records()
+    let rows = app.library.latest()
     if rows.is_empty() { return empty("versions", if app.library.records_settled() { "No invoices yet" } else { "Loading invoices..." }, "", "") }
     let filter = Filter { text: app.prompt.find.clone() }
     rows.retain({ r => filter.keeps(r, app.today) })
-    rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
     let out = app.find_field("Search number or client")
     if rows.is_empty() { out.push(empty("search", "No invoices match", "", "")) }
     out.push("<ul class=\"import\">")
-    let (start, end) = page_of(rows, app.prompt.page)
+    let (start, end) = page_of(rows.len(), app.prompt.page)
     for i in start..end {
         let r = rows[i]
         let d = r.invoice_fields.invoice_details
-        out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${r.storage.name()}/${esc(r.id)}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
+        out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${esc(record_place(r).key())}\"${when(app.prompt.busy, " disabled")}><strong>${esc(r.invoice_fields.number())}</strong><span>${esc(r.invoice_fields.client_details.name)}</span><span class=\"number\">${money(d.currency, try r.invoice_fields.total())}</span><small>${day_text(d.date)}</small>${storage_badge(r.storage)}</button></li>")
     }
     out.push("</ul>${pager("import.page", start, end, rows.len())}")
     out

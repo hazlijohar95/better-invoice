@@ -1,7 +1,7 @@
 namespace invoice
 
 /// Every currency the picker offers. `symbol` is what the picker shows, `prefix` is what an
-/// amount is written with in English text, and `one` and `many` are the names for amounts in words.
+/// amount is written with in its usual locale, and `one` and `many` are the names for amounts in words.
 pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "AED", symbol: "د.إ", prefix: "AED", one: "UAE dirham", many: "UAE dirhams" },
     Currency { code: "AFN", symbol: "؋", prefix: "AFN", one: "Afghan Afghani", many: "Afghan Afghanis" },
@@ -10,7 +10,7 @@ pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "ANG", symbol: "ƒ", prefix: "ANG", one: "Netherlands Antillean guilder", many: "Netherlands Antillean guilders" },
     Currency { code: "AOA", symbol: "Kz", prefix: "AOA", one: "Angolan kwanza", many: "Angolan kwanzas" },
     Currency { code: "ARS", symbol: "$$", prefix: "ARS", one: "Argentine peso", many: "Argentine pesos" },
-    Currency { code: "AUD", symbol: "$$", prefix: "A$$", one: "Australian dollar", many: "Australian dollars" },
+    Currency { code: "AUD", symbol: "$$", prefix: "$$", one: "Australian dollar", many: "Australian dollars" },
     Currency { code: "AWG", symbol: "ƒ", prefix: "AWG", one: "Aruban florin", many: "Aruban florin" },
     Currency { code: "AZN", symbol: "₼", prefix: "AZN", one: "Azerbaijani manat", many: "Azerbaijani manats" },
     Currency { code: "BAM", symbol: "KM", prefix: "BAM", one: "Bosnia-Herzegovina convertible mark", many: "Bosnia-Herzegovina convertible marks" },
@@ -31,7 +31,7 @@ pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "BYN", symbol: "Br", prefix: "BYN", one: "Belarusian ruble", many: "Belarusian rubles" },
     Currency { code: "BYR", symbol: "Br", prefix: "BYR", one: "Belarusian ruble (2000–2016)", many: "Belarusian rubles (2000–2016)" },
     Currency { code: "BZD", symbol: "BZ$$", prefix: "BZD", one: "Belize dollar", many: "Belize dollars" },
-    Currency { code: "CAD", symbol: "$$", prefix: "CA$$", one: "Canadian dollar", many: "Canadian dollars" },
+    Currency { code: "CAD", symbol: "$$", prefix: "$$", one: "Canadian dollar", many: "Canadian dollars" },
     Currency { code: "CDF", symbol: "FC", prefix: "CDF", one: "Congolese franc", many: "Congolese francs" },
     Currency { code: "CHE", symbol: "CHE", prefix: "CHE", one: "WIR euro", many: "WIR euros" },
     Currency { code: "CHF", symbol: "CHF", prefix: "CHF", one: "Swiss franc", many: "Swiss francs" },
@@ -39,7 +39,7 @@ pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "CLF", symbol: "CLF", prefix: "CLF", one: "Chilean unit of account (UF)", many: "Chilean units of account (UF)" },
     Currency { code: "CLP", symbol: "$$", prefix: "CLP", one: "Chilean peso", many: "Chilean pesos" },
     Currency { code: "CNH", symbol: "¥", prefix: "CNH", one: "Chinese yuan (offshore)", many: "Chinese yuan (offshore)" },
-    Currency { code: "CNY", symbol: "¥", prefix: "CN¥", one: "Chinese yuan", many: "Chinese yuan" },
+    Currency { code: "CNY", symbol: "¥", prefix: "¥", one: "Chinese yuan", many: "Chinese yuan" },
     Currency { code: "COP", symbol: "$$", prefix: "COP", one: "Colombian peso", many: "Colombian pesos" },
     Currency { code: "COU", symbol: "COU", prefix: "COU", one: "Colombian real value unit", many: "Colombian real value units" },
     Currency { code: "CRC", symbol: "₡", prefix: "CRC", one: "Costa Rican colón", many: "Costa Rican colóns" },
@@ -124,7 +124,7 @@ pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "NIO", symbol: "C$$", prefix: "NIO", one: "Nicaraguan córdoba", many: "Nicaraguan córdobas" },
     Currency { code: "NOK", symbol: "kr", prefix: "NOK", one: "Norwegian krone", many: "Norwegian kroner" },
     Currency { code: "NPR", symbol: "₨", prefix: "NPR", one: "Nepalese rupee", many: "Nepalese rupees" },
-    Currency { code: "NZD", symbol: "$$", prefix: "NZ$$", one: "New Zealand dollar", many: "New Zealand dollars" },
+    Currency { code: "NZD", symbol: "$$", prefix: "$$", one: "New Zealand dollar", many: "New Zealand dollars" },
     Currency { code: "OMR", symbol: "﷼", prefix: "OMR", one: "Omani rial", many: "Omani rials" },
     Currency { code: "PAB", symbol: "B/.", prefix: "PAB", one: "Panamanian balboa", many: "Panamanian balboas" },
     Currency { code: "PEN", symbol: "S/.", prefix: "PEN", one: "Peruvian sol", many: "Peruvian soles" },
@@ -143,7 +143,7 @@ pub const CURRENCIES: [Currency; 187] = [
     Currency { code: "SBD", symbol: "$$", prefix: "SBD", one: "Solomon Islands dollar", many: "Solomon Islands dollars" },
     Currency { code: "SCR", symbol: "₨", prefix: "SCR", one: "Seychellois rupee", many: "Seychellois rupees" },
     Currency { code: "SDG", symbol: "ج.س.", prefix: "SDG", one: "Sudanese pound", many: "Sudanese pounds" },
-    Currency { code: "SEK", symbol: "kr", prefix: "SEK", one: "Swedish krona", many: "Swedish kronor" },
+    Currency { code: "SEK", symbol: "kr", prefix: "kr", one: "Swedish krona", many: "Swedish kronor" },
     Currency { code: "SGD", symbol: "S$$", prefix: "SGD", one: "Singapore dollar", many: "Singapore dollars" },
     Currency { code: "SHP", symbol: "£", prefix: "SHP", one: "St. Helena pound", many: "St. Helena pounds" },
     Currency { code: "SLL", symbol: "Le", prefix: "SLL", one: "Sierra Leonean leone (1964—2022)", many: "Sierra Leonean leones (1964—2022)" },

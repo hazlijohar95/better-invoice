@@ -1,0 +1,39 @@
+// Invoices in `store.js`, with an IndexedDB in memory.
+
+import assert from "node:assert/strict"
+import { beforeEach, test } from "node:test"
+import "fake-indexeddb/auto"
+
+const { all, changeEvents, clear, everything, save } = await import("../public/app/store.js")
+
+const STORE = "inv_invoices"
+const saved = (revision, more) => ({ id: "a", revision, ...more })
+
+beforeEach(clear)
+
+test("an edit of an invoice that has changed since is refused, and leaves it as it was", async () => {
+  await save(STORE, { record: saved("1") })
+  await save(STORE, { from: "1", record: saved("2") })
+  // The same save again, after its answer got lost.
+  await save(STORE, { from: "1", record: saved("2") })
+  await assert.rejects(save(STORE, { from: "1", record: saved("3") }), { code: "changed" })
+  await assert.rejects(save(STORE, { from: "1", record: { id: "b", revision: "2" } }), { code: "gone" })
+  assert.deepEqual((await all(STORE)).map((r) => [r.id, r.revision]), [["a", "2"]])
+})
+
+test("an event is added once, survives an edit, and can be taken back", async () => {
+  const paid = { id: "p", type: "paid", day: "2026-12-20" }
+  await save(STORE, { record: saved("1") })
+  await changeEvents(STORE, { id: "a", add: paid })
+  assert.deepEqual((await changeEvents(STORE, { id: "a", add: paid })).events, [paid])
+  assert.deepEqual((await save(STORE, { from: "1", record: saved("2", { events: [] }) })).events, [paid])
+  assert.deepEqual((await changeEvents(STORE, { id: "a", remove: "p" })).events, [])
+  await assert.rejects(changeEvents(STORE, { id: "b", add: paid }), { code: "gone" })
+})
+
+test("everything here is given, and emptied, together", async () => {
+  await save(STORE, { record: saved("1") })
+  assert.equal((await everything()).invoices.length, 1)
+  await clear()
+  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], drafts: [] })
+})

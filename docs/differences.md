@@ -1,0 +1,14 @@
+# Different from Invoicely
+
+- Images are stored in the database, not in R2, and invoices keep theirs when the image is deleted. Links to images on other sites are refused.
+- Nobody sets a status. What happened to an invoice is noted, such as that it was sent or that part of it was paid, and whether it's open, part paid, paid or overdue follows from that. Editing it changes none of this.
+- Quotes and credit notes are written on the same form, each with numbers of its own. A quote can be turned into an invoice, which then refers to it.
+- A tax can be left off a line, or be in the prices already. A line can be free or take money off.
+- Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.
+- There's no analytics or error tracking, and avatars are initials: nothing about a user goes to a third party except Google at sign-in.
+- Shared links show one fixed picture instead of one made per page.
+- Text in PDFs isn't kerned.
+- Hebrew, Arabic, Thai and Korean print, each from a font that's loaded only when an invoice needs it. A long line of Thai can end between two syllables of a word. Hindi and the other Indian scripts don't print right yet, and the editor says so.
+- It has its own name and landing page, and pages start in the light theme.
+
+Invoices, images and default details that Invoicely saved in a browser load as they are, except pictures that were only links to its storage. Accounts and invoices in its Postgres database aren't migrated: the tables are different.

@@ -1,7 +1,7 @@
 // Runs the app, which is written in Blood and built to app.wasm. The app holds all the state and
 // writes all the HTML; this file sends it what happened and carries out what it asks for.
 
-import { describe, documentCommands, dropped, pasted, saveBundle, showThumbs } from "./documents.js"
+import { describe, documentCommands, dropped, forgetThumbs, pasted, saveBundle, showThumbs } from "./documents.js"
 import { morphChildren } from "./morph.js"
 import { checked, reach, saveFile } from "./net.js"
 import { all, changeEvents, clear, dayOf, everything, lines, put, remove, save, withDays } from "./store.js"
@@ -48,7 +48,7 @@ const point = new Intl.NumberFormat().format(1.5).includes(",") ? "," : "."
 
 function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   const now = Date.now()
-  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, noon: new Date(now).setHours(12, 0, 0, 0), today: dayOf(now), point, id: crypto.randomUUID() }))
+  const event = encoder.encode(JSON.stringify({ name, key, value, ok, code, now, today: dayOf(now), point, id: crypto.randomUUID() }))
   const size = withBytes([event], (at, length) => wasm.inv_send(app, at, length)) >>> 0
   if (!size) throw new Error(`The app could not read the event ${name}`)
   const reply = JSON.parse(decoder.decode(read(REPLY, size)))
@@ -80,7 +80,8 @@ const commands = {
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
   async "db.clear"() {
     commands.forget({ key: "sample" })
-    return clear()
+    await clear()
+    forgetThumbs()
   },
   http: request,
   // An address of this site is copied whole.
@@ -147,6 +148,9 @@ async function carryOut(command, pages) {
   if (command.then) send(command.then, { key: command.tag, ...answer })
 }
 
+/** Fills in the days something was made and last used, which depend on where the reader is. */
+const withUse = (x, at, day) => ({ ...x, createdDay: dayOf(x.createdAt), [day]: x[at] ? dayOf(x[at]) : "" })
+
 async function request({ key, value }) {
   const [method, path] = key.split(" ")
   const response = await reach(path, {
@@ -154,13 +158,13 @@ async function request({ key, value }) {
     headers: value ? { "Content-Type": "application/json" } : {},
     body: value || undefined,
   })
-  const text = await (await checked(response)).text()
-  if (key === "GET /api/keys") return JSON.stringify(JSON.parse(text).map((k) => ({ ...k, createdDay: dayOf(k.createdAt), usedDay: k.usedAt ? dayOf(k.usedAt) : "" })))
+  const text = await response.text()
+  if (key === "GET /api/keys") return JSON.stringify(JSON.parse(text).map((k) => withUse(k, "usedAt", "usedDay")))
   if (key === "GET /api/apps") {
     const { address, apps } = JSON.parse(text)
-    return JSON.stringify({ address, apps: apps.map((a) => ({ ...a, createdDay: dayOf(a.createdAt), usedDay: a.usedAt ? dayOf(a.usedAt) : "" })) })
+    return JSON.stringify({ address, apps: apps.map((a) => withUse(a, "usedAt", "usedDay")) })
   }
-  if (key === "GET /api/webhooks") return JSON.stringify(JSON.parse(text).map((w) => ({ ...w, createdDay: dayOf(w.createdAt), sentDay: w.sentAt ? dayOf(w.sentAt) : "" })))
+  if (key === "GET /api/webhooks") return JSON.stringify(JSON.parse(text).map((w) => withUse(w, "sentAt", "sentDay")))
   if (!text || !path.startsWith("/api/invoices")) return text
   const found = JSON.parse(text)
   return Array.isArray(found) ? lines(found) : JSON.stringify(withDays(found))
@@ -219,12 +223,11 @@ async function savePictures(pages, name) {
   for (const [i, svg] of pages.entries()) {
     const picture = new Image()
     picture.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }))
-    await picture.decode()
+    await picture.decode().finally(() => URL.revokeObjectURL(picture.src))
     const canvas = document.createElement("canvas")
     canvas.width = 595 * 3
     canvas.height = 842 * 3
     canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height)
-    URL.revokeObjectURL(picture.src)
     const blob = await new Promise((done) => canvas.toBlob(done, "image/png"))
     if (!blob) throw new Error("This browser could not make the picture.")
     saveFile(blob, pages.length > 1 ? name.replace(/\.png$/, `-${i + 1}.png`) : name)

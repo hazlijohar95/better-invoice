@@ -31,22 +31,12 @@ fn count_of(word: str) -> Option<u64> {
 /// A word without the punctuation around it.
 fn bare(word: str) -> str {
     let marks = "()[]{}:;,.'\"*#|<>"
-    let start: u64 = 0
-    let end = word.len()
-    while start < end && has_byte(marks, word.byte(start)) { start += 1 }
-    while end > start && has_byte(marks, word.byte(end - 1)) { end -= 1 }
-    word[start..end].clone()
+    std.text.trim_bytes(word, { c => has_byte(marks, c) })
 }
 
 fn has_byte(text: str, c: u8) -> bool {
     for i in 0..text.len() { if text.byte(i) == c { return true } }
     false
-}
-
-fn words_of(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for word in line.replace("\t", " ").split(" ") { if !word.is_empty() { out.push(word.clone()) } }
-    out
 }
 
 fn has_any(text: str, parts: [str]) -> bool {
@@ -78,7 +68,7 @@ const MARKS: [(str, str); 30] = [
 fn currency_in(lines: [str]) -> str {
     let found: str = ""
     for line in lines {
-        for word in words_of(line) {
+        for word in std.text.split_whitespace(line) {
             let at: u64 = 0
             while at < word.len() && !is_digit(word.byte(at)) { at += 1 }
             let mark = bare(word[..at])
@@ -126,7 +116,7 @@ fn money_of(word: str) -> Option<decimal.Decimal> {
 
 /// The last amount in `text`. None when it follows other digits, as in `1 234,56`.
 fn last_money(text: str) -> Option<decimal.Decimal> {
-    let words = words_of(text)
+    let words = std.text.split_whitespace(text)
     let at = words.len()
     while at > 0 {
         at -= 1
@@ -161,7 +151,7 @@ fn total_in(lines: [str]) -> (str, str) {
             // In a table the amount may be on a line of its own.
             let digits = false
             for k in 0..rest.len() { if is_digit(rest.byte(k)) { digits = true } }
-            if !digits && i + 1 < lines.len() && words_of(lines[i + 1]).len() <= 3 {
+            if !digits && i + 1 < lines.len() && std.text.split_whitespace(lines[i + 1]).len() <= 3 {
                 from = i + 1
                 rest = lines[from].clone()
             }
@@ -178,9 +168,9 @@ fn total_in(lines: [str]) -> (str, str) {
 
 // Dates
 
-const MONTH_NAMES: [(str, u64); 19] = [
+const MONTH_NAMES: [(str, u64); 20] = [
     ("january", 1), ("february", 2), ("march", 3), ("april", 4), ("may", 5), ("june", 6), ("july", 7), ("august", 8), ("september", 9),
-    ("october", 10), ("november", 11), ("december", 12), ("januari", 1), ("februari", 2), ("mac", 3), ("julai", 7), ("ogos", 8),
+    ("october", 10), ("november", 11), ("december", 12), ("januari", 1), ("februari", 2), ("mac", 3), ("mei", 5), ("julai", 7), ("ogos", 8),
     ("oktober", 10), ("disember", 12),
 ]
 
@@ -232,7 +222,7 @@ fn dated(word: str) -> Option<Dated> {
 
 fn dates_in(line: str) -> Vec<Dated> {
     let words: Vec<str> = []
-    for word in words_of(line.replace(",", " ")) { words.push(bare(word)) }
+    for word in std.text.split_whitespace(line.replace(",", " ")) { words.push(bare(word)) }
     let out: Vec<Dated> = []
     for i in 0..words.len() {
         if dated(words[i]) is .Some(d) { out.push(d) }
@@ -304,7 +294,7 @@ fn party_in(text: str, lines: [str], own: str, known: [str]) -> str {
         if line.len() > 120 { continue }
         // What's before a colon says whose name it is.
         let parts = line.splitn(":", 2)
-        let words = words_of(parts[parts.len() - 1])
+        let words = std.text.split_whitespace(parts[parts.len() - 1])
         let end: u64 = 0
         for i in 1..words.len() {
             let word = std.text.lower(bare(words[i]))
@@ -329,7 +319,7 @@ pub struct Mentions { words: Set<str>, amounts: Vec<decimal.Decimal> }
 pub fn Mentions.of(text: str) -> Mentions {
     let words: Set<str> = Set.new<str>()
     let amounts: Vec<decimal.Decimal> = []
-    for word in words_of(text.replace("\n", " ")) {
+    for word in std.text.split_whitespace(text) {
         if money_of(word) is .Some(m) { amounts.push(m) }
         words.insert(std.text.lower(bare(word)))
     }
@@ -339,7 +329,7 @@ pub fn Mentions.of(text: str) -> Mentions {
 /// The part of an invoice's number that says which it is: `INV-0041` of `Invoice INV-0041`. "" when
 /// that's too short to mean much.
 pub fn Invoice.mark(inv: Invoice) -> str {
-    let words = words_of(inv.number())
+    let words = std.text.split_whitespace(inv.number())
     if words.is_empty() { return "" }
     let mark = std.text.lower(bare(words[words.len() - 1]))
     for i in 0..mark.len() { if is_digit(mark.byte(i)) && mark.len() >= 4 { return mark } }

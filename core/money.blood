@@ -240,29 +240,13 @@ fn written(code: str, amount: decimal.Decimal, decimals: u8) -> str {
     let style = style_of(code)
     let number = joined(p, style)
     let minus: str = if p.negative { style.minus.clone() } else { "" }
-    let prefix: str = if code == "SEK" {
-        "kr"
-    } else if (code == "AUD" || code == "CAD" || code == "NZD") {
-        "$$"
-    } else if code == "CNY" {
-        "¥"
-    } else if Currency.find(code) is .Some(c) {
-        c.prefix.clone()
-    } else {
-        code.clone()
-    }
+    let prefix: str = if Currency.find(code) is .Some(c) { c.prefix.clone() } else { code.clone() }
     if style.after { return "$minus$number\u{a0}$prefix" }
     if code == "CHF" { return if p.negative { "CHF-$number" } else { "CHF\u{a0}$number" } }
     // A name needs a space before the digits; a symbol doesn't.
     let last = if prefix.is_empty() { ' ' } else { prefix.byte(prefix.len() - 1) }
     let gap: str = if std.text.is_ascii_alpha(last) { "\u{a0}" } else { "" }
     "$minus$prefix$gap$number"
-}
-
-/// `USD 1,234.50`: the currency by its code, for figures shown next to other currencies.
-pub fn format_with_code(code: str, amount: decimal.Decimal) -> str {
-    let p = parts_of(amount, decimals_of(code))
-    "${if p.negative { "-" } else { "" }}$code\u{a0}${joined(p, PLAIN)}"
 }
 
 /// `1,234.50`: an amount in this currency without saying so, for where that's said elsewhere.

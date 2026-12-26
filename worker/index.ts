@@ -1,6 +1,6 @@
 // The API's connection to Cloudflare and Neon. The API itself is Blood, in `server/`; `edge/` builds it to
-// `api.wasm`, which calls the functions in `host` below. Everything that isn't /api/ is a file in
-// `public/`, served without running this.
+// `api.wasm`, which calls the functions in `host` below. It also runs for `/.well-known/`, the
+// webhooks' queue and once a day. Everything else is a file in `public/`, served without running this.
 import { env } from "cloudflare:workers";
 import { neon, NeonDbError, type FullQueryResults } from "@neondatabase/serverless";
 import api from "./api.wasm";
@@ -153,7 +153,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 		googleSecret: env.GOOGLE_CLIENT_SECRET ?? "",
 	};
 	await WebAssembly.promising(wasm.cf_handle)(...put(encoder.encode(JSON.stringify(head))), ...put(body));
-	if (!response) return refuse(500, "Error Occured!");
+	if (!response) return refuse(500, "Error Occurred!");
 	const file = response.headers.get(FILE_HEADER);
 	return file === null ? response : withFile(request, response, file);
 }

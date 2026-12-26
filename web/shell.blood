@@ -108,7 +108,7 @@ fn App.bar_actions(app: App) -> str {
     match app.route {
         .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}$create"
         .Invoices => create
-        .Vault => upload_button("", app.library.me is .Waiting)
+        .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
         _ => ""
     }
@@ -149,9 +149,9 @@ fn App.sign_in_address(app: App) -> str {
 
 fn initials(name: str, email: str) -> str {
     let out = ""
-    for word in name.split(" ") {
-        if out.len() >= 2 { break }
-        for c in word.chars() {
+    let words = std.text.split_whitespace(name)
+    for i in 0..std.num.min(words.len(), 2) {
+        for c in words[i].chars() {
             std.text.push_scalar(mut out, c)
             break
         }

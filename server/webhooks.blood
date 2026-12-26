@@ -27,8 +27,7 @@ fn Caller.note(who: Caller, mut b: sql.Batch, kind: invoice.ChangeKind, id: str,
 
 fn tell(rows: [Id]) needs { Webhooks } {
     if rows.is_empty() { return }
-    let ids: Vec<str> = []
-    for row in rows { ids.push(row.id.clone()) }
+    let ids = [row.id.clone() for row in rows]
     Webhooks.deliver(ids)
 }
 
@@ -45,14 +44,9 @@ fn ChangeRow.change(row: ChangeRow) -> invoice.Change {
 
 /// The changes after number `after`, oldest first.
 fn list_changes(who: Caller, after: i64) -> Asked<Vec<invoice.Change>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<ChangeRow>(sql"SELECT number, kind, invoice_id, event_id, created_at FROM changes
-        WHERE user_id = ${who.id()} AND number > $after ORDER BY number LIMIT $MAX_CHANGES")
-    let out = b.run()?
-    let found: Vec<invoice.Change> = []
-    for row in out.rows(rows)? { found.push(row.change()) }
-    Asked { user: out.opt(user)?, found: move found }
+    who.rows<ChangeRow>(sql"SELECT number, kind, invoice_id, event_id, created_at FROM changes
+        WHERE user_id = ${who.id()} AND number > $after ORDER BY number LIMIT $MAX_CHANGES")?
+        .map({ move rows => [row.change() for row in rows] })
 }
 
 @derive(sql.Row)
@@ -73,13 +67,8 @@ fn WebhookRow.webhook(row: WebhookRow) -> invoice.Webhook {
 }
 
 fn list_webhooks(who: Caller) -> Asked<Vec<invoice.Webhook>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<WebhookRow>(sql"SELECT ${sql.frag(WEBHOOK)} FROM webhooks WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-    let out = b.run()?
-    let found: Vec<invoice.Webhook> = []
-    for row in out.rows(rows)? { found.push(row.webhook()) }
-    Asked { user: out.opt(user)?, found: move found }
+    who.rows<WebhookRow>(sql"SELECT ${sql.frag(WEBHOOK)} FROM webhooks WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")?
+        .map({ move rows => [row.webhook() for row in rows] })
 }
 
 /// Adds a webhook, which is told about every change from now on. `.None` when the account has the most
@@ -88,34 +77,22 @@ fn add_webhook(who: Caller, new: invoice.NewWebhook) -> Asked<Option<invoice.Mad
     let id = new_id()?
     // As the Standard Webhooks libraries take it.
     let secret = "whsec_${std.enc.base64_str(std.sys.Random.bytes(SECRET_BYTES)?, .Standard)}"
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.returning_opt<WebhookRow>(sql"INSERT INTO webhooks(id, user_id, url, secret, created_at, received)
+    who.row<WebhookRow>(sql"INSERT INTO webhooks(id, user_id, url, secret, created_at, received)
         SELECT $id, id, ${new.url}, $secret, ${who.now}, last_change FROM users
         WHERE id = ${who.id()} AND (SELECT count(*) FROM webhooks WHERE user_id = ${who.id()}) < ${invoice.MAX_WEBHOOKS.to_i64()}
-        RETURNING ${sql.frag(WEBHOOK)}")
-    let out = b.run()?
-    let made: Option<invoice.MadeWebhook> = if out.opt(row)? is .Some(r) { .Some(invoice.MadeWebhook { webhook: r.webhook(), secret: move secret }) } else { .None }
-    Asked { user: out.opt(user)?, found: move made }
+        RETURNING ${sql.frag(WEBHOOK)}")?
+        .map({ move row => if row is .Some(r) { .Some(invoice.MadeWebhook { webhook: r.webhook(), secret: secret.clone() }) } else { .None } })
 }
 
 /// Tries a webhook again now, and turns it on if it was off. It goes on where it stopped.
 fn retry_webhook(who: Caller, id: str) -> Asked<Option<invoice.Webhook>> needs { sql.Db, Webhooks } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
     // While one is being sent to, its time is left alone.
-    let row = b.returning_opt<WebhookRow>(sql"UPDATE webhooks SET next_at = CASE WHEN failing_since IS NULL THEN next_at ELSE 0 END, failing_since = NULL, problem = ''
-        WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(WEBHOOK)}")
-    let out = b.run()?
-    let found: Option<invoice.Webhook> = if out.opt(row)? is .Some(r) { .Some(r.webhook()) } else { .None }
-    if found is .Some(_) { Webhooks.deliver([id.clone()]) }
-    Asked { user: out.opt(user)?, found: move found }
+    let asked = who.row<WebhookRow>(sql"UPDATE webhooks SET next_at = CASE WHEN failing_since IS NULL THEN next_at ELSE 0 END, failing_since = NULL, problem = ''
+        WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(WEBHOOK)}")?
+    if asked.found is .Some(_) { Webhooks.deliver([id.clone()]) }
+    asked.map({ move row => (move row).map({ move r => r.webhook() }) })
 }
 
 fn delete_webhook(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let gone = b.exec(sql"DELETE FROM webhooks WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+    who.change(sql"DELETE FROM webhooks WHERE user_id = ${who.id()} AND id = $id")?
 }

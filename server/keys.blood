@@ -60,34 +60,21 @@ fn KeyRow.key(row: KeyRow) -> invoice.Key {
 }
 
 fn list_keys(who: Caller) -> Asked<Vec<invoice.Key>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<KeyRow>(sql"SELECT ${sql.frag(KEY)} FROM api_keys WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-    let out = b.run()?
-    let found: Vec<invoice.Key> = []
-    for row in out.rows(rows)? { found.push(row.key()) }
-    Asked { user: out.opt(user)?, found: move found }
+    who.rows<KeyRow>(sql"SELECT ${sql.frag(KEY)} FROM api_keys WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")?
+        .map({ move rows => [row.key() for row in rows] })
 }
 
 /// Makes a key. `.None` when the account has the most it may.
 fn add_key(who: Caller, new: invoice.NewKey) -> Asked<Option<invoice.MadeKey>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
     let secret = "bai_${new.access.name()}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.returning_opt<KeyRow>(sql"INSERT INTO api_keys(id, user_id, hash, name, access, hint, created_at)
+    who.row<KeyRow>(sql"INSERT INTO api_keys(id, user_id, hash, name, access, hint, created_at)
         SELECT $id, id, ${hash_token(secret)}, ${new.name.trim()}, ${new.access.name()}, ${secret[secret.len() - HINT..].clone()}, ${who.now} FROM users
         WHERE id = ${who.id()} AND (SELECT count(*) FROM api_keys WHERE user_id = ${who.id()}) < ${invoice.MAX_KEYS.to_i64()}
-        RETURNING ${sql.frag(KEY)}")
-    let out = b.run()?
-    let made: Option<invoice.MadeKey> = if out.opt(row)? is .Some(r) { .Some(invoice.MadeKey { key: r.key(), secret: move secret }) } else { .None }
-    Asked { user: out.opt(user)?, found: move made }
+        RETURNING ${sql.frag(KEY)}")?
+        .map({ move row => if row is .Some(r) { .Some(invoice.MadeKey { key: r.key(), secret: secret.clone() }) } else { .None } })
 }
 
 fn delete_key(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let gone = b.exec(sql"DELETE FROM api_keys WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+    who.change(sql"DELETE FROM api_keys WHERE user_id = ${who.id()} AND id = $id")?
 }

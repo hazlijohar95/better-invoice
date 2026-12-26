@@ -57,13 +57,7 @@ fn App.on_webhooks(mut app: App, e: Event) -> bool {
         }
         "webhook.delete" => { app.prompt.dialog = .DropWebhook(e.key.clone()) }
         "webhook.deleted" => {
-            app.prompt.busy = false
-            if e.ok {
-                app.prompt.dialog = .None
-                app.good("Webhook deleted", "Nothing more is sent to it.")
-            } else {
-                app.bad("Could not delete the webhook", e.value)
-            }
+            app.on_dropped(e, "Webhook deleted", "Nothing more is sent to it.", "Could not delete the webhook")
             app.load_webhooks()
         }
         _ => return false
@@ -80,13 +74,9 @@ fn App.webhooks_settings(app: App) -> str {
     if !app.webhooks.secret.is_empty() {
         out.push(new_secret("Copy this secret now", "It isn't shown again. Every message is signed with it, so your program can tell that it's from here.", "The secret of your new webhook", app.webhooks.secret, "webhook.copy"))
     }
-    out.push("<div class=\"key-form\">${Input { label: "Address", path: "", value: app.webhooks.url.clone(), placeholder: "https://example.com/invoices", event: "webhook.url", kind: "url" }.view([])}<button type=\"button\" class=\"button\" data-on=\"webhook.add\" data-key=\"\"${when(app.webhooks.busy, " disabled")}>${icon(if app.webhooks.busy { "loader-circle" } else { "plus" })}Add a webhook</button></div>")
-    let rows = match app.webhooks.state {
-        .Waiting => bones("Loading your webhooks")
-        .Failed => setting("Your webhooks couldn't be loaded", "The server didn't answer.", button("outline", "webhooks.load", "", "Retry"))
-        .Ready => std.text.join([webhook_view(w) for w in app.webhooks.list], "")
-    }
-    "${group("Webhooks", about, out)}${when(!rows.is_empty(), group("Your webhooks", "", rows))}"
+    out.push("<div class=\"key-form\">${Input { label: "Address", path: "", value: app.webhooks.url.clone(), placeholder: "https://example.com/invoices", event: "webhook.url", kind: "url" }.view([])}${busy_button("", "webhook.add", "", app.webhooks.busy, "plus", "Add a webhook")}</div>")
+    let rows = [webhook_view(w) for w in app.webhooks.list]
+    "${group("Webhooks", about, out)}${account_list("webhooks", app.webhooks.state, rows)}"
 }
 
 fn webhook_view(w: invoice.Webhook) -> str {

@@ -138,10 +138,10 @@ fn page_content(page: Page, images: [UsedImage], fonts: [UsedFont]) -> str {
                 out.push("BT/F$font ")
                 push_number(mut out, size)
                 out.push(" Tf\n")
+                let said = std.slice.find_index(fonts, { f => f.font == font })
                 for g in glyphs {
                     // The font's table has one character for each glyph. Joined letters share glyphs, so
                     // where that table is wrong the text itself says what's there.
-                    let said = std.slice.find_index(fonts, { f => f.font == font })
                     let differs = said is .Some(at) && (g.char == 0 || (fonts[at].chars.lookup(g.id) ?? 0) != g.char)
                     if differs {
                         out.push("/Span<</ActualText")

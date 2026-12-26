@@ -5,8 +5,10 @@
 	"scripts": {
 		"build": "./scripts/build.sh",
 		"start": "pnpm run build && cf build && vite preview",
+		"tables": "./scripts/tables.sh",
 		"typecheck": "cf workers types && tsc",
-		"test": "node --test --test-force-exit tests/"
+		"test": "node --test --test-force-exit tests/",
+		"check": "blood check && blood test && pnpm typecheck && pnpm run build && pnpm test"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "^2.2.3",

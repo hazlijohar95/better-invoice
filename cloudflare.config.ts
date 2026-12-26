@@ -18,7 +18,7 @@ export default defineConfig({
 		// One address only: sign-in returns to the address it started from, and Google has to know it.
 		workersDev: false,
 		previewUrls: false,
-		// Beside the database: a request makes one trip to it, and the visitor makes one to us.
+		// Beside the database: a request may make several trips to it, and the visitor makes one to us.
 		placement: { region: "aws:ap-southeast-1" },
 		env: {
 			DATABASE_URL: bindings.secret(),

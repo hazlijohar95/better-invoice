@@ -153,14 +153,14 @@ fn App.vault_view(app: App) -> str {
     let papers = app.library.papers
     let rows = app.papers_shown()
     let total = papers.server.len() + papers.local.len()
-    let (start, end) = page_of_papers(rows.len(), v.page)
+    let (start, end) = page_of(rows.len(), v.page)
     let waiting = app.library.me is .Waiting
 
     let out = "<div class=\"vault${when(!v.chosen.is_empty(), " choosing")}\"><div class=\"vault-top\"><p>${app.vault_holds()}</p>"
     if !v.chosen.is_empty() {
         let types = option("", "Set type…", "")
         for (value, name) in invoice.CATEGORIES { types.push(option(value, name, "")) }
-        out.push("<div class=\"vault-chosen\" role=\"toolbar\" aria-label=\"Selected documents\">${picker("vault.type", "", "Set the type of the selected documents", types)}<button type=\"button\" class=\"button secondary\" data-on=\"vault.save\" data-key=\"\"${when(v.saving, " disabled")}>${icon(if v.saving { "loader-circle" } else { "download" })}Download</button>${button("secondary", "vault.delete", "", "${icon("trash")}Delete")}${icon_button("ghost", "vault.unpick", "", "x", "Clear the selection")}</div>")
+        out.push("<div class=\"vault-chosen\" role=\"toolbar\" aria-label=\"Selected documents\">${picker("vault.type", "", "Set the type of the selected documents", types)}${busy_button("secondary", "vault.save", "", v.saving, "download", "Download")}${button("secondary", "vault.delete", "", "${icon("trash")}Delete")}${icon_button("ghost", "vault.unpick", "", "x", "Clear the selection")}</div>")
     }
     out.push("</div><section class=\"vault-panel\">")
     if papers.server_state is .Failed || app.library.me is .Failed {
@@ -192,7 +192,7 @@ fn App.vault_view(app: App) -> str {
     } else if v.filter.narrows() {
         out.push(empty("search", "No results found", "No document matches these filters.", button("secondary", "vault.unfilter", "clear", "${icon("refresh-cw")}Reset Filters")))
     } else {
-        out.push(blank(vault_art(), "Your vault is empty", "Keep receipts, statements and contracts beside your invoices. Drop files anywhere on this page, or choose them.", upload_button("", waiting)))
+        out.push(blank(vault_art(), "Your vault is empty", "Keep receipts, statements and contracts beside your invoices. Drop files anywhere on this page, or choose them.", upload_button(waiting)))
     }
     out.push("</section></div>")
     out
@@ -204,12 +204,6 @@ fn App.drop_view(app: App) -> str {
     "<div class=\"vault-drop\" aria-hidden=\"true\">${icon("file-plus")}<strong>$hint</strong></div><div class=\"vault-progress\" role=\"status\">${app.vault.progress()}</div>"
 }
 
-fn page_of_papers(count: u64, n: u64) -> (u64, u64) {
-    let last = if count == 0 { 0 } else { (count - 1) / PAGE }
-    let start = std.num.min(n, last) * PAGE
-    (start, std.num.min(start + PAGE, count))
-}
-
 fn Vault.progress(v: Vault) -> str {
     let n: u64 = 0
     for s in v.sending { if s.problem.is_empty() { n += 1 } }
@@ -217,8 +211,8 @@ fn Vault.progress(v: Vault) -> str {
     when(v.reading > 0, "<p>${icon("eye-scanner")}Reading ${plural(v.reading, "document", "documents")}…</p>")
 }
 
-fn upload_button(look: str, waiting: bool) -> str {
-    "<label class=\"button $look${when(waiting, " waiting")}\">${icon("upload")}Upload Document<input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload documents\"${when(waiting, " disabled")}></label>"
+fn upload_button(waiting: bool) -> str {
+    "<label class=\"button${when(waiting, " waiting")}\">${icon("upload")}Upload Document<input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload documents\"${when(waiting, " disabled")}></label>"
 }
 
 /// How much is in the vault, and how much of the account's room it takes.
@@ -298,14 +292,14 @@ fn App.paper_invoice(app: App, d: invoice.Document) -> str {
     if !d.invoice.is_empty() {
         let name: str = "An invoice that isn't here"
         for i in 0..rows.len() {
-            if rows[i].id == d.invoice { name = "<a href=\"/edit/${rows[i].storage.name()}/${esc(rows[i].id)}\">${esc(rows[i].invoice_fields.number())}</a>" }
+            if rows[i].id == d.invoice { name = "<a href=\"/edit/${esc(record_place(rows[i]).key())}\">${esc(rows[i].invoice_fields.number())}</a>" }
         }
         return "<div class=\"attached\">${icon("versions")}<span>$name</span>${icon_button("ghost", "vault.detach", paper_place(d).key(), "x", "Detach from the invoice")}</div>"
     }
     let out = ""
     if app.vault.opened.key == paper_place(d).key() {
         for r in app.likely_invoices() {
-            out.push(button("suggestion", "vault.link", "${r.storage.name()}/${r.id}", "${icon("versions")}<span>Attach to ${esc(r.invoice_fields.number())}, ${esc(r.invoice_fields.client_details.name)}</span>"))
+            out.push(button("suggestion", "vault.link", record_place(r).key(), "${icon("versions")}<span>Attach to ${esc(r.invoice_fields.number())}, ${esc(r.invoice_fields.client_details.name)}</span>"))
         }
     }
     if rows.is_empty() { "<small>No invoices yet</small>" } else { "$out${button("outline", "vault.linking", "", "${icon("versions")}Choose an invoice…")}" }
@@ -324,7 +318,7 @@ fn App.papers_fold(app: App, form: Form) -> str {
     if rows.is_empty() { out.push("<small>${if app.papers_settled() { "Drop files here, or choose from your vault." } else { "Loading documents…" }}</small>") }
     out.push(button("outline", "vault.choose", "", "${icon("plus")}Attach from vault"))
     if !rows.is_empty() {
-        out.push("<button type=\"button\" class=\"button outline\" data-on=\"download-bundle\"${when(app.vault.saving, " disabled")}>${icon(if app.vault.saving { "loader-circle" } else { "download" })}Download with ${plural(rows.len(), "document", "documents")}</button>")
+        out.push(busy_button("outline", "download-bundle", "", app.vault.saving, "download", "Download with ${plural(rows.len(), "document", "documents")}"))
     }
     fold("vault", "Documents", out)
 }
@@ -348,20 +342,18 @@ fn App.attach_view(app: App, place: Place) -> str {
     let likely = ""
     let rest = ""
     let count: u64 = 0
-    for storage in [invoice.Storage.Server, invoice.Storage.Local] {
-        for d in papers.rows(storage) {
-            let key = paper_place(d).key()
-            if d.invoice == place.id || !has_words(d, words) { continue }
-            let match_found = app.prompt.matches.contains(key)
-            // The likely ones always show. The search finds the rest.
-            if !match_found {
-                count += 1
-                if count > PAGE { continue }
-            }
-            let mark = if match_found { badge("green", "Mentions this invoice") } else { when(!d.invoice.is_empty(), badge("yellow", "On another invoice")) }
-            let row = "<li><button type=\"button\" data-on=\"vault.attach\" data-key=\"${esc(key)}\"><strong>${esc(d.name())}</strong><span>${paper_line(d)}</span>$mark</button></li>"
-            if match_found { likely.push(row) } else { rest.push(row) }
+    for d in papers.all() {
+        let key = paper_place(d).key()
+        if d.invoice == place.id || !has_words(d, words) { continue }
+        let match_found = app.prompt.matches.contains(key)
+        // The likely ones always show. The search finds the rest.
+        if !match_found {
+            count += 1
+            if count > PAGE { continue }
         }
+        let mark = if match_found { badge("green", "Mentions this invoice") } else { when(!d.invoice.is_empty(), badge("yellow", "On another invoice")) }
+        let row = "<li><button type=\"button\" data-on=\"vault.attach\" data-key=\"${esc(key)}\"><strong>${esc(d.name())}</strong><span>${paper_line(d)}</span>$mark</button></li>"
+        if match_found { likely.push(row) } else { rest.push(row) }
     }
     let out = app.find_field("Search documents")
     if likely.is_empty() && rest.is_empty() { out.push(empty("search", "No documents to attach", "", "")) }
@@ -382,7 +374,7 @@ fn App.paper_view(app: App, place: Place) -> str {
         return empty("file-ban", "Document not found", "It may have been deleted, or it's in another account or browser.", back)
     }
     let key = esc(place.key())
-    let save = "<button type=\"button\" class=\"button secondary\" data-on=\"vault.save\" data-key=\"$key\"${when(app.vault.saving, " disabled")}>${icon(if app.vault.saving { "loader-circle" } else { "download" })}Download</button>"
+    let save = busy_button("secondary", "vault.save", place.key(), app.vault.saving, "download", "Download")
 
     let viewer = "<div class=\"viewer\" data-keep data-id=\"$key\" data-viewer=\"$key\" data-format=\"${d.format.name()}\" data-name=\"${esc(d.file_name)}\"><div class=\"viewer-tools\"><div data-zoom hidden>${tool("Zoom in", "in", "plus")}${tool("Fit to width", "fit", "maximize")}${tool("Zoom out", "out", "minus")}</div><div data-pages hidden>${tool("Previous page", "previous", "arrow-up")}<output></output>${tool("Next page", "next", "arrow-down")}</div></div><div class=\"viewer-body\" tabindex=\"0\" role=\"region\" aria-label=\"Preview\"></div><div class=\"viewer-wait\">${icon("loader-circle")}</div><div class=\"viewer-none\" hidden>${file_icon(d)}<p></p>${button("", "vault.save", place.key(), "${icon("download")}Download")}</div></div>"
 

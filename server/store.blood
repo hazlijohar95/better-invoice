@@ -84,6 +84,41 @@ fn Caller.ask(who: Caller, mut b: sql.Batch) -> sql.OptSlot<User> {
 /// nothing was changed.
 struct Asked<T> { user: Option<User>, found: T }
 
+/// The id of who asked, or "" when nobody did.
+fn Asked.owner<T>(asked: Asked<T>) -> str { if asked.user is .Some(u) { u.id.clone() } else { "" } }
+
+fn Asked.map<T, U>(move asked: Asked<T>, f: (move T) -> U) -> Asked<U> {
+    let Asked { user, found } = move asked
+    Asked { user: move user, found: f(move found) }
+}
+
+/// Runs one query on a person's data, and gives its rows. It may also be a change with `RETURNING`.
+fn Caller.rows<T: sql.Row>(who: Caller, q: sql.Query) -> Asked<Vec<T>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let rows = b.returning_all<T>(q)
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.rows(rows)? }
+}
+
+/// The same, for a query that gives one row at most.
+fn Caller.row<T: sql.Row>(who: Caller, q: sql.Query) -> Asked<Option<T>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let row = b.returning_opt<T>(q)
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
+/// The same, for a change. Gives whether it changed anything.
+fn Caller.change(who: Caller, q: sql.Query) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let done = b.exec(q)
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(done)? > 0 }
+}
+
 fn find_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let user = who.ask(mut b)
@@ -93,11 +128,7 @@ fn find_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
 
 fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let value: i64 = if syncs { 1 } else { 0 }
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let set = b.exec(sql"UPDATE users SET syncs = $value WHERE id = ${who.id()}")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.exec(set)? > 0 }
+    who.change(sql"UPDATE users SET syncs = $value WHERE id = ${who.id()}")?
 }
 
 @derive(sql.Row, std.Json)
@@ -128,8 +159,6 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let events = b.query_all<EventRow>(who.events())
     let papers = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let out = b.run()?
-    let documents: Vec<invoice.Document> = []
-    for row in out.rows(papers)? { documents.push(row.document()) }
     let found: Vec<invoice.Record> = []
     let unreadable: Vec<Kept> = []
     let happened = by_invoice(out.rows(events)?)
@@ -138,10 +167,9 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
         if row.record(events) is .Some(r) { found.push(r.clone()) } else { unreadable.push(Kept { row: row.clone(), events: move events }) }
     }
     let owner = out.opt(user)?
-    let account: Option<invoice.Account> = if owner is .Some(u) { .Some(u.account()) } else { .None }
     Asked {
-        user: move owner
-        found: Everything { account: move account, invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: move documents }
+        user: owner.clone()
+        found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?] }
     }
 }
 
@@ -155,9 +183,7 @@ fn delete_account(who: Caller) -> Asked<Vec<str>> needs { sql.Db } fails { sql.E
     let _ = b.exec(sql"DELETE FROM invoices WHERE user_id = ${who.id()}")
     let _ = b.exec(sql"DELETE FROM users WHERE id = ${who.id()}")
     let out = b.run()?
-    let ids: Vec<str> = []
-    for row in out.rows(documents)? { ids.push(row.id.clone()) }
-    Asked { user: out.opt(user)?, found: move ids }
+    Asked { user: out.opt(user)?, found: [row.id.clone() for row in out.rows(documents)?] }
 }
 
 @derive(sql.Row, std.Json)
@@ -466,24 +492,17 @@ pub struct ImageInfo { pub id: str, pub kind: str }
 const MAX_IMAGES: i64 = 25
 
 fn list_images(who: Caller) -> Asked<Vec<ImageInfo>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.rows(rows)? }
+    who.rows<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")?
 }
 
 /// Adds an image for someone who syncs. `.None` when the account already holds the most images it
 /// may. Counting and adding are one statement, so two uploads at once can't both take the last place.
 fn add_image(who: Caller, kind: str, url: str) -> Asked<Option<str>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let added = b.exec(sql"INSERT INTO images(id, user_id, kind, url, created_at)
+    let added = who.change(sql"INSERT INTO images(id, user_id, kind, url, created_at)
         SELECT $id, id, $kind, $url, ${who.now} FROM users
-        WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: if out.exec(added)? > 0 { .Some(id) } else { .None } }
+        WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES")?
+    added.map({ move yes => if yes { .Some(id.clone()) } else { .None } })
 }
 
 @derive(sql.Row, std.Json)
@@ -491,25 +510,13 @@ struct Url { url: str }
 
 /// A logo or signature that an invoice shows.
 fn find_picture(who: Caller, hash: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.query_opt<Url>(sql"SELECT url FROM pictures WHERE user_id = ${who.id()} AND hash = $hash")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    who.row<Url>(sql"SELECT url FROM pictures WHERE user_id = ${who.id()} AND hash = $hash")?
 }
 
 fn find_image(who: Caller, id: str) -> Asked<Option<Url>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.query_opt<Url>(sql"SELECT url FROM images WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    who.row<Url>(sql"SELECT url FROM images WHERE user_id = ${who.id()} AND id = $id")?
 }
 
 fn delete_image(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let gone = b.exec(sql"DELETE FROM images WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+    who.change(sql"DELETE FROM images WHERE user_id = ${who.id()} AND id = $id")?
 }
