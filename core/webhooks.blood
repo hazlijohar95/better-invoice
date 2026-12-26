@@ -1,8 +1,8 @@
-/// What another program is told when an invoice, a purchase or the books change.
+/// What another program is told when an invoice, a purchase, an adjustment or the books change.
 namespace invoice
 
 @derive(Copy, Eq)
-pub enum ChangeKind { Created, Edited, Deleted, EventAdded, EventRemoved, PurchaseCreated, PurchaseEdited, PurchaseDeleted, BooksClosed, BooksReopened }
+pub enum ChangeKind { Created, Edited, Deleted, EventAdded, EventRemoved, PurchaseCreated, PurchaseEdited, PurchaseDeleted, AdjustmentCreated, AdjustmentEdited, AdjustmentDeleted, BooksClosed, BooksReopened }
 
 pub fn ChangeKind.name(k: ChangeKind) -> str {
     match k {
@@ -14,6 +14,9 @@ pub fn ChangeKind.name(k: ChangeKind) -> str {
         .PurchaseCreated => "purchase.created"
         .PurchaseEdited => "purchase.edited"
         .PurchaseDeleted => "purchase.deleted"
+        .AdjustmentCreated => "adjustment.created"
+        .AdjustmentEdited => "adjustment.edited"
+        .AdjustmentDeleted => "adjustment.deleted"
         .BooksClosed => "books.closed"
         .BooksReopened => "books.reopened"
     }
@@ -34,9 +37,10 @@ pub struct Change {
 pub struct Changed {
     /// Higher than that of every change before it.
     pub number: i64
-    /// One of these three. `month` is the last one that was closed or reopened.
+    /// One of these four. `month` is the last one that was closed or reopened.
     pub invoice_id: Option<str> = .None
     pub purchase_id: Option<str> = .None
+    pub adjustment_id: Option<str> = .None
     pub month: Option<str> = .None
     pub event_id: Option<str> = .None
 }

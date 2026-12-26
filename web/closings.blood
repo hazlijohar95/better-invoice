@@ -54,7 +54,7 @@ fn Closings.forget(mut c: Closings, storage: invoice.Storage) {
 
 /// Whether everything the books are worked out from is in, or won't be coming.
 fn Library.books_settled(lib: Library) -> bool {
-    if !lib.records_settled() || !lib.purchases_settled() || lib.closings.local_state is .Waiting { return false }
+    if !lib.records_settled() || !lib.purchases_settled() || !lib.adjustments.settled(lib.user is .Some(_)) || lib.closings.local_state is .Waiting { return false }
     lib.user is .None || !(lib.closings.server_state is .Waiting)
 }
 
@@ -62,6 +62,8 @@ fn Library.books_settled(lib: Library) -> bool {
 fn App.books_trouble(app: App) -> str {
     let c = app.library.closings
     let out = app.trouble()
+    if app.library.adjustments.failed() { out.push("Some adjustments couldn't be loaded. ") }
+    if app.library.adjustments.unreadable() > 0 { out.push("${plural(app.library.adjustments.unreadable(), "saved adjustment", "saved adjustments")} can't be read, so not everything is counted. ") }
     if c.local_state is .Failed || c.server_state is .Failed { out.push("Your closed months couldn't be loaded, so they show what your documents say now. ") }
     if c.local_odd + c.server_odd > 0 { out.push("A closed month can't be read, so it shows what your documents say now. ") }
     out
@@ -136,8 +138,7 @@ fn App.reopen_dialog(app: App, month: str) -> str {
 
 /// What there is to keep of one place's books, up to this month.
 fn App.closing_of(app: App, storage: invoice.Storage, month: str, now: i64) -> invoice.Closing {
-    let (records, purchases) = (app.library.records(), app.library.purchases.all())
-    invoice.close_books(invoice.Books.of(records, purchases, .Accrual), invoice.Books.of(records, purchases, .Cash), app.library.closings.rows, storage, month, now)
+    invoice.close_books(app.open_books(.Accrual), app.open_books(.Cash), app.library.closings.rows, storage, month, now)
 }
 
 /// The month of the open dialog is to be closed.

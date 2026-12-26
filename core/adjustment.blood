@@ -1,0 +1,131 @@
+/// What belongs in the books and follows from no invoice or purchase: what someone started with, wages, and
+/// what things lose in value. Its owner writes these entries, and they count like any other.
+namespace invoice
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Adjustment {
+    pub id: str = ""
+    @std.Json(rename: "type")
+    pub storage: Storage = .Server
+    pub date: str = ""
+    /// What it's for, such as `Depreciation`.
+    pub title: str = ""
+    pub currency: str = ""
+    /// They add up to zero.
+    pub lines: Vec<Line> = []
+    pub note: str = ""
+    pub created_at: i64 = 0
+    pub updated_at: i64 = 0
+    /// Names the last edit. Saving from an older copy is refused.
+    pub revision: str = ""
+}
+
+/// An adjustment to be saved, new or changed.
+@derive(std.Json)
+pub struct SaveAdjustment {
+    pub adjustment: Adjustment
+    /// The revision it was changed from, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+}
+
+/// The same adjustment as it's stored. Lines without an amount go.
+pub fn Adjustment.clean(move a: Adjustment) -> Adjustment {
+    a.title = one_line(a.title, MAX_NAME)
+    a.currency = std.text.upper(a.currency.trim())
+    a.note = clean_summary(a.note)
+    a.lines.retain({ l => !l.amount.is_zero() })
+    for l in mut a.lines {
+        let label = one_line(l.label, MAX_NAME)
+        l.label = if l.account is .Expenses { same_category(label, EXPENSES) } else { move label }
+    }
+    a
+}
+
+/// What it's off by: more than zero when there's too much on the debit side.
+pub fn Adjustment.gap(a: Adjustment) -> decimal.Decimal fails { std.Overflow } {
+    let out = decimal.Decimal.ZERO
+    for l in a.lines { out = out.checked_add(payable(l.amount, a.currency)?)? }
+    out
+}
+
+/// Its lines as the books have them: one for each account, without those that come to nothing.
+fn Adjustment.posted(a: Adjustment) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for l in a.lines {
+        let amount = payable(l.amount, a.currency) ?? l.amount
+        match lines.find_index({ o => o.account == l.account && o.label == l.label }) {
+            .Some(i) => { lines[i].amount = sum(lines[i].amount, amount) }
+            .None => lines.push(Line { amount, ..l.clone() })
+        }
+    }
+    debits_first(lines)
+}
+
+/// What's on either side of it.
+pub fn Adjustment.size(a: Adjustment) -> decimal.Decimal {
+    let out = decimal.Decimal.ZERO
+    for l in a.lines { if l.amount.is_positive() { out = out.saturating_add(l.amount) } }
+    out
+}
+
+pub fn Adjustment.issues(a: Adjustment) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    need(mut out, a.title, "title", "Enter what it's for")
+    need(mut out, a.currency, "currency", "Choose a currency")
+    require(mut out, a.currency.len() <= 10, "currency", "Write the currency as a code, such as USD")
+    require(mut out, is_day(a.date), "date", "Choose the date it counts from")
+    if a.lines.is_empty() { out.push(Issue { path: "lines", message: "Enter the amounts", missing: true }) }
+    if a.lines.len() > MAX_COSTS {
+        out.push(Issue { path: "lines", message: "An adjustment can have $MAX_COSTS lines at most" })
+        return out
+    }
+    match try a.gap() {
+        .Err(_) => out.push(Issue { path: "lines", message: "The amounts are too large to add up" })
+        .Ok(gap) => {
+            if !gap.is_zero() {
+                let more: str = if gap.is_negative() { "Credits are ${format_money(a.currency, gap.neg())} more than debits" } else { "Debits are ${format_money(a.currency, gap)} more than credits" }
+                out.push(Issue { path: "lines", message: "$more. The two have to be the same" })
+            } else if !a.lines.is_empty() && a.posted().is_empty() {
+                out.push(Issue { path: "lines", message: "These amounts cancel each other out" })
+            }
+        }
+    }
+    out
+}
+
+/// Whether what's written on it has all of these words, as `search_words` gives them.
+pub fn Adjustment.has_words(a: Adjustment, words: [str]) -> bool {
+    let text = std.text.lower("${a.title} ${a.note} ${std.text.join([l.name() for l in a.lines], " ")}")
+    std.slice.all(words, { word => text.contains(word) })
+}
+
+fn Adjustment.subject(a: Adjustment) -> Subject {
+    Subject { id: a.id.clone(), storage: a.storage, kind: .Adjustment, number: "", party: a.title.clone(), currency: std.text.upper(a.currency.trim()) }
+}
+
+/// Adds the adjustments. They count in the same way however sales are counted.
+pub fn Books.adjusted(move b: Books, adjustments: [view Adjustment]) -> Books {
+    let out = move b
+    for a in adjustments { out.count_adjustment(a) }
+    out.sort()
+    out
+}
+
+pub fn Books.count_adjustment(mut b: Books, a: Adjustment) {
+    let about = a.subject()
+    b.know(about)
+    // Whatever is saved here was checked, so this one came in some other way.
+    if !a.issues().is_empty() { return b.doubt(about, .TooLarge, decimal.Decimal.ZERO) }
+    let _ = b.post(about, .Issued, "", a.date, a.posted())
+}
+
+/// The same day a month later. The last day of a month goes to the last of the next.
+pub fn next_month(day: str) -> str {
+    let at = (try std.time.parse_date(day)).ok() ?? { return day.clone() }
+    let next = std.time.add_months(at, 1)
+    let ends = std.time.format_date(std.time.add_days(at, 1))[8..10] == "01"
+    if !ends { return std.time.format_date(next) }
+    let after = std.time.parse_date("${std.time.format_date(std.time.add_months(next, 1))[0..7]}-01") ?? { return std.time.format_date(next) }
+    std.time.format_date(std.time.add_days(after, -1))
+}

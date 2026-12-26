@@ -1,4 +1,4 @@
-/// The books of an account, worked out from its own invoices and purchases, for closing them and for other
+/// The books of an account, worked out from its own invoices, purchases and adjustments, for closing them and for other
 /// programs.
 namespace server
 
@@ -11,7 +11,8 @@ struct Facts {
     last_change: i64
     invoices: Vec<InvoiceRow>
     events: std.Map<str, Vec<EventRow>>
-    bought: Vec<PurchaseRow>
+    bought: Vec<TextRow>
+    adjusted: Vec<TextRow>
     closed: Vec<ClosingRow>
 }
 
@@ -24,11 +25,12 @@ fn read_facts(who: Caller) -> Asked<Facts> needs { sql.Db } fails { sql.Error } 
     let version = b.query_opt<Version>(sql"SELECT last_change FROM users WHERE id = ${who.id()}")
     let invoices = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let events = b.query_all<EventRow>(who.events())
-    let bought = b.query_all<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} ORDER BY id")
+    let bought = b.query_all<TextRow>(who.texts(PURCHASES))
+    let adjusted = b.query_all<TextRow>(who.texts(ADJUSTMENTS))
     let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
     let out = b.run()?
     let last_change: i64 = if out.opt(version)? is .Some(v) { v.last_change } else { 0 }
-    Asked { user: out.opt(user)?, found: Facts { last_change, invoices: out.rows(invoices)?, events: by_invoice(out.rows(events)?), bought: out.rows(bought)?, closed: out.rows(closed)? } }
+    Asked { user: out.opt(user)?, found: Facts { last_change, invoices: out.rows(invoices)?, events: by_invoice(out.rows(events)?), bought: out.rows(bought)?, adjusted: out.rows(adjusted)?, closed: out.rows(closed)? } }
 }
 
 /// The closings, oldest first, or None when one can't be read.
@@ -44,6 +46,7 @@ fn Facts.books(f: Facts, basis: invoice.Basis) -> Option<invoice.Books> needs { 
     let out = invoice.Books.new()
     for row in f.invoices { out.count(row.record(f.events.lookup(row.id) ?? [])?, basis) }
     for row in f.bought { out.count_purchase(row.purchase()?, basis) }
+    for row in f.adjusted { out.count_adjustment(row.adjustment()?) }
     .Some(move out)
 }
 

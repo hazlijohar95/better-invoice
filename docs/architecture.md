@@ -16,19 +16,21 @@ What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether 
 
 A line's amount is what was paid, with every tax in it. The core doesn't know which taxes can be claimed back: that's for the owner to say, on each line, and what they say is left out of the expense. Categories are the owner's own words, with a list to start from.
 
-In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again (`server/purchases.blood`), so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together.
+In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again, so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together. `server/texts.blood` does this for purchases and adjustments alike, and in the browser `web/kept.blood` does the same for their lists and for moving them to the account.
 
 A new one is filled in from the vendor's last purchase and from its document in the vault, until someone types something else. The document holds the purchase's id in the field it has for an invoice's.
 
 ## The books
 
-`core/books.blood` turns the invoices, credit notes, purchases and payments into double-entry postings. They're worked out each time, so there's no ledger to keep in step: correcting an invoice or a purchase corrects the books. Only closed months are stored. The screen at `/books` shows them and hands them over as CSV.
+`core/books.blood` turns the invoices, credit notes, purchases, payments and adjustments into double-entry postings. They're worked out each time, so there's no ledger to keep in step: correcting an invoice or a purchase corrects the books. Only closed months are stored. The screen at `/books` shows them and hands them over as CSV.
 
 What a document has in each account follows from what it comes to, the money that moved, and what's owed. A posting is what one event changed in that, so it always balances, what's receivable is what the invoices have left, and what's payable is what the bills have left. When a sale or an expense counts, on its own date or as it's paid, is a choice between two sets of figures from the same documents.
 
-A posting's id is the document's, or the document's and the event's, with `purchase:` before a purchase's. It stays the same when either is edited, so whoever stored it knows what to replace.
+A posting's id is the document's, or the document's and the event's, with `purchase:` before a purchase's and `adjustment:` before an adjustment's. It stays the same when either is edited, so whoever stored it knows what to replace.
 
 Payments and refunds count in the order of their days, not the order they were noted in, both for an invoice's state and in the books. One without a day stays after the one noted before it. Charges from before there were discounts and fees all read as taxes; those that may not be one (`Rate.is_unclear`) count as sales until someone saves the invoice with what they are.
+
+What follows from no document, such as opening balances, payroll and depreciation, is an `Adjustment` (`core/adjustment.blood`): a title, a day and lines that add up to zero, which its owner writes. It's posted as it is, the same for both ways of counting, so closing, corrections and the open format treat it like anything else. Four accounts are there only for these: assets, debts, equity and other income. The form gives the last line without an amount whatever is left, and the server only takes one that adds up. An account can have 2,000, of 1 MB together.
 
 Closing a month (`core/closing.blood`) stores the entries of every month up to it that wasn't closed yet, for both ways of counting. `Books.keep` then shows those instead of what the rules give now. The difference between the two, for each document and currency, is a posting on the first day of the first open month, with `/correction:` and the last closed month in its id. It's worked out like any other until its own month is closed. So a closed month never changes, and all months together always say what the documents say, also when a document is deleted, moved to another day or added late. Only the last closing can be opened again.
 
@@ -40,9 +42,9 @@ What can't be posted, such as a payment without a day, is a `Finding`, which the
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
-The app's state has four parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+The app's state has five parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, `adjustments.blood` the adjustment being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
-The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice or expense.
+The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice, expense or adjustment.
 
 ## The server
 

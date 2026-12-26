@@ -22,7 +22,7 @@ fn App.path(app: App) -> str {
         .Bills => "/bills"
         .Expenses => "/expenses"
         .NewPurchase | .Purchase(_) => app.buying.back()
-        .Books => "/books"
+        .Books | .NewAdjustment | .Adjustment(_) => "/books"
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
@@ -37,6 +37,8 @@ fn App.address(app: App) -> str {
         .Create => if app.start is .Draft(id) { "/create/invoice?draft=$id" } else { "/create/invoice" }
         .NewPurchase => app.buying.address()
         .Purchase(place) => "/expenses/${place.key()}"
+        .NewAdjustment => app.adjusting.address()
+        .Adjustment(place) => "/books/adjustments/${place.key()}"
         .Vault => app.vault.filter.address()
         .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
@@ -52,6 +54,8 @@ fn App.heading(app: App) -> (str, str) {
     if app.route is .Create { return ("receipt", "Create $kind") }
     if app.route is .NewPurchase { return if app.buying.later { ("bill", "Add Bill") } else { ("wallet", "Add Expense") } }
     if app.route is .Purchase(_) { return ("wallet", "Expense") }
+    if app.route is .NewAdjustment { return ("book", "Add Adjustment") }
+    if app.route is .Adjustment(_) { return ("book", "Adjustment") }
     for (path, picture, name) in PLACES {
         if path == app.path() { return (picture.clone(), name.clone()) }
     }
@@ -77,6 +81,7 @@ fn App.view(app: App) -> str {
         .Expenses => app.expenses_view()
         .NewPurchase | .Purchase(_) => app.purchase_view()
         .Books => app.books_view()
+        .NewAdjustment | .Adjustment(_) => app.adjustment_view()
         .Vault => app.vault_view()
         .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
@@ -93,6 +98,7 @@ fn App.screen(app: App) -> str {
         .Create | .Edit(_) => "editor"
         .Paper(_) => "document"
         .NewPurchase | .Purchase(_) => "purchase"
+        .NewAdjustment | .Adjustment(_) => "adjustment"
         .Missing => "missing"
         _ => after(app.path(), "/") ?? ""
     }
@@ -127,7 +133,8 @@ fn App.bar_actions(app: App) -> str {
         .Bills => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new?as=bill\">${icon("plus")}<span>Add bill</span></a>"
         .Expenses => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>"
         .NewPurchase | .Purchase(_) => app.purchase_actions()
-        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
+        .NewAdjustment | .Adjustment(_) => app.adjustment_actions()
+        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}<a class=\"button outline\" href=\"/books/adjustments/new\" aria-label=\"Add adjustment\">${icon("plus")}<span>Add adjustment</span></a>${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
         .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
         _ => ""
@@ -225,6 +232,7 @@ fn App.dialog_view(app: App) -> str {
             app.modal("trash", "Delete Invoice", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "The invoice is removed from $from for good. You will not be able to recover it.")}${app.about(place)}", app.actions("danger", "Delete", true))
         }
         .Conflict => app.modal("triangle-alert", "This was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
+        .DropAdjustment(place) => app.modal("trash", "Delete adjustment?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books. If its month is closed, that's posted as a correction.")}${app.about_adjustment(place)}", app.actions("danger", "Delete", true))
         .DropPurchase(place) => app.modal("trash", "Delete expense?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books, with its payments. A document that goes with it stays in the vault.")}${app.about_purchase(place)}", app.actions("danger", "Delete", true))
         .Close(month) => app.close_dialog(month)
         .Reopen(month) => app.reopen_dialog(month)

@@ -37,7 +37,7 @@ struct ChangeRow { number: i64, kind: str, invoice_id: str, event_id: Option<str
 fn ChangeRow.change(row: ChangeRow) -> invoice.Change {
     let data = invoice.Changed { number: row.number, event_id: row.event_id.clone() }
     let id = row.invoice_id.clone()
-    if row.kind.starts_with("purchase.") { data.purchase_id = .Some(id) } else if row.kind.starts_with("books.") { data.month = .Some(id) } else { data.invoice_id = .Some(id) }
+    if row.kind.starts_with("purchase.") { data.purchase_id = .Some(id) } else if row.kind.starts_with("adjustment.") { data.adjustment_id = .Some(id) } else if row.kind.starts_with("books.") { data.month = .Some(id) } else { data.invoice_id = .Some(id) }
     invoice.Change {
         kind: row.kind.clone()
         timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: row.created_at / 1000 * 1_000_000_000 })

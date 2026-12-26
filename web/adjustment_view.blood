@@ -1,0 +1,89 @@
+/// The screen where an entry in the books is written by hand.
+namespace web
+
+fn group_of(a: invoice.BookAccount) -> str {
+    match a {
+        .Bank | .Receivable | .Withheld | .Claimable | .Assets => "What you have"
+        .Payable | .Tax | .Debts => "What you owe"
+        .Equity => "What's yours"
+        .Sales | .Refunds | .Income | .Expenses | .Returns => "What you earn and spend"
+    }
+}
+
+fn account_options(chosen: invoice.BookAccount) -> str {
+    let (out, group) = ("", "")
+    for a in invoice.ACCOUNTS {
+        if group_of(a) != group {
+            out.push("${when(!group.is_empty(), "</optgroup>")}<optgroup label=\"${group_of(a)}\">")
+            group = group_of(a)
+        }
+        out.push(option(a.name(), a.name(), chosen.name()))
+    }
+    "$out</optgroup>"
+}
+
+/// What can be done with the open adjustment.
+fn App.adjustment_actions(app: App) -> str {
+    let .Some(form) = app.adjusting.form else { return "" }
+    let out = ""
+    if form.saved is .Some(place) {
+        out.push(icon_button("ghost", "adjustment.delete", place.key(), "trash", "Delete adjustment"))
+        if !form.changed { out.push("<a class=\"button outline\" href=\"${esc(Adjusting { copy: place.key() }.address())}\" aria-label=\"Repeat next month\">${icon("arrow-right")}<span>Repeat next month</span></a>") }
+    }
+    out.push("<button type=\"button\" class=\"button\" data-on=\"adjustment.save\" data-key=\"\" data-save${when(form.saving, " disabled")}>${icon(if form.saving { "loader-circle" } else { "tick" })}<span>Save</span></button>")
+    out
+}
+
+fn App.about_adjustment(app: App, place: Place) -> str {
+    let .Some(a) = app.library.adjustments.find(place) else { return "" }
+    "<p class=\"about\"><strong>${esc(a.title)}</strong><span>${day_text(a.date)}</span><span class=\"number\">${esc(invoice.format_money(a.currency, a.size()))}</span></p>"
+}
+
+fn App.adjustment_view(app: App) -> str {
+    let .Some(form) = app.adjusting.form else {
+        if app.route is .Adjustment(_) && app.library.books_settled() { return empty("file-ban", "Adjustment not found", "It may have been deleted, or it's in another account or browser.", "<a class=\"button secondary\" href=\"/books\">Go to your books</a>") }
+        return "<div class=\"page-body\">${bones("Loading the adjustment…")}</div>"
+    }
+    let w = app.written_adjustment(form)
+    let issues: Vec<invoice.Issue> = []
+    for i in w.issues { if form.tried || !i.missing { issues.push(i.clone()) } }
+    let a = form.adjustment
+    let out = "<div class=\"purchase\"><div class=\"purchase-form adjustment\">${app.closed_note(if form.saved is .Some(place) { place.storage } else { app.library.target() }, a.date)}"
+    if !form.starter.is_empty() {
+        let choices: Vec<(str, str)> = []
+        for s in STARTERS { choices.push((s.name.clone(), s.label.clone())) }
+        out.push(segments("adjustment.starter", "What is it?", choices, form.starter))
+    }
+    out.push("<div class=\"pair\">${Input { label: "What it's for", path: "title", value: a.title.clone(), placeholder: "Such as Bank interest", event: "adjustment.field" }.view(issues)}${Input { label: "Date", path: "date", value: a.date.clone(), kind: "date", event: "adjustment.field" }.view(issues)}</div>")
+
+    let currencies = ""
+    if !std.slice.any(invoice.CURRENCIES, { c => c.code == a.currency }) { currencies.push(option(a.currency, a.currency, a.currency)) }
+    for c in invoice.CURRENCIES { currencies.push(option(c.code, c.code, a.currency)) }
+    let hint = if form.starter.is_empty() { "" } else { "<p class=\"note\">${STARTERS[starter_at(form.starter)].hint}</p>" }
+    out.push("<section class=\"costs\"><header><h2>Amounts</h2>${picker("adjustment.field", "currency", "Currency", currencies)}</header>$hint<div class=\"entry-rows\">")
+    let several = form.rows.len() > 2
+    for i in 0..form.rows.len() {
+        let row = form.rows[i]
+        // What this line gets shows where it would be typed.
+        let (debit, credit): (str, str) = ("0.00", "0.00")
+        let gets = false
+        if w.rest is .Some(r) && r.row == i {
+            gets = true
+            let amount = invoice.write_number(r.amount.abs(), app.point)
+            if r.amount.is_negative() { credit = move amount } else { debit = move amount }
+        }
+        out.push("<div class=\"entry-row${when(gets, " rest")}\"><label class=\"field\"><span>Account</span>${picker("adjustment.field", "lines.$i.account", "Account", account_options(row.account))}</label>")
+        out.push(Input { label: "Which one", path: "lines.$i.label", value: row.label.clone(), placeholder: "Optional", event: "adjustment.field", list: "labels-$i" }.view(issues))
+        out.push(Input { label: "Debit", path: "lines.$i.debit", value: row.debit.clone(), kind: "number", placeholder: move debit, event: "adjustment.field" }.view(issues))
+        out.push(Input { label: "Credit", path: "lines.$i.credit", value: row.credit.clone(), kind: "number", placeholder: move credit, event: "adjustment.field" }.view(issues))
+        out.push("${when(several, icon_button("ghost", "adjustment.remove", "$i", "x", "Remove this line"))}<datalist id=\"labels-$i\">")
+        for l in app.labels(row.account) { out.push("<option value=\"${esc(l)}\"></option>") }
+        out.push("</datalist></div>")
+    }
+    let size = w.adjustment.size()
+    let total: str = if w.rest is .Some(r) { "The rest goes to ${form.rows[r.row].account.name()}" } else if !size.is_positive() { "" } else if issue_at(w.issues, "lines").is_empty() { "Balanced at ${esc(invoice.format_money(a.currency, size))}" } else { "Empty a line to give it the rest" }
+    out.push("</div><footer>${button("outline xs", "adjustment.add", "", "${icon("plus")}Add a line")}<span class=\"note\">$total</span></footer>${below(issue_at(issues, "lines"), "")}</section>")
+    out.push(Input { label: "Note", path: "note", value: a.note.clone(), kind: "area", event: "adjustment.field", optional: true }.view(issues))
+    out.push("</div></div>")
+    out
+}

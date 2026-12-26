@@ -1,5 +1,5 @@
-/// The books: every invoice, purchase and payment in double entry, worked out from those each time. Nobody
-/// writes them, so they can't differ from what the documents say. Only the months that someone closed are
+/// The books: every invoice, purchase, payment and adjustment in double entry, worked out from those each time.
+/// Nobody writes the books themselves, so they can't differ from what the documents say. Only the months that someone closed are
 /// stored: `closing.blood` has those.
 ///
 /// What a document puts in each account follows from three things: what it comes to, the money that
@@ -32,18 +32,26 @@ pub enum BookAccount {
     Withheld
     /// Tax on purchases that can be claimed back.
     Claimable
+    /// What the owner has that lasts, such as equipment.
+    Assets
     /// What's owed to vendors. More than zero for what they were paid too much.
     Payable
     Tax
+    /// What's owed to anybody else, such as a loan.
+    Debts
+    /// What the owner put in, took out and started with.
+    Equity
     Sales
     /// Money given back on an invoice that was settled.
     Refunds
+    /// What came in that isn't a sale, such as interest.
+    Income
     Expenses
     /// Money that came back on a purchase that was settled.
     Returns
 }
 
-pub const ACCOUNTS: [BookAccount; 10] = [.Bank, .Receivable, .Withheld, .Claimable, .Payable, .Tax, .Sales, .Refunds, .Expenses, .Returns]
+pub const ACCOUNTS: [BookAccount; 14] = [.Bank, .Receivable, .Withheld, .Claimable, .Assets, .Payable, .Tax, .Debts, .Equity, .Sales, .Refunds, .Income, .Expenses, .Returns]
 
 pub fn BookAccount.name(a: BookAccount) -> str {
     match a {
@@ -51,10 +59,14 @@ pub fn BookAccount.name(a: BookAccount) -> str {
         .Receivable => "Accounts receivable"
         .Withheld => "Tax withheld"
         .Claimable => "Tax to claim back"
+        .Assets => "Assets"
         .Payable => "Accounts payable"
         .Tax => "Tax payable"
+        .Debts => "Loans and debts"
+        .Equity => "Equity"
         .Sales => "Sales"
         .Refunds => "Refunds"
+        .Income => "Other income"
         .Expenses => "Expenses"
         .Returns => "Purchase refunds"
     }
@@ -64,7 +76,7 @@ pub fn BookAccount.name(a: BookAccount) -> str {
 @derive(Eq, std.Json)
 pub struct Line {
     pub account: BookAccount
-    /// Which tax it is, or which kind of expense.
+    /// Which one it is: the tax, the kind of expense, the loan.
     pub label: str = ""
     pub amount: decimal.Decimal
 }
@@ -88,7 +100,7 @@ pub enum Cause {
 /// What kind of document an entry can be about.
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "lowercase")
-pub enum Source { Invoice, Credit, Purchase }
+pub enum Source { Invoice, Credit, Purchase, Adjustment }
 
 /// The document that an entry is about.
 @derive(Eq, std.Json)
@@ -96,9 +108,9 @@ pub struct Subject {
     pub id: str
     pub storage: Storage
     pub kind: Source
-    /// "" for a purchase that has none.
+    /// "" for an adjustment, or a purchase that has none.
     pub number: str
-    /// The client or the vendor.
+    /// The client, the vendor, or what an adjustment is for.
     pub party: str
     pub currency: str
 }
@@ -109,8 +121,8 @@ pub fn Subject.name(s: Subject) -> str { if s.number.is_empty() { s.party.clone(
 /// One entry in the books. Its lines add up to zero.
 @derive(Eq, std.Json)
 pub struct Posting {
-    /// `9f2c` for the document itself and `9f2c/bank-8841` for an event on it, with `purchase:` before it
-    /// for a purchase, since that and an invoice can have the same id. It stays the same when
+    /// `9f2c` for the document itself and `9f2c/bank-8841` for an event on it, with `purchase:` or
+    /// `adjustment:` before it for one of those, since they and an invoice can have the same id. It stays the same when
     /// either is changed, so whoever stored it knows what to replace.
     pub id: str
     pub day: str
@@ -123,6 +135,7 @@ pub fn Posting.title(p: Posting) -> str {
     let name = p.about.name()
     if p.cause is .Corrected { return "Correction of $name" }
     match p.about.kind {
+        .Adjustment => name
         .Purchase => {
             let what: str = match p.cause { .Issued => "Purchase", .Refunded => "Refund on", _ => "Paid" }
             // Whoever shows it shows the vendor too.
@@ -270,7 +283,9 @@ fn Books.know(mut b: Books, about: Subject) { if !b.currencies.contains(about.cu
 fn Books.doubt(mut b: Books, about: Subject, doubt: Doubt, amount: decimal.Decimal) { b.findings.push(Finding { doubt, about: about.clone(), amount }) }
 
 /// What the ids of its entries start with.
-fn document_id(s: Subject) -> str { if s.kind is .Purchase { "purchase:${s.id}" } else { s.id.clone() } }
+fn document_id(s: Subject) -> str {
+    match s.kind { .Purchase => "purchase:${s.id}", .Adjustment => "adjustment:${s.id}", _ => s.id.clone() }
+}
 
 /// Adds one posting, unless it changes nothing. Gives whether its day is known, without which it can't be.
 fn Books.post(mut b: Books, about: Subject, cause: Cause, event: str, day: str, move lines: Vec<Line>) -> bool {
@@ -352,9 +367,9 @@ fn Books.add_purchase(mut b: Books, p: Purchase, basis: Basis) fails { std.Overf
 
 /// Takes out what there is of a document that turned out too large to add up.
 fn Books.leave_out(mut b: Books, about: Subject) {
-    let bought = about.kind is .Purchase
-    b.postings.retain({ p => p.about.id != about.id || (p.about.kind is .Purchase) != bought })
-    b.findings.retain({ f => f.about.id != about.id || (f.about.kind is .Purchase) != bought })
+    let id = document_id(about)
+    b.postings.retain({ p => document_id(p.about) != id })
+    b.findings.retain({ f => document_id(f.about) != id })
     b.doubt(about, .TooLarge, decimal.Decimal.ZERO)
 }
 

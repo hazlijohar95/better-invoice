@@ -48,7 +48,7 @@ fn App.loose_papers(app: App) -> Vec<view invoice.Document> {
 fn App.purchase_notes(app: App) -> str {
     let out = ""
     let lib = app.library.purchases
-    if app.library.me is .Failed || lib.local_state is .Failed || lib.server_state is .Failed { out.push(alert("bad", "Some expenses couldn't be loaded", "What's here may be incomplete. ${button("danger xs", "refresh", "", "Retry")}")) }
+    if app.library.me is .Failed || lib.failed() { out.push(alert("bad", "Some expenses couldn't be loaded", "What's here may be incomplete. ${button("danger xs", "refresh", "", "Retry")}")) }
     if lib.unreadable() > 0 { out.push(alert("warn", "Some expenses can't be shown", "${plural(lib.unreadable(), "saved expense", "saved expenses")} can't be read, so not everything is listed or counted.")) }
     if app.library.syncs() && !lib.local.is_empty() {
         let n = lib.local.len()
@@ -108,7 +108,7 @@ fn App.bills_view(app: App) -> str {
             count += 1
             let left = app.left_of(p)
             add_sum(mut sums, p.currency, left)
-            let key = purchase_place(p).key()
+            let key = place_in(p).key()
             let part = (try p.total()).ok() is .Some(total) && total != left
             rows.push("<tr><th scope=\"row\" class=\"invoice-name\"><a href=\"/expenses/${esc(key)}\">${esc(p.vendor)}</a><small>${if p.number.is_empty() { day_text(p.date) } else { esc(p.number) }}</small></th><td class=\"due\">${when(!(due is .Unknown), due_text(p, app.today))}</td><td class=\"number\"><strong>${esc(invoice.format_money(p.currency, left))}</strong>${when(part, "<small>of ${money(p.currency, try p.total())}</small>")}</td><td><div class=\"row-actions\">${busy_button("outline xs", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}${button("ghost xs", "purchase.events", key, "Pay part")}</div></td></tr>")
         }
@@ -200,7 +200,7 @@ fn App.expense_row(app: App, p: invoice.Purchase) -> str {
         if !names.contains(name) { names.push(move name) }
     }
     let state = if (try p.standing(app.today)).ok() is .Some(s) { state_badge(s.state) } else { "" }
-    "<tr><th scope=\"row\" class=\"invoice-name\"><a href=\"/expenses/${esc(purchase_place(p).key())}\">${esc(p.vendor)}</a>${when(!p.number.is_empty(), "<small>${esc(p.number)}</small>")}</th><td class=\"categories\">${esc(std.text.join(names, ", "))}</td><td>${day_text(p.date)}</td><td>$state</td><td class=\"number\">${money(p.currency, try p.total())}</td></tr>"
+    "<tr><th scope=\"row\" class=\"invoice-name\"><a href=\"/expenses/${esc(place_in(p).key())}\">${esc(p.vendor)}</a>${when(!p.number.is_empty(), "<small>${esc(p.number)}</small>")}</th><td class=\"categories\">${esc(std.text.join(names, ", "))}</td><td>${day_text(p.date)}</td><td>$state</td><td class=\"number\">${money(p.currency, try p.total())}</td></tr>"
 }
 
 /// What can be done with the open purchase.
@@ -233,7 +233,7 @@ fn App.purchase_form(app: App, form: PurchaseForm) -> str {
     let out = app.closed_note(if form.saved is .Some(place) { place.storage } else { app.library.target() }, form.purchase.date)
 
     if app.twin_purchase(p) is .Some(twin) && !form.saving {
-        out.push(alert("warn", "You may have this one already", "<a href=\"/expenses/${esc(purchase_place(twin).key())}\">${esc(purchase_name(twin))}</a>, ${day_text(twin.date)}, ${money(twin.currency, try twin.total())}"))
+        out.push(alert("warn", "You may have this one already", "<a href=\"/expenses/${esc(place_in(twin).key())}\">${esc(purchase_name(twin))}</a>, ${day_text(twin.date)}, ${money(twin.currency, try twin.total())}"))
     }
     out.push(Input { label: "Vendor", path: "vendor", value: form.purchase.vendor.clone(), placeholder: "Who you bought it from", event: "purchase.field", list: "vendors" }.view(issues))
     out.push("<div class=\"pair\">${Input { label: "Date", path: "date", value: form.purchase.date.clone(), kind: "date", event: "purchase.field" }.view(issues)}${Input { label: "Their number", path: "number", value: form.purchase.number.clone(), placeholder: "On the bill or receipt", event: "purchase.field", optional: true }.view(issues)}</div>")

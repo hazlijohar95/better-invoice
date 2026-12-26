@@ -1,0 +1,70 @@
+namespace server
+
+const WORN: str = r#"{"date":"2026-11-30","title":" Depreciation ","currency":"usd","lines":[{"account":"expenses","label":"Depreciation","amount":"20.00"},{"account":"assets","label":"Laptop","amount":"-20"}]}"#
+
+fn adjusting(adjustment: str, more: str, from: str) -> str {
+    let inner = if more.is_empty() { adjustment.clone() } else { "{$more,${adjustment[1..]}" }
+    "{\"adjustment\":$inner${if from.is_empty() { "" } else { ",\"from\":\"$from\"" }}}"
+}
+
+fn adjusted_in(r: http.Response) -> invoice.Adjustment fails { std.json.Bad } { std.json.decode<invoice.Adjustment>(body_text(r))? }
+
+test "an adjustment is saved once, read, edited from its latest revision and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let at = "/api/adjustments/a"
+        let new = adjusting(WORN, "\"revision\":\"r1\"", "")
+        assert http.call(.Put, at, who, new).status == 201
+        // Its answer may have been lost, so it's sent again.
+        assert http.call(.Put, at, who, new).status == 200
+        let a = adjusted_in(http.call(.Get, at, who))?
+        assert a.id == "a" && a.title == "Depreciation" && a.currency == "USD" && a.lines.len() == 2 && a.revision == "r1" && a.created_at > 0
+
+        let edited = WORN.replace("20", "25").replace("2526", "2026")
+        assert adjusted_in(http.call(.Put, at, who, adjusting(edited, "\"revision\":\"r2\"", "r1")))?.lines[1].amount.to_str() == "-25"
+        let late = http.call(.Put, at, who, adjusting(WORN, "\"revision\":\"r3\"", "r1"))
+        assert late.status == 409 && body_text(late).contains(invoice.CHANGED)
+
+        for (body, field) in [(WORN.replace(" Depreciation ", ""), "title: "), (WORN.replace("-20", "-19"), "lines: "), (WORN.replace("2026-11-30", "soon"), "date: ")] {
+            let wrong = http.call(.Put, "/api/adjustments/b", who, adjusting(body, "", ""))
+            assert wrong.status == 422 && body_text(wrong).contains(field)
+        }
+        assert http.call(.Put, "/api/adjustments/b", who, adjusting(WORN.replace("assets", "cars"), "", "")).status >= 400
+        assert http.call(.Put, "/api/adjustments/b", who, adjusting(WORN, "", "r1")).status == 404
+        assert http.call(.Get, "/api/adjustments").status == 401 && http.call(.Get, at, eve).status == 404 && http.call(.Delete, at, eve).status == 404
+        assert body_text(http.call(.Get, "/api/adjustments", eve)) == "[]" && http.call(.Put, at, key_for(who, "read")?, new).status == 403
+        assert http.call(.Put, at, signed_in(false, "bob")?, new).status == 403
+
+        assert http.call(.Delete, at, who).status == 204 && http.call(.Delete, at, who).status == 404
+        let all = changes_in(http.call(.Get, "/api/changes", who))?
+        assert std.text.join([c.kind.clone() for c in all], " ") == "adjustment.created adjustment.edited adjustment.deleted"
+        assert all[0].data.adjustment_id == .Some("a") && all[0].data.invoice_id is .None && all[0].data.purchase_id is .None
+    }
+}
+
+test "an adjustment is in the books, in a closing and in the copy of an account, and goes with it" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert http.call(.Put, "/api/adjustments/a", who, adjusting(WORN, "", "")).status == 201
+        for basis in ["accrual", "cash"] {
+            let all = entries_in(http.call(.Get, "/api/entries?basis=$basis", who))?
+            assert all.entries.len() == 1 && all.entries[0].posting.id == "adjustment:a" && all.entries[0].title == "Depreciation"
+        }
+        assert http.call(.Put, "/api/closings/2026-11?today=2026-12-24", who).status == 201
+        assert http.call(.Delete, "/api/adjustments/a", who).status == 204
+        let after = entries_in(http.call(.Get, "/api/entries", who))?
+        assert after.entries.len() == 2 && after.entries[1].posting.id == "adjustment:a/correction:2026-11:USD"
+
+        assert http.call(.Put, "/api/adjustments/a", who, adjusting(WORN, "", "")).status == 201
+        let _ = sql"INSERT INTO adjustments(user_id, id, document) SELECT id, 'odd', '{\"id\":1}' FROM users".exec()?
+        let copy = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", who)))?
+        assert copy.adjustments.len() == 1 && copy.unreadable_adjustments.len() == 1
+        assert std.json.decode<Vec<Option<invoice.Adjustment>>>(body_text(http.call(.Get, "/api/adjustments", who)))?.len() == 2
+        assert http.call(.Get, "/api/adjustments/odd", who).status == 500 && http.call(.Get, "/api/entries", who).status == 500
+        assert http.call(.Delete, "/api/adjustments/odd", who).status == 204
+        assert http.call(.Delete, "/api/me", who).status == 204 && sql"SELECT count(*) FROM adjustments".scalar<i64>()? == 0
+    }
+}

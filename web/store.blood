@@ -5,6 +5,7 @@ namespace web
 
 const INVOICES: str = "inv_invoices"
 const PURCHASES: str = "inv_purchases"
+const ADJUSTMENTS: str = "inv_adjustments"
 const CLOSINGS: str = "inv_closings"
 const IMAGES: str = "inv_images"
 const DEFAULTS: str = "inv_default_details"
@@ -84,7 +85,7 @@ fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i6
 }
 
 /// Where the account has what this browser keeps in `store`.
-fn api_of(store: str) -> str { "/api/${store["inv_".len()..]}" }
+fn api_of(store: str) -> str { "/api/${name_of(store)}" }
 
 /// Adds or takes back one event of an invoice or a purchase, whichever `store` has. The rest of it isn't sent, so this can't undo an edit made
 /// somewhere else, nor another event.
@@ -117,29 +118,31 @@ fn copy_to_account(r: invoice.Record) -> Command {
     }))
 }
 
-/// A purchase for this browser to keep. It's refused when the one it replaces isn't `from`.
-@derive(std.Json)
-struct LocalPurchase { from: Option<str>, record: invoice.Purchase }
+/// Purchases and adjustments, whichever `store` has. `purchases`, and the word for one of them.
+fn name_of(store: str) -> str { store["inv_".len()..].clone() }
 
-fn list_purchases(storage: invoice.Storage) -> Command {
+fn noun_of(store: str) -> str { store["inv_".len()..store.len() - 1].clone() }
+
+fn list_kept(store: str, storage: invoice.Storage) -> Command {
     match storage {
-        .Local => Command { name: "db.lines", key: PURCHASES }
-        .Server => http("GET /api/purchases", "")
+        .Local => Command { name: "db.lines", key: store.clone() }
+        .Server => http("GET ${api_of(store)}", "")
     }
 }
 
-/// Stores a purchase where it says it's kept, over revision `from` or over whatever is there.
-fn save_purchase(p: invoice.Purchase, from: Option<str>) -> Command {
-    match p.storage {
-        .Local => Command { name: "db.save", key: PURCHASES, value: std.json.encode(LocalPurchase { from: from.clone(), record: p.clone() }) }
-        .Server => http("PUT /api/purchases/${p.id}", std.json.encode(invoice.SavePurchase { purchase: p.clone(), from: from.clone() }))
+/// Stores it where it says it's kept, over revision `from` or over whatever is there.
+fn save_kept<T: invoice.Stored + std.Json>(store: str, x: T, from: Option<str>) -> Command {
+    let (record, before) = (std.json.encode(x), std.json.encode(from))
+    match x.kept_in() {
+        .Local => Command { name: "db.save", key: store.clone(), value: "{\"from\":$before,\"record\":$record}" }
+        .Server => http("PUT ${api_of(store)}/${x.key()}", "{\"${noun_of(store)}\":$record,\"from\":$before}")
     }
 }
 
-fn delete_purchase(place: Place) -> Command {
+fn delete_kept(store: str, place: Place) -> Command {
     match place.storage {
-        .Local => drop_from(PURCHASES, place.id)
-        .Server => http("DELETE /api/purchases/${place.id}", "")
+        .Local => drop_from(store, place.id)
+        .Server => http("DELETE ${api_of(store)}/${place.id}", "")
     }
 }
 

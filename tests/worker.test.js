@@ -367,6 +367,21 @@ test("a program adds an invoice, notes a payment and uploads a file with only a 
   assert.equal((await eve.use("DELETE", "/invoices/order-1")).status, 404)
 })
 
+test("an adjustment is saved once and is in the books, in Postgres", async () => {
+  const wages = { title: "Wages", date: "2026-12-01", currency: "USD", lines: [{ account: "expenses", label: "Wages", amount: "100" }, { account: "bank", amount: "-100" }] }
+  const put = (adjustment, from) => api("ada", "PUT", "/adjustments/w", { adjustment, from })
+  const made = await Promise.all([1, 2].map(() => put({ ...wages, revision: "1" })))
+  assert.deepEqual((await Promise.all(made.map(async (r) => (await r.text(), r.status)))).sort(), [200, 201])
+  // Two edits at once from the same revision: one of them is told.
+  const edits = await Promise.all(["2", "3"].map((revision) => put({ ...wages, note: revision, revision }, "1")))
+  assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409])
+  const { entries } = await (await api("ada", "GET", "/entries")).json()
+  assert.ok(entries.some((e) => e.id === "adjustment:w" && e.title === "Wages"))
+  assert.equal((await api("ada", "DELETE", "/adjustments/w")).status, 204)
+  const changes = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(changes.map((c) => [c.type, c.data.adjustmentId]), ["created", "edited", "deleted"].map((x) => [`adjustment.${x}`, "w"]))
+})
+
 test("a purchase keeps every payment that two devices note at once, in Postgres", async () => {
   const bill = { vendor: "Ñandú", date: "2026-12-01", currency: "USD", lines: [{ category: "Travel", amount: "100" }] }
   const put = (purchase, from) => api("ada", "PUT", "/purchases/b", { purchase, from })
@@ -496,8 +511,11 @@ test("a key can only read, is counted by itself, and stops at once when it's del
 })
 
 /** A request by someone who's logged in. */
-const api = (who, method, path, body) =>
-  worker.dispatchFetch(`${SITE}/api${path}`, { method, headers: { Cookie: `invoicely_session=${who}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body) })
+const api = async (who, method, path, body) => {
+  const r = await worker.dispatchFetch(`${SITE}/api${path}`, { method, headers: { Cookie: `invoicely_session=${who}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body) })
+  // Read at once: Miniflare lets go of the answer it wraps, and once that's garbage collected this one can't be read.
+  return new Response(r.status === 204 ? null : await r.arrayBuffer(), { status: r.status, headers: r.headers })
+}
 const hookRow = async () => (await db.query("SELECT * FROM webhooks")).rows[0]
 
 /** Waits until `check` holds, since webhooks are sent after the answer. */

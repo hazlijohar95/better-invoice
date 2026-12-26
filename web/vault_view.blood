@@ -291,7 +291,7 @@ fn App.paper_invoice(app: App, d: invoice.Document) -> str {
     let rows = app.library.records()
     if !d.invoice.is_empty() {
         let name: str = "Something that isn't here"
-        if app.library.purchases.by_id(d.invoice) is .Some(p) { name = "<a href=\"/expenses/${esc(purchase_place(p).key())}\">${esc(purchase_name(p))}</a>" }
+        if app.library.purchases.by_id(d.invoice) is .Some(p) { name = "<a href=\"/expenses/${esc(place_in(p).key())}\">${esc(purchase_name(p))}</a>" }
         for i in 0..rows.len() {
             if rows[i].id == d.invoice { name = "<a href=\"/edit/${esc(record_place(rows[i]).key())}\">${esc(rows[i].invoice_fields.number())}</a>" }
         }

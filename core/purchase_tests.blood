@@ -124,5 +124,5 @@ test "purchases in both places are listed once, the newest first" {
     let old = bought([], [])
     let new = Purchase { id: "n", date: "2026-12-09", ..bought([], []) }
     let mine = Purchase { vendor: "Old copy", storage: .Local, ..bought([], []) }
-    assert [("${p.id} ${p.vendor}") for p in merge_purchases([mine], [old, new])] == ["n Acme", "p Acme"]
+    assert [("${p.id} ${p.vendor}") for p in merge_stored([mine], [old, new])] == ["n Acme", "p Acme"]
 }

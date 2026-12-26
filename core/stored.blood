@@ -1,0 +1,54 @@
+/// What's kept whole, in a browser or in an account: purchases and adjustments.
+namespace invoice
+
+pub trait Stored {
+    fn key(x: Self) -> str
+    fn kept_in(x: Self) -> Storage
+    /// The day it's from, and when it was written down.
+    fn written(x: Self) -> (str, i64)
+    /// The same one, kept somewhere else.
+    fn moved_to(move x: Self, storage: Storage) -> Self
+}
+
+impl Stored for Purchase {
+    fn key(x: Purchase) -> str { x.id.clone() }
+    fn kept_in(x: Purchase) -> Storage { x.storage }
+    fn written(x: Purchase) -> (str, i64) { (x.date.clone(), x.created_at) }
+    fn moved_to(move x: Purchase, storage: Storage) -> Purchase { Purchase { storage, ..x } }
+}
+
+impl Stored for Adjustment {
+    fn key(x: Adjustment) -> str { x.id.clone() }
+    fn kept_in(x: Adjustment) -> Storage { x.storage }
+    fn written(x: Adjustment) -> (str, i64) { (x.date.clone(), x.created_at) }
+    fn moved_to(move x: Adjustment, storage: Storage) -> Adjustment { Adjustment { storage, ..x } }
+}
+
+/// Where one of them is in the two lists, and what it's sorted by.
+struct Ranked { day: str, at: i64, key: str, here: bool, row: u64 }
+
+fn rank<T: Stored>(x: T, here: bool, row: u64) -> Ranked {
+    let (day, at) = x.written()
+    Ranked { day, at, key: x.key(), here, row }
+}
+
+/// The ones in both places, newest first. One in both is the account's.
+pub fn merge_stored<T: Stored>(local: [T], server: [T]) -> Vec<view T> {
+    let rows: Vec<Ranked> = []
+    let synced: Set<str> = Set.new<str>()
+    for i in 0..server.len() {
+        rows.push(rank(server[i], false, i))
+        synced.insert(server[i].key())
+    }
+    for i in 0..local.len() { if !synced.contains(local[i].key()) { rows.push(rank(local[i], true, i)) } }
+    rows.sort_by { a, b =>
+        let by_day = std.text.cmp(b.day, a.day)
+        if !(by_day is .Equal) { by_day } else if a.at == b.at { std.text.cmp(a.key, b.key) } else if a.at > b.at { .Less } else { .Greater }
+    }
+    let out: Vec<view T> = []
+    for r in rows {
+        let one: view T = if r.here { local[r.row] } else { server[r.row] }
+        out.push(one)
+    }
+    out
+}

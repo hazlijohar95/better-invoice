@@ -1,0 +1,281 @@
+/// The entry that's being written in the books by hand, and what happens to the saved ones.
+/// `adjustment_view.blood` draws it.
+namespace web
+
+/// A line, with its amount as typed. Only one of the two is filled in.
+pub struct EntryRow { pub account: invoice.BookAccount = .Bank, pub label: str = "", pub debit: str = "", pub credit: str = "" }
+
+fn EntryRow.is_empty(r: EntryRow) -> bool { r.debit.trim().is_empty() && r.credit.trim().is_empty() }
+
+/// The adjustment being written.
+pub struct AdjustmentForm {
+    /// All but its lines, which are in `rows` until it's saved.
+    pub adjustment: invoice.Adjustment
+    pub rows: Vec<EntryRow>
+    /// The name of the `Starter` it began with, for a new one.
+    pub starter: str = ""
+    /// Where it's saved already, if it is, and the revision these edits are made to.
+    pub saved: Option<Place> = .None
+    pub from: Option<str> = .None
+    pub titled: bool = false
+    pub changed: bool = false
+    /// Saving was tried, so what's missing is pointed out.
+    pub tried: bool = false
+    pub saving: bool = false
+}
+
+/// The open adjustment, and what a new one starts from.
+pub struct Adjusting {
+    pub form: Option<AdjustmentForm> = .None
+    pub starter: str = ""
+    /// The one that a new one repeats a month later, like `server/9f2c`, or "".
+    pub copy: str = ""
+}
+
+/// What people write entries for, and how to fill in its lines.
+struct Starter { name: str, label: str, title: str, hint: str }
+
+const STARTERS: [Starter; 4] = [
+    Starter { name: "opening", label: "Opening balances", title: "Opening balances", hint: "Enter what you have as debits, and what you owe as credits. The rest is yours, as equity. Leave out invoices and bills that you add here, since they count by themselves." },
+    Starter { name: "payroll", label: "Payroll", title: "Payroll", hint: "Enter all the wages as a debit, and any tax you held back to pay later as a credit. The rest left your bank." },
+    Starter { name: "depreciation", label: "Depreciation", title: "Depreciation", hint: "Enter how much less it's worth as a debit. The same amount comes off what you have." },
+    Starter { name: "other", label: "Something else", title: "", hint: "A debit is where the money went: an expense, or something you have more of. A credit is where it came from." },
+]
+
+/// The accounts it's made of. The last one gets the rest.
+fn Starter.lines(s: Starter) -> Vec<(invoice.BookAccount, str)> {
+    match s.name {
+        "opening" => [(.Bank, ""), (.Assets, "Equipment"), (.Debts, "Loan"), (.Equity, "Opening balance")]
+        "payroll" => [(.Expenses, "Wages"), (.Debts, "Payroll tax"), (.Bank, "")]
+        "depreciation" => [(.Expenses, "Depreciation"), (.Assets, "Equipment")]
+        _ => [(.Expenses, ""), (.Bank, "")]
+    }
+}
+
+fn starter_at(name: str) -> u64 { STARTERS.find_index({ s => s.name == name }) ?? STARTERS.len() - 1 }
+
+fn Adjusting.unsaved(a: Adjusting) -> bool { if a.form is .Some(f) { f.changed && !f.saving } else { false } }
+
+fn Adjusting.address(a: Adjusting) -> str {
+    let query: str = ""
+    push_part(mut query, "as", a.starter)
+    push_part(mut query, "copy", a.copy)
+    "/books/adjustments/new$query"
+}
+
+fn entry_row(l: invoice.Line, point: str) -> EntryRow {
+    let amount = invoice.write_number(l.amount.abs(), point)
+    let row = EntryRow { account: l.account, label: l.label.clone() }
+    if l.amount.is_negative() { row.credit = move amount } else { row.debit = move amount }
+    row
+}
+
+/// Starts the form once everything it's filled from has arrived.
+fn App.settle_adjustment(mut app: App) {
+    if app.adjusting.form is .Some(_) || !(app.route is .NewAdjustment | .Adjustment(_)) || !app.library.books_settled() { return }
+    let from: Option<Place> = if app.route is .Adjustment(place) { .Some(place.clone()) } else { place_of(app.adjusting.copy) }
+    let found: Option<invoice.Adjustment> = .None
+    if from is .Some(place) && app.library.adjustments.find(place) is .Some(a) { found = .Some(a.to_owned()) }
+    if app.route is .Adjustment(place) {
+        let a = move found ?? { return }
+        let form = AdjustmentForm { rows: [entry_row(l, app.point) for l in a.lines], saved: .Some(place.clone()), from: .Some(a.revision.clone()), titled: true, adjustment: a.clone() }
+        form.adjustment.revision = app.fresh.clone()
+        app.adjusting.form = .Some(move form)
+        return
+    }
+    let new = invoice.Adjustment { id: app.fresh.clone(), revision: app.fresh.clone(), storage: app.library.target(), date: app.today.clone() }
+    if found is .Some(a) {
+        new.title = a.title.clone()
+        new.currency = a.currency.clone()
+        new.note = a.note.clone()
+        new.date = invoice.next_month(a.date)
+        app.adjusting.form = .Some(AdjustmentForm { rows: [entry_row(l, app.point) for l in a.lines], titled: true, adjustment: move new })
+        return
+    }
+    new.currency = if app.currency.is_empty() { app.usual_currency() } else { app.currency.clone() }
+    // Whoever has none yet begins with what they have.
+    let first = app.library.adjustments.all().is_empty()
+    let name: str = if !app.adjusting.starter.is_empty() { app.adjusting.starter.clone() } else if first { "opening" } else { "other" }
+    let form = AdjustmentForm { adjustment: move new, rows: [] }
+    form.start(name)
+    app.adjusting.form = .Some(move form)
+}
+
+/// Lays out the lines of a starter. A line that has an amount stays.
+fn AdjustmentForm.start(mut form: AdjustmentForm, name: str) {
+    let s = STARTERS[starter_at(name)]
+    form.starter = s.name.clone()
+    if !form.titled { form.adjustment.title = s.title.clone() }
+    form.rows.retain({ r => !r.is_empty() })
+    for (account, label) in s.lines() {
+        if !std.slice.any(form.rows, { r => r.account == account && r.label == label }) { form.rows.push(EntryRow { account, label: label.clone() }) }
+    }
+}
+
+/// What the last line without an amount gets, so that all of them add up to zero.
+struct Rest { row: u64, amount: decimal.Decimal }
+
+/// The adjustment as it would be stored, what's wrong with it, and which line gets the rest.
+struct Written { adjustment: invoice.Adjustment, issues: Vec<invoice.Issue>, rest: Option<Rest> }
+
+fn App.written_adjustment(app: App, form: AdjustmentForm) -> Written {
+    let a = form.adjustment.clone()
+    let issues: Vec<invoice.Issue> = []
+    let empty: Option<u64> = .None
+    a.lines = []
+    for i in 0..form.rows.len() {
+        let row = form.rows[i]
+        let (debit, credit) = (typed_amount(row.debit, app.point), typed_amount(row.credit, app.point))
+        if debit is .None { issues.push(invoice.Issue { path: "lines.$i.debit", message: not_a_number(app.point) }) }
+        if credit is .None { issues.push(invoice.Issue { path: "lines.$i.credit", message: not_a_number(app.point) }) }
+        if row.is_empty() { empty = .Some(i) }
+        let amount = (debit ?? decimal.Decimal.ZERO).saturating_sub(credit ?? decimal.Decimal.ZERO)
+        a.lines.push(invoice.Line { account: row.account, label: invoice.same_category(row.label.trim(), app.labels(row.account)), amount })
+    }
+    let rest: Option<Rest> = .None
+    if empty is .Some(row) && (try a.gap()).ok() is .Some(gap) && !gap.is_zero() {
+        a.lines[row].amount = gap.neg()
+        rest = .Some(Rest { row, amount: gap.neg() })
+    }
+    let a = (move a).clean()
+    // What can't be read is the reason why the rest doesn't add up.
+    let typed = issues.is_empty()
+    for i in a.issues() { if typed || i.path != "lines" { issues.push(i.clone()) } }
+    Written { adjustment: move a, issues: move issues, rest: move rest }
+}
+
+/// The names in use in an account, so that the same thing isn't there twice.
+fn App.labels(app: App, account: invoice.BookAccount) -> Vec<str> {
+    let out: Vec<str> = if account is .Expenses { app.library.purchases.categories() } else { [] }
+    for a in app.library.adjustments.all() {
+        for l in a.lines { if l.account == account && !l.label.is_empty() && !out.contains(l.label) { out.push(l.label.clone()) } }
+    }
+    out
+}
+
+fn App.edit_adjustment(mut app: App, path: str, value: str) {
+    let form = std.mem.take(mut app.adjusting.form) ?? { return }
+    match path {
+        "starter" => form.start(value)
+        "title" => {
+            form.adjustment.title = value.clone()
+            form.titled = true
+        }
+        "date" => { form.adjustment.date = value.clone() }
+        "currency" => { form.adjustment.currency = value.clone() }
+        "note" => { form.adjustment.note = value.clone() }
+        "add" => {
+            // The last one stays last, since it gets the rest.
+            let last = form.rows.len() - 1
+            let at = if form.rows[last].is_empty() { last } else { form.rows.len() }
+            let _ = try form.rows.insert(at, EntryRow { account: .Expenses })
+        }
+        _ => {
+            if after(path, "remove.") is .Some(rest) && row_of(rest) is .Some((i, _)) && i < form.rows.len() && form.rows.len() > 2 { let _ = try form.rows.remove(i) }
+            if after(path, "lines.") is .Some(rest) && row_of(rest) is .Some((i, name)) && i < form.rows.len() {
+                match name {
+                    "account" => { for a in invoice.ACCOUNTS { if a.name() == value { form.rows[i].account = a } } }
+                    "label" => { form.rows[i].label = value.clone() }
+                    "debit" => {
+                        form.rows[i].debit = value.clone()
+                        if !value.trim().is_empty() { form.rows[i].credit = "" }
+                    }
+                    _ => {
+                        form.rows[i].credit = value.clone()
+                        if !value.trim().is_empty() { form.rows[i].debit = "" }
+                    }
+                }
+            }
+        }
+    }
+    form.changed = true
+    form.adjustment.revision = app.fresh.clone()
+    app.adjusting.form = .Some(move form)
+}
+
+fn App.store_adjustment(mut app: App, e: Event) {
+    let form = std.mem.take(mut app.adjusting.form) ?? { return }
+    if !form.saving {
+        form.tried = true
+        let w = app.written_adjustment(form)
+        if w.issues.is_empty() {
+            form.saving = true
+            let a = w.adjustment.clone()
+            a.updated_at = e.now
+            if form.saved is .None { a.created_at = e.now }
+            app.commands.push(save_kept(ADJUSTMENTS, a, form.from).then("adjustment.saved", a.id))
+        } else {
+            app.bad("Not saved yet", w.issues[0].message)
+        }
+    }
+    app.adjusting.form = .Some(move form)
+}
+
+fn App.on_adjustment_saved(mut app: App, e: Event) {
+    let stored = e.read<invoice.Adjustment>()
+    let mine = false
+    if app.adjusting.form is .Some(form) { mine = form.adjustment.id == e.key && form.saving }
+    if stored is .Some(a) {
+        if a.storage is .Server && app.library.user is .None { return }
+        app.library.adjustments.put(a, mut app.commands)
+        app.good("Saved", "${a.title}, ${invoice.format_money(a.currency, a.size())}")
+        if mine {
+            // The books open where it is.
+            app.currency = a.currency.clone()
+            app.ledger = Ledger { basis: app.ledger.basis, period: .Some(a.date[0..7].clone()) }
+            app.go("/books")
+        }
+        return
+    }
+    if !mine { return app.bad("Could not save the adjustment", e.value) }
+    let form = std.mem.take(mut app.adjusting.form) ?? { return }
+    form.saving = false
+    form.changed = true
+    app.adjusting.form = .Some(move form)
+    if e.code == invoice.CHANGED {
+        app.prompt.dialog = .Conflict
+    } else {
+        app.bad("Could not save the adjustment", if e.ok { "The answer can't be read. Try again." } else { e.value })
+    }
+}
+
+/// Saves the open one over whatever is stored.
+fn App.replace_adjustment(mut app: App, e: Event) {
+    let form = std.mem.take(mut app.adjusting.form) ?? { return }
+    form.from = .None
+    app.adjusting.form = .Some(move form)
+    app.store_adjustment(e)
+}
+
+/// Drops what was typed for the latest that's stored.
+fn App.reopen_adjustment(mut app: App) {
+    app.adjusting.form = .None
+    let storage: invoice.Storage = if app.route is .Adjustment(place) { place.storage } else { .Local }
+    app.library.adjustments.reload(storage, mut app.commands)
+}
+
+/// What happens to adjustments. Its events all start with `adjustment.`.
+fn App.on_adjustments(mut app: App, e: Event) {
+    match e.name {
+        "adjustment.field" => app.edit_adjustment(e.key, e.value)
+        "adjustment.starter" => app.edit_adjustment("starter", e.value)
+        "adjustment.add" => app.edit_adjustment("add", "")
+        "adjustment.remove" => app.edit_adjustment("remove.${e.key}", "")
+        "adjustment.save" => app.store_adjustment(e)
+        "adjustment.saved" => app.on_adjustment_saved(e)
+        "adjustment.delete" => { if place_of(e.key) is .Some(place) { app.prompt.dialog = .DropAdjustment(place.clone()) } }
+        "adjustment.deleted" => {
+            app.on_dropped(e, "Adjustment deleted", "", "Could not delete the adjustment")
+            let place = place_of(e.key) ?? { return }
+            if !e.ok { return }
+            app.library.adjustments.drop(place, mut app.commands)
+            if app.route is .Adjustment(open) && open == place {
+                app.adjusting.form = .None
+                app.go("/books")
+            }
+        }
+        "adjustment.move" => { if app.library.syncs() { app.library.adjustments.move_all(mut app.commands) } }
+        "adjustment.moved" | "adjustment.cleared" => app.library.adjustments.on_moved(e, mut app.commands)
+        _ => {}
+    }
+}

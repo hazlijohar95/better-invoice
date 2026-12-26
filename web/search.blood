@@ -1,5 +1,5 @@
 /// The search over everything, which opens with ⌘K on any screen: the app's own screens, the saved
-/// invoices, expenses and the vault's documents. All of it is in memory already, so each key answers at once.
+/// invoices, expenses, adjustments and the vault's documents. All of it is in memory already, so each key answers at once.
 namespace web
 
 /// Something that was found, and the address it opens.
@@ -37,7 +37,14 @@ fn App.hits(app: App) -> Vec<Hit> {
     for p in app.library.purchases.all() {
         if count == HITS || words.is_empty() { break }
         if !p.has_words(words) { continue }
-        out.push(Hit { group: "Expenses", picture: "wallet", name: purchase_name(p), detail: "${day_text(p.date)} · ${money(p.currency, try p.total())}", address: "/expenses/${purchase_place(p).key()}" })
+        out.push(Hit { group: "Expenses", picture: "wallet", name: purchase_name(p), detail: "${day_text(p.date)} · ${money(p.currency, try p.total())}", address: "/expenses/${place_in(p).key()}" })
+        count += 1
+    }
+    count = 0
+    for a in app.library.adjustments.all() {
+        if count == HITS || words.is_empty() { break }
+        if !a.has_words(words) { continue }
+        out.push(Hit { group: "Adjustments", picture: "book", name: a.title.clone(), detail: "${day_text(a.date)} · ${esc(invoice.format_money(a.currency, a.size()))}", address: "/books/adjustments/${place_in(a).key()}" })
         count += 1
     }
     // The vault has a search of its own, so its documents only show up once they're looked for.

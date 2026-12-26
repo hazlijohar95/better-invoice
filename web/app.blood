@@ -1,5 +1,5 @@
 /// The whole state of the app, and which part of it each event goes to: `Library` is what's saved,
-/// `Editor` the invoice being written, `Buying` the purchase being written and `Prompt` the open dialog.
+/// `Editor` the invoice being written, `Buying` the purchase, `Adjusting` the adjustment, and `Prompt` the open dialog.
 namespace web
 
 @derive(Eq)
@@ -12,6 +12,8 @@ pub enum Route {
     NewPurchase
     Purchase(Place)
     Books
+    NewAdjustment
+    Adjustment(Place)
     Vault
     /// One document in the vault.
     Paper(Place)
@@ -60,6 +62,7 @@ pub struct App {
     editor: Editor = Editor {}
     prompt: Prompt = Prompt {}
     buying: Buying = Buying {}
+    adjusting: Adjusting = Adjusting {}
     ledger: Ledger = Ledger {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
@@ -99,6 +102,7 @@ fn route_of(address: str) -> Route {
         "/expenses" => .Expenses
         "/expenses/new" => .NewPurchase
         "/books" => .Books
+        "/books/adjustments/new" => .NewAdjustment
         "/vault" => .Vault
         "/create/invoice" => .Create
         "/connect" => .Connect
@@ -107,6 +111,7 @@ fn route_of(address: str) -> Route {
             if after(path, invoice.LINK) is .Some(link) && invoice.is_id(link) { return .Shared(link.clone()) }
             if place_of(after(path, "/vault/file/") ?? "") is .Some(place) { return .Paper(place.clone()) }
             if place_of(after(path, "/expenses/") ?? "") is .Some(place) { return .Purchase(place.clone()) }
+            if place_of(after(path, "/books/adjustments/") ?? "") is .Some(place) { return .Adjustment(place.clone()) }
             if place_of(after(path, "/edit/") ?? "") is .Some(place) { .Edit(place.clone()) } else { .Missing }
         }
     }
@@ -131,7 +136,7 @@ fn record_place(r: invoice.Record) -> Place { Place { storage: r.storage, id: r.
 fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
 /// Whether what's being written can be left: it's saved, or its draft can be kept.
-fn App.may_leave(app: App) -> bool { !app.buying.unsaved() && (!app.loose() || (!app.library.drafts_failed && app.draft_owner() is .Some(_))) }
+fn App.may_leave(app: App) -> bool { !app.buying.unsaved() && !app.adjusting.unsaved() && (!app.loose() || (!app.library.drafts_failed && app.draft_owner() is .Some(_))) }
 
 /// Goes to an address. What isn't saved stays behind as a draft, or it asks first where that can't be.
 fn App.visit(mut app: App, address: str, e: Event) {
@@ -163,6 +168,7 @@ fn App.load_account(mut app: App) { app.commands.push(http("GET /api/me", "").th
 fn App.load_local(mut app: App) {
     app.commands.push(list_invoices(.Local).then("local", ""))
     app.library.purchases.load(.Local, mut app.commands)
+    app.library.adjustments.load(.Local, mut app.commands)
     app.library.closings.load(.Local, mut app.commands)
 }
 
@@ -220,6 +226,7 @@ fn App.handle(mut app: App, e: Event) {
             app.library.load_server(mut app.commands)
             if app.library.user is .Some(_) {
                 app.library.purchases.load(.Server, mut app.commands)
+                app.library.adjustments.load(.Server, mut app.commands)
                 app.library.closings.load(.Server, mut app.commands)
             }
             app.load_papers()
@@ -264,6 +271,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ if e.name.starts_with("purchase.") => app.on_purchases(e)
+        _ if e.name.starts_with("adjustment.") => app.on_adjustments(e)
         _ if e.name.starts_with("books.") => app.on_books(e)
         _ if e.name.starts_with("search") => app.on_search(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
@@ -283,6 +291,7 @@ fn App.handle(mut app: App, e: Event) {
     }
     app.settle()
     app.settle_purchase()
+    app.settle_adjustment()
 }
 
 fn App.sign_out(mut app: App) { app.commands.push(http("POST /api/auth/sign-out", "").then("signed-out", "")) }
@@ -332,6 +341,10 @@ fn App.arrive(mut app: App, address: str) {
     }
     if route is .Connect { app.ask_about(query) }
     if route is .NewPurchase | .Purchase(_) { app.start_buying(query) }
+    if route is .NewAdjustment {
+        app.adjusting.starter = std.url.query_param(query, "as") ?? ""
+        app.adjusting.copy = std.url.query_param(query, "copy") ?? ""
+    }
     app.open(route)
 }
 
@@ -355,6 +368,7 @@ fn App.open(mut app: App, route: Route) {
     if keep { return }
     app.editor.close()
     app.buying.form = .None
+    app.adjusting.form = .None
     app.read_open()
     if route is .Edit(place) && fetch_invoice(place) is .Some(ask) { app.commands.push(ask.clone().then("opened", place.id)) }
 }
