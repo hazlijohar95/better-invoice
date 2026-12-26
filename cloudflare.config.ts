@@ -24,10 +24,15 @@ export default defineConfig({
 			DATABASE_URL: bindings.secret(),
 			GOOGLE_CLIENT_ID: bindings.secret(),
 			GOOGLE_CLIENT_SECRET: bindings.secret(),
-			// How often one API key may be used: 600 times a minute, counted in each of Cloudflare's locations.
+			// How often one API key or connected app may be used: 600 times a minute, counted in each of Cloudflare's
+			// locations, as the others are.
 			KEY_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 600, period: 60 } }),
 			// How often agents may register from one address in a minute.
 			AGENT_LIMIT: bindings.rateLimit({ namespace: "1002", simple: { limit: 10, period: 60 } }),
+			// How often one connected app may ask for new tokens in a minute. An agent that waits to be let in asks 12 times.
+			TOKEN_LIMIT: bindings.rateLimit({ namespace: "1003", simple: { limit: 20, period: 60 } }),
+			// How often one address may have us ask Google who signs in, or an app's page who it is, in a minute.
+			ASK_LIMIT: bindings.rateLimit({ namespace: "1004", simple: { limit: 30, period: 60 } }),
 			// The ids of webhooks that have something to be told.
 			WEBHOOKS: bindings.queue<string>({ name: "invoicely-webhooks" }),
 			// The vault's files. Nothing but this Worker reaches the bucket.

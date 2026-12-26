@@ -329,8 +329,8 @@ fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, s
 
     let held = sql"SELECT client, access FROM connections WHERE id = ${was.connection_id}".query_opt<Granted>()? ?? { return gone }
     if held.client != client { return gone }
-    let access = "${TOKEN}_${held.access}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
-    let refresh = "bar_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let access = "${TOKEN}_${held.access}_${secret_of(was.connection_id)?}"
+    let refresh = "bar_${secret_of(was.connection_id)?}"
     let b = sql.batch()
     drop_old_tokens(mut b, was.connection_id, now)
     let made = add_token(mut b, was.connection_id, "access", access, now + ACCESS_MS)
@@ -345,6 +345,10 @@ fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, s
         scope: scope_of(held.access)
     }))
 }
+
+/// What a connection's token ends with: the connection's id, and 128 random bits. By the id the Worker counts
+/// all its tokens together, however many it gets. A token with another id in it is no token at all.
+fn secret_of(connection: str) -> str needs { std.sys.Random } fails { std.os.Errno } { "$connection${new_id()?}" }
 
 fn scope_of(access: str) -> str { if access == "write" { "read write" } else { "read" } }
 

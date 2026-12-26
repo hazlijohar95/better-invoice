@@ -15,6 +15,8 @@ const DAY = 86_400_000
 /** How often one key may be used here in a minute, and how often agents may register from one address. */
 const KEY_LIMIT = 40
 const AGENT_LIMIT = 5
+const TOKEN_LIMIT = 6
+const ASK_LIMIT = 20
 
 /** Invoices from before 0006, one with each status there was. */
 const OLD_STATUSES = `
@@ -41,9 +43,15 @@ const valid = {
 /** What webhooks were sent, and what the other side says to the next ones: a status, or 200. */
 let posts
 let replies
+/** How often Google was asked. It never knows who signs in. */
+let asked = 0
 
 async function outside(request) {
   if (new URL(request.url).hostname === "ai.test") return aiPage(request)
+  if (new URL(request.url).hostname.endsWith("googleapis.com")) {
+    asked++
+    return new Response(null, { status: 400 })
+  }
   if (new URL(request.url).hostname !== "shop.test") return neon(request)
   posts.push({ headers: Object.fromEntries(request.headers), body: await request.text() })
   const status = replies.shift() ?? 200
@@ -132,11 +140,13 @@ before(async () => {
           env: {
             WEBHOOKS: { type: "queue", name: "webhooks" },
             DATABASE_URL: text("postgres://user:password@db.test/invoicely"),
-            GOOGLE_CLIENT_ID: text(""),
-            GOOGLE_CLIENT_SECRET: text(""),
+            GOOGLE_CLIENT_ID: text("id"),
+            GOOGLE_CLIENT_SECRET: text("secret"),
             DOCUMENTS: { type: "r2", name: "documents" },
             KEY_LIMIT: { type: "rate-limit", namespace: "1001", simple: { limit: KEY_LIMIT, period: 60 } },
             AGENT_LIMIT: { type: "rate-limit", namespace: "1002", simple: { limit: AGENT_LIMIT, period: 60 } },
+            TOKEN_LIMIT: { type: "rate-limit", namespace: "1003", simple: { limit: TOKEN_LIMIT, period: 60 } },
+            ASK_LIMIT: { type: "rate-limit", namespace: "1004", simple: { limit: ASK_LIMIT, period: 60 } },
           },
         },
         dev: { outboundService: { type: "fetcher", handler: outside } },
@@ -418,7 +428,8 @@ test("a body that takes much more memory or time than it's long is refused befor
     return r.status
   }
   const invoice = (rates, items) => JSON.stringify({ invoiceFields: { ...valid, invoiceDetails: { ...valid.invoiceDetails, pricesIncludeTax: true, billingDetails: Array(rates).fill({ label: "Tax", value: 1 }) }, items: Array(items).fill({ name: "A" }) } })
-  assert.equal(await send("/invoices", invoice(1, 300_000)), 413)
+  // Under 2 MB, so that it's refused for how many values it has.
+  assert.equal(await send("/invoices", `{"items":[${"{},".repeat(250_000)}{}]}`), 413)
   assert.equal(await send("/oauth/token", "a&".repeat(10_000)), 413)
   assert.equal(await send("/agent/identity", " ".repeat(20_000)), 413)
   const start = performance.now()
@@ -606,6 +617,73 @@ test("an app is let in, renews its access and is disconnected", async () => {
   assert.equal((await list(second.access_token)).status, 401)
   assert.equal((await ask({ grant_type: "refresh_token", refresh_token: second.refresh_token })).status, 400)
   assert.equal((await db.query("SELECT * FROM connection_tokens")).rows.length, 0)
+})
+
+test("all the tokens of an app are counted together, and so is asking for new ones", async () => {
+  // The counts start again with each minute of the clock, and this has to end before that.
+  const left = 60_000 - (Date.now() % 60_000)
+  if (left < 8000) await new Promise((done) => setTimeout(done, left))
+  const connect = async () => {
+    const verifier = "v".repeat(50)
+    const query = new URLSearchParams({ response_type: "code", client_id: "https://ai.test/client.json", redirect_uri: "https://ai.test/back", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" }).toString()
+    const { to } = await (await api("ada", "POST", "/connect", { query, access: "read" })).json()
+    return trade({ grant_type: "authorization_code", redirect_uri: "https://ai.test/back", code: new URL(to).searchParams.get("code"), code_verifier: verifier })
+  }
+  const trade = async (form, path = "/api/oauth/token") => {
+    const r = await worker.dispatchFetch(`${SITE}${path}`, { method: "POST", body: new URLSearchParams({ client_id: "https://ai.test/client.json", ...form }).toString() })
+    return { status: r.status, ...(await r.json()) }
+  }
+  const use = async (token) => {
+    const r = await worker.dispatchFetch(`${SITE}/api/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+    await r.text()
+    return r.status
+  }
+  const other = await connect()
+  let last = await connect()
+  const tokens = [last]
+  const renew = (token) => trade({ grant_type: "refresh_token", refresh_token: token.refresh_token })
+  for (let i = 0; i < 2 * TOKEN_LIMIT + 1; i++) {
+    const next = await renew(last)
+    if (next.status === 429) break
+    assert.equal(next.status, 200)
+    tokens.push((last = next))
+  }
+  assert.ok(tokens.length <= 2 * TOKEN_LIMIT + 1)
+  // No other way of writing it gets past the count.
+  const raw = async (body, path = "/api/oauth/token") => {
+    const r = await worker.dispatchFetch(`${SITE}${path}`, { method: "POST", body })
+    await r.text()
+    return r.status
+  }
+  const [id, grant, shown] = ["client_id=https%3A%2F%2Fai.test%2Fclient.json", "grant_type=refresh_token", `refresh_token=${last.refresh_token}`]
+  assert.equal(await raw(`${id}&${grant}&${shown}`), 429)
+  assert.equal(await raw(`assertion=x&claim_token=x&${id}&${grant}&${shown}`), 429)
+  for (const body of [`${id}&${grant}&refresh_token=x&${shown}`, `${id}&grant_type=x&${grant}&${shown}`, `${id};${grant};${shown}`, `${id}&${grant}&refresh_token=x;${shown}`, `${id}&${grant}&refresh%5Ftoken=${last.refresh_token}`, `${id}&${grant}&Refresh_Token=${last.refresh_token}`, `${id}&${grant}& ${shown}`, `${id}&${grant}&${shown}%20`, `?${grant}&${id}&${shown}`, `\uFEFF${grant}&${id}&${shown}`]) assert.notEqual(await raw(body), 200, body)
+  for (const path of ["/api/oauth/%74oken", "/api//oauth/token", "/api/oauth/token/", "/api/oauth/token?a"]) assert.notEqual(await raw(`${id}&${grant}&${shown}`, path), 200, path)
+  assert.equal((await renew(other)).status, 200)
+
+  let status = 200
+  for (let i = 0; i < 2 * KEY_LIMIT + 1 && status === 200; i++) status = await use(tokens[i % tokens.length].access_token)
+  assert.equal(status, 429)
+  for (const more of ["\t", "\t ", " \t"]) assert.notEqual(await use(more + last.access_token), 200)
+  assert.equal(await use(other.access_token), 200)
+  // A token with the connection's id that isn't its own is refused.
+  assert.equal(await use(other.access_token.slice(0, -32) + "0".repeat(32)), 401)
+  await db.exec("DELETE FROM connections")
+})
+
+test("Google and the pages of apps aren't asked without end for one address", async () => {
+  const back = async (from) => {
+    const r = await worker.dispatchFetch(`${SITE}/api/auth/callback/google?state=s&code=c`, { redirect: "manual", headers: { "CF-Connecting-IP": from, Cookie: "invoicely_sign_in=s.v.%2Fdashboard" } })
+    await r.text()
+    assert.deepEqual([r.status, r.headers.get("location")], [302, "/dashboard?login=failed"])
+  }
+  asked = 0
+  for (let i = 0; i < 3 * ASK_LIMIT; i++) await back("192.0.2.9")
+  assert.ok(asked >= ASK_LIMIT && asked <= 2 * ASK_LIMIT, `asked ${asked} times`)
+  const before = asked
+  await back("192.0.2.10")
+  assert.equal(asked, before + 1)
 })
 
 test("a code that's traded twice at once ends the connection", async () => {

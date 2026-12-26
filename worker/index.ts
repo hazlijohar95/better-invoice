@@ -64,10 +64,11 @@ const decoder = new TextDecoder();
 export default {
 	async fetch(request) {
 		if (await isCrowding(request)) return Response.json({ error: "rate_limited", message: "Too many registrations from here. Wait a minute." }, { status: 429, headers: { "Retry-After": "60" } });
-		if (await isTooMuch(request)) return refuse(429, "This API key is used too often. Wait a minute.", { "Retry-After": "60" });
+		if (await isTooMuch(request)) return refuse(429, "This API key or app is used too often. Wait a minute.", { "Retry-After": "60" });
 		// A file goes to R2 without passing through the API, which only says where to.
 		if (isFile(request)) return handle(request, new Uint8Array());
 		const body = await read(request, /^\/api\/(oauth|agent)\//.test(new URL(request.url).pathname) ? MAX_OPEN_BODY : MAX_BODY);
+		if (body && (await isTrading(request, body))) return Response.json({ error: "rate_limited", error_description: "New tokens are asked for too often. Wait a minute." }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
 		if (!body || hasTooMany(body)) return refuse(413, "This is too large. Try a smaller logo or signature, or fewer lines.");
 		return handle(request, body);
 	},
@@ -84,15 +85,43 @@ function refuse(status: number, message: string, headers?: Record<string, string
 	return Response.json({ code: String(status), message }, { status, headers });
 }
 
-/** Whether a program goes over the number of requests its key may make. People in a browser aren't counted. */
+/** A token of a connected app, and in it the id of the connection, which all of its tokens have. */
+const APP_TOKEN = /^(?:bat_(?:read|write)|bar|bas)_([0-9a-f]{32})[0-9a-f]{32}$/;
+
+/** What each way of asking for new tokens shows. A code isn't among them: it works once. */
+const SHOWN: Record<string, string> = {
+	refresh_token: "refresh_token",
+	"urn:ietf:params:oauth:grant-type:jwt-bearer": "assertion",
+	"urn:workos:agent-auth:grant-type:claim": "claim_token",
+};
+
+/** What a key or token is counted by: a hash, so that it's handed to nothing else, or the app's connection. */
+async function counted(token: string): Promise<string> {
+	const connection = APP_TOKEN.exec(token)?.[1];
+	return connection ?? hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(token))));
+}
+
+/** Whether a program goes over the number of requests its key, or its connection, may make. People in a browser aren't counted. */
 async function isTooMuch(request: Request): Promise<boolean> {
 	const shown = request.headers.get("Authorization");
 	if (!shown) return false;
 	// The API takes `bearer` in any case and with more spaces, and each way of writing it mustn't have a count of its own.
 	const key = shown.replace(/^bearer +/i, "");
-	// Counted by a hash, so that the key itself is handed to nothing else.
-	const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(key)));
-	return !(await env.KEY_LIMIT.limit({ key: hex(sum) })).success;
+	return !(await env.KEY_LIMIT.limit({ key: await counted(key) })).success;
+}
+
+/** Whether an app asks for new tokens too often. Each is a row in the database until it ends. */
+async function isTrading(request: Request, body: Uint8Array): Promise<boolean> {
+	if (new URL(request.url).pathname !== "/api/oauth/token") return false;
+	const form = new URLSearchParams(decoder.decode(body));
+	const token = form.get(SHOWN[form.get("grant_type") ?? ""] ?? "");
+	return token !== null && !(await env.TOKEN_LIMIT.limit({ key: await counted(token) })).success;
+}
+
+/** Whether someone has us ask other servers too often. */
+async function isAsking(request: Request): Promise<boolean> {
+	const from = request.headers.get("CF-Connecting-IP");
+	return from !== null && !(await env.ASK_LIMIT.limit({ key: network(from) })).success;
 }
 
 /** Whether someone registers agents too often. It takes no key and no session, so it's counted by where it comes from. */
@@ -200,8 +229,9 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 
 async function carryOut(ask: Ask, request: Request): Promise<object> {
 	if ("Sql" in ask) return runQueries(ask.Sql.queries);
-	if ("Google" in ask) return askGoogle(ask.Google);
-	if ("Page" in ask) return readPage(ask.Page.url);
+	// A sign-in asks Google twice, and the form is the first.
+	if ("Google" in ask) return ask.Google.form && (await isAsking(request)) ? { body: null } : askGoogle(ask.Google);
+	if ("Page" in ask) return (await isAsking(request)) ? { body: null } : readPage(ask.Page.url);
 	if ("Store" in ask) return storeFile(ask.Store, request);
 	if ("Drop" in ask) await dropFiles(ask.Drop.names);
 	else ring(ask.Deliver.webhooks);
