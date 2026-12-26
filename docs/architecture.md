@@ -26,7 +26,7 @@ The session or the key is checked in the same batch as the first query, so a sim
 
 Logos and signatures are in their own table, stored once per account however many invoices show them.
 
-An account can have 10,000 invoices, and `GET /api/invoices` sends all of them at once, without their pictures. Paging it would change the API and the app's search, which works on the whole list.
+An account can have 10,000 invoices, and `GET /api/invoices` sends all of them at once, without their pictures. A Worker has 128 MB of memory, and reading the list takes several times its size, so an account's invoices and events can take 10 MB together. That's about 7,800 invoices of five lines. `MAX_STORED` in `server/store.blood` is the limit. Paging it would change the API and the app's search, which works on the whole list.
 
 ## The vault
 

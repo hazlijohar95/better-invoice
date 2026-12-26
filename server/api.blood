@@ -11,6 +11,7 @@ const NO_LINK: str = "This link doesn't work any more. Ask whoever sent it to yo
 const SAME_KIND: str = "invoiceDetails.kind: This can't change once it's saved. Create a new one instead."
 const UNREADABLE: str = "This invoice is stored, but it can't be read."
 const TOO_MANY_INVOICES: str = "You have reached the maximum number of invoices in your account! Try deleting some invoices."
+const NO_ROOM: str = "There's no room left in your account for this. Try deleting some invoices, or shortening long notes."
 const TOO_MANY_EVENTS: str = "An invoice can have ${invoice.MAX_EVENTS} events at most."
 const TOO_MANY_IMAGES: str = "You have reached the maximum number of images in your account! Try deleting some images."
 
@@ -331,7 +332,8 @@ fn save_invoice(who: Caller, new: invoice.NewInvoice, today: str) -> http.Respon
     }
     let found = asked.allowed()?
     if found.record is .Some(row) { return saved(201, row, today) }
-    if found.full { refuse(403, TOO_MANY_INVOICES) } else { changed() }
+    if found.full { return refuse(403, TOO_MANY_INVOICES) }
+    if found.too_large { refuse(403, NO_ROOM) } else { changed() }
 }
 
 fn change_invoice(who: Caller, id: str, edit: invoice.Edited, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
@@ -345,7 +347,8 @@ fn change_invoice(who: Caller, id: str, edit: invoice.Edited, today: str) -> htt
     }
     let found = asked.known()?
     if found.record is .Some(row) { return saved(200, row, today) }
-    if found.exists { changed() } else { refuse(404, NO_INVOICE) }
+    if !found.exists { return refuse(404, NO_INVOICE) }
+    if found.too_large { refuse(403, NO_ROOM) } else { changed() }
 }
 
 fn note_event(who: Caller, id: str, event: invoice.Event, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
@@ -353,7 +356,7 @@ fn note_event(who: Caller, id: str, event: invoice.Event, today: str) -> http.Re
     let .Some(record) = there.row.record(there.events) else { return saved(200, there, today) }
     need_event(event, record.invoice_fields.invoice_details.kind)?
     let .Some(kept) = add_event(who, id, event)?.known()? else { return refuse(404, NO_INVOICE) }
-    if !std.slice.any(kept.events, { e => e.id == event.id }) { return refuse(403, TOO_MANY_EVENTS) }
+    if !std.slice.any(kept.events, { e => e.event() == .Some(event.clone()) }) { return refuse(403, if kept.events.len() >= invoice.MAX_EVENTS { TOO_MANY_EVENTS } else { NO_ROOM }) }
     saved(200, kept, today)
 }
 

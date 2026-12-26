@@ -347,10 +347,29 @@ fn drop_pictures(mut b: sql.Batch, who: Caller) {
 /// The most invoices one account may hold.
 const MAX_INVOICES: i64 = 10_000
 
+/// The most bytes that an account's invoices and events may take together, without pictures. They're all
+/// listed at once, which takes several times as much memory, and a Worker has 128 MB.
+const MAX_STORED: i64 = 10_000_000
+
+/// What an invoice or an event takes besides its document or its note.
+const ROW: i64 = 200
+
+/// Whether `added` bytes fit beside the invoices and events that these conditions pick.
+fn Caller.fits(who: Caller, invoices: sql.Query, events: sql.Query, added: i64) -> sql.Query {
+    sql"((SELECT COALESCE(SUM(octet_length(CAST(document AS TEXT)) + $ROW), 0) FROM invoices WHERE user_id = ${who.id()} AND $invoices)
+        + (SELECT COALESCE(SUM(octet_length(note) + $ROW), 0) FROM events WHERE user_id = ${who.id()} AND $events) + $added <= $MAX_STORED)"
+}
+
+fn Parts.size(p: Parts) -> i64 { p.document.len().to_i64() + ROW }
+
+fn size_of(e: invoice.Event) -> i64 { e.note.len().to_i64() + ROW }
+
 struct Added {
     record: Option<Kept>
-    /// Whether the account has no room left. Otherwise no record means the id is taken.
+    /// Whether the account has as many invoices as it may.
     full: bool
+    /// Whether this one is too large for the room that's left. Otherwise no record means the id is taken.
+    too_large: bool
 }
 
 /// Whether an invoice `i` holds something else than this.
@@ -372,12 +391,20 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
     let created_at = new.created_at ?? who.now
     if created_at <= 0 || created_at > who.now { created_at = who.now }
     let number = new.invoice_fields.number()
-    let may = sql"syncs = 1 AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES"
 
     let b = sql.batch()
     let user = who.ask(mut b)
     who.lock(mut b)
     let parts = store_pictures(mut b, who, new.invoice_fields)
+    let size = parts.size()
+    // The events that come along replace its own.
+    let others = sql.frag("TRUE")
+    if new.events is .Some(list) {
+        for e in list { size += size_of(e) }
+        others = sql"invoice_id <> $id"
+    }
+    let fits = who.fits(sql"id <> $id", others, size)
+    let may = sql"syncs = 1 AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES AND $fits"
     let _ = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)")
     let told = who.note(mut b, .Edited, id, .None, sql"$may AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND i.revision = $revision AND ${parts.differ()})")
     let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
@@ -393,13 +420,14 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
         let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id
             AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = events.user_id AND i.id = events.invoice_id AND i.revision = $revision)
             AND NOT ${who.touched(id, sql.frag("events.id"))}")
-        for i in 0..list.len() { store_event(mut b, who, id, .Some(revision.clone()), list[i], who.now + i.to_i64()) }
+        for i in 0..list.len() { store_event(mut b, who, id, .Some(revision.clone()), list[i], who.now + i.to_i64(), sql.frag("TRUE")) }
     }
     let events = b.query_all<EventRow>(who.events_of(id))
     let count = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()}")
+    let room = b.query_one<Count>(sql"SELECT CASE WHEN $fits THEN 1 ELSE 0 END AS n")
     let out = b.run()?
     tell(out.rows(told)?)
-    Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, out.rows(events)?), full: out.one(count)?.n >= MAX_INVOICES } }
+    Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, out.rows(events)?), full: out.one(count)?.n >= MAX_INVOICES, too_large: out.one(room)?.n == 0 } }
 }
 
 @derive(sql.Row)
@@ -409,6 +437,8 @@ struct Changed {
     record: Option<Kept>
     /// Whether the invoice is there, changed or not.
     exists: bool
+    /// Whether it's too large now for the room that's left.
+    too_large: bool
 }
 
 /// Replaces the document and leaves its events alone. No record when the invoice is gone
@@ -417,7 +447,7 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
     let number = edit.invoice_fields.number()
     // The edit itself may be stored already, when its answer was lost.
-    let unchanged = match edit.from {
+    let from = match edit.from {
         .Some(from) => sql"AND revision IN ($from, $revision)"
         .None => sql.frag("")
     }
@@ -425,6 +455,8 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     let user = who.ask(mut b)
     who.lock(mut b)
     let parts = store_pictures(mut b, who, edit.invoice_fields)
+    let fits = who.fits(sql"id <> $id", sql.frag("TRUE"), parts.size())
+    let unchanged = sql"$from AND $fits"
     let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND (i.revision <> $revision OR ${parts.differ()}) $unchanged)")
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
@@ -432,13 +464,14 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     drop_pictures(mut b, who)
     let events = b.query_all<EventRow>(who.events_of(id))
     let there = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()} AND id = $id")
+    let room = b.query_one<Count>(sql"SELECT CASE WHEN $fits THEN 1 ELSE 0 END AS n")
     let out = b.run()?
     tell(out.rows(told)?)
-    Asked { user: out.opt(user)?, found: Changed { record: with_events(out.opt(row)?, out.rows(events)?), exists: out.one(there)?.n > 0 } }
+    Asked { user: out.opt(user)?, found: Changed { record: with_events(out.opt(row)?, out.rows(events)?), exists: out.one(there)?.n > 0, too_large: out.one(room)?.n == 0 } }
 }
 
-/// Queues an event of an invoice of theirs. It replaces the one that has its id.
-fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<str>, e: invoice.Event, at: i64) {
+/// Queues an event of an invoice of theirs, if it `fits`. It replaces the one that has its id.
+fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<str>, e: invoice.Event, at: i64, fits: sql.Query) {
     let same = match revision {
         .Some(r) => sql"AND revision = $r AND NOT ${who.touched(invoice_id, sql"${e.id}")}"
         .None => sql.frag("")
@@ -446,7 +479,7 @@ fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<
     let amount: Option<str> = if e.amount is .Some(a) { .Some(a.to_str()) } else { .None }
     let _ = b.exec(sql"INSERT INTO events(invoice_id, id, user_id, act, day, amount, note, created_at)
         SELECT id, ${e.id}, user_id, ${e.act.name()}, ${e.day}, $amount, ${e.note}, $at FROM invoices
-        WHERE user_id = ${who.id()} AND id = $invoice_id $same
+        WHERE user_id = ${who.id()} AND id = $invoice_id $same AND $fits
             AND (SELECT count(*) FROM events WHERE user_id = ${who.id()} AND invoice_id = $invoice_id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
         ON CONFLICT(user_id, invoice_id, id) DO UPDATE SET act = excluded.act, day = excluded.day, amount = excluded.amount, note = excluded.note")
 }
@@ -463,13 +496,14 @@ fn finish_event(who: Caller, move b: sql.Batch, user: sql.OptSlot<User>, told: s
 /// Notes an event. The same one again, after an answer that got lost, changes nothing.
 fn add_event(who: Caller, id: str, e: invoice.Event) -> Asked<Option<Kept>> needs { sql.Db, Webhooks } fails { sql.Error } {
     let amount = if e.amount is .Some(a) { a.to_str() } else { "" }
+    let fits = who.fits(sql.frag("TRUE"), sql"NOT (invoice_id = $id AND id = ${e.id})", size_of(e))
     let b = sql.batch()
     let user = who.ask(mut b)
-    let told = who.note(mut b, .EventAdded, id, .Some(e.id.clone()), sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)
+    let told = who.note(mut b, .EventAdded, id, .Some(e.id.clone()), sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id) AND $fits
         AND (SELECT count(*) FROM events WHERE user_id = users.id AND invoice_id = $id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
         AND NOT EXISTS (SELECT 1 FROM events WHERE user_id = users.id AND invoice_id = $id AND id = ${e.id} AND act = ${e.act.name()}
             AND day = ${e.day} AND COALESCE(amount, '') = $amount AND note = ${e.note})")
-    store_event(mut b, who, id, .None, e, who.now)
+    store_event(mut b, who, id, .None, e, who.now, fits)
     finish_event(who, move b, user, told, id)?
 }
 
