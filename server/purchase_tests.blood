@@ -121,3 +121,33 @@ test "an AI saves a receipt, notes its payment and sums up what was spent" {
         assert tool(reads, "find_purchases", "{}")?.contains("Acme") && tool_problem(reads, "save_purchase", r#"{"id":"a","fields":{}}"#)? == ONLY_READS
     }
 }
+
+test "a category nobody gave is worked out from the ones that were chosen, and renamed everywhere" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let bare = r#"{"vendor":"Acme Ltd","date":"2026-12-02","currency":"USD","lines":[{"amount":"10"}]}"#
+        let first = bought_in(http.call(.Put, "/api/purchases/a", who, saving(bare, "\"revision\":\"r1\"", "")))?.lines[0].clone()
+        assert first.category.is_empty() && !first.guessed
+        assert http.call(.Put, "/api/purchases/b", who, saving(BILL, "", "")).status == 201
+        // The same again now finds one, and is told apart from a choice.
+        let next = saving(bare, "\"revision\":\"r1\"", "")
+        let filled = bought_in(http.call(.Put, "/api/purchases/c", who, next))?.lines[0].clone()
+        assert filled.category == "Software" && filled.guessed
+        assert http.call(.Put, "/api/purchases/c", who, next).status == 200
+        assert std.text.join([c.kind.clone() for c in changes_in(http.call(.Get, "/api/changes", who))?], " ") == "purchase.created purchase.created purchase.created"
+
+        assert http.call(.Put, "/api/closings/2026-12?today=2027-01-05", who).status == 422
+        let named = http.call(.Put, "/api/me/categories", who, r#"{"was":"Software","now":"Tools"}"#)
+        assert named.status == 200 && body_text(named) == r#"{"list":[{"was":"Software","now":"Tools"}]}"#
+        assert body_text(http.call(.Get, "/api/me", who)).contains("\"now\":\"Tools\"")
+        assert bought_in(http.call(.Get, "/api/purchases/b", who))?.lines[0].category == "Tools"
+        assert body_text(http.call(.Get, "/api/entries", who)).contains("\"label\":\"Tools\"")
+        // A program that still uses the old name is understood.
+        assert bought_in(http.call(.Put, "/api/purchases/d", who, saving(BILL, "", "")))?.lines[0].category == "Tools"
+        assert http.call(.Put, "/api/me/categories", who, "{\"was\":\"Rent\",\"now\":\"${std.text.repeat("x", 100)}\"}").status == 200
+        // Nobody else's are touched, and a key can't do it.
+        assert !body_text(http.call(.Get, "/api/me", signed_in(true, "eve")?)).contains("Tools")
+        assert http.call(.Put, "/api/me/categories", key_for(who, "write")?, r#"{"was":"Tools","now":"X"}"#).status == 403
+    }
+}

@@ -1,0 +1,113 @@
+namespace invoice
+
+/// Something that was bought from this vendor, which the owner put in this category.
+fn chosen(vendor: str, description: str, category: str) -> Purchase {
+    Purchase { vendor: vendor.clone(), date: "2026-12-01", currency: "USD", lines: [Cost { category: category.clone(), description: description.clone(), amount: num("10") }] }
+}
+
+/// What's learned from these, the last one first.
+fn sorter(rows: [(str, str, str)]) -> Sorter {
+    let made: Vec<Purchase> = []
+    for i in 0..rows.len() {
+        let (vendor, description, category) = rows[i]
+        made.push(Purchase { id: "$i", ..chosen(vendor, description, category) })
+    }
+    Sorter.of(merge_stored([], made), Names {})
+}
+
+/// What's filled in, or what would be offered with a `?` after it.
+fn Sorter.says(s: Sorter, vendor: str, description: str) -> str {
+    let g = s.guess(vendor, description) ?? { return "" }
+    if g.sure { g.category.clone() } else { "${g.category}?" }
+}
+
+test "a new owner gets what's known about a vendor and the words" {
+    let s = sorter([])
+    for (vendor, description, category) in [
+        ("GitHub, Inc.", "", "Software"), ("Tenaga Nasional Berhad", "", "Utilities"), ("Uber", "", "Travel"),
+        ("UBER EATS 8842", "", "Meals"), ("McDonald's Bangsar", "", "Meals"), ("AT&T", "", "Phone and internet"),
+        ("Booking.com", "", "Travel"), ("Google Ads", "", "Advertising"), ("Google", "", "Software"),
+        ("Seri Pacific Hotels", "", "Travel"), ("Ah Seng", "Laptop repairs", ""), ("Ah Seng", "Repairs", "Repairs"),
+        ("Amazon", "", ""), ("Amazon", "Two monitors", "Equipment"), ("Restoran Ali", "", "Meals"),
+        ("Ace", "Car rental", "Travel"), ("Ace", "Rent for May", "Rent"), ("Ace", "Payment for insurance", "Insurance"), ("Ace", "Speaker for the restaurant", ""), ("Delta Faucets", "", ""), ("Delta", "", "Travel"), ("", "", ""),
+    ] { assert s.says(vendor, description) == category }
+}
+
+test "what the owner chose comes before what's known" {
+    let s = sorter([("GitHub", "", "Tools"), ("Lim & Sons Sdn Bhd", "", "Rent")])
+    assert s.says("github inc", "") == "Tools" && s.says("LIM & SONS", "June") == "Rent"
+    // One choice is about that vendor. Two vendors show what the owner calls it.
+    assert s.says("Figma", "") == "Software"
+    assert sorter([("GitHub", "", "Tools"), ("Figma", "", "Tools")]).says("Slack", "") == "Tools"
+    assert sorter([("GitHub", "", "Tools"), ("Figma", "", "Software")]).says("Slack", "") == "Software"
+}
+
+test "a vendor that sells several things goes by what was bought" {
+    let s = sorter([("Amazon", "Printer paper", "Office supplies"), ("Amazon", "Standing desk", "Equipment")])
+    assert s.says("Amazon", "Paper") == "Office supplies" && s.says("Amazon", "Desk lamp") == "Equipment"
+    assert s.says("Amazon", "") == "Office supplies?" && s.says("Amazon", "Laptop") == "Equipment"
+    // One that always went to one place, until it says something else. Once isn't always.
+    assert sorter([("Amazon", "Printer paper", "Office supplies")]).says("Amazon", "") == "Office supplies?"
+    let one = sorter([("Amazon", "Printer paper", "Office supplies"), ("Amazon", "Pens", "Office supplies")])
+    assert one.says("Amazon", "") == "Office supplies" && one.says("Amazon", "MacBook") == "Equipment?"
+    assert sorter([("Zed", "", "Travel"), ("Zed", "", "Travel"), ("Zed", "", "Travel"), ("Zed", "", "Meals")]).says("Zed", "") == "Travel"
+    assert one.offers("Amazon", "MacBook", ["Rent", "Travel"], 3) == ["Equipment", "Office supplies", "Rent"]
+}
+
+test "branches of one vendor go together, and a word is learned from several" {
+    let s = sorter([("Klinik Mediviron Bangsar", "", "Medical"), ("Klinik Kita", "", "Medical")])
+    assert s.says("Klinik Mediviron Subang", "") == "Medical" && s.says("Klinik Ria", "") == "Medical?"
+    let more = sorter([("Klinik Mediviron", "", "Medical"), ("Klinik Kita", "", "Medical"), ("Klinik Ajwa", "", "Medical")])
+    assert more.says("Klinik Ria", "") == "Medical"
+}
+
+test "only what someone chose teaches, and only what nobody chose is changed" {
+    let p = chosen("Zed", "", "Travel")
+    p.lines[0].guessed = true
+    let views: Vec<view Purchase> = [p]
+    assert Sorter.of(views, Names {}).guess("Zed", "") is .None
+
+    let s = sorter([("Zed", "", "Rent")])
+    assert s.sort(mut p) && p.lines[0].category == "Rent" && p.lines[0].guessed && !s.sort(mut p)
+    p.lines[0].guessed = false
+    p.lines[0].category = "Meals"
+    assert !s.sort(mut p) && p.lines[0].category == "Meals"
+    // A guess that nothing speaks for any more is better than none.
+    let gone = chosen("Nobody", "", "Rent")
+    gone.lines[0].guessed = true
+    assert !s.sort(mut gone) && gone.lines[0].category == "Rent" && gone.lines[0].guessed
+}
+
+test "a category keeps its new name" {
+    let n = Names {}
+    n.rename("Travel", "Trips")
+    assert n.of("travel") == "Trips" && n.of("Meals") == "Meals"
+    n.rename("Trips", "Journeys")
+    assert n.of("Travel") == "Journeys" && n.of("Trips") == "Journeys"
+    n.rename("Meals", "Journeys")
+    assert n.of("Meals") == "Journeys" && n.problem().is_empty()
+    n.rename("Journeys", "Travel")
+    assert n.of("Travel") == "Travel" && n.of("Trips") == "Travel" && n.of("Journeys") == "Travel" && n.of("Meals") == "Travel" && n.problem().is_empty()
+
+    let views: Vec<view Purchase> = []
+    let trips = Names {}
+    trips.rename("Travel", "Trips")
+    assert Sorter.of(views, trips).says("Uber", "") == "Trips"
+    let here = Names { list: [Name { was: "Travel", now: "Away" }, Name { was: "Rent", now: "Office" }] }
+    let both = trips.and(here)
+    assert both.of("Travel") == "Trips" && both.of("Rent") == "Office"
+}
+
+test "a new name counts in closed months without a correction" {
+    let p = chosen("Zed", "", "Travel")
+    p.id = "a"
+    let views: Vec<view Purchase> = [p]
+    let nobody: Vec<view Record> = []
+    let closing = close_books(Books.of(nobody, views, .Accrual), Books.of(nobody, views, .Cash), [], .Server, "2026-12", 1)
+    let n = Names {}
+    n.rename("Travel", "Trips")
+    let now = p.clone().renamed(n)
+    let later: Vec<view Purchase> = [now]
+    let b = Books.of(nobody, later, .Accrual).keep([closing.renamed(n)], .Accrual)
+    assert b.postings.len() == 1 && b.spending("USD", "").categories == [Share { name: "Trips", amount: num("10") }]
+}

@@ -16,9 +16,17 @@ What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether 
 
 A line's amount is what was paid, with every tax in it. The core doesn't know which taxes can be claimed back: that's for the owner to say, on each line, and what they say is left out of the expense. Categories are the owner's own words, with a list to start from.
 
+## Categories
+
+`core/sorting.blood` fills in the categories, in the browser and on the server alike. A `Sorter` is learned from the purchases each time, so there's nothing to train or store, and nothing is sent anywhere. For each line it goes by, in this order: what the owner chose for that vendor before, or for its other branches; a list of known vendors and of words in English and Malay, under what the owner calls that kind of thing; and the words that everything they put in one category has in common. It only fills in what it's sure of. The rest is asked on Expenses, once for each vendor.
+
+A category that was worked out is marked `guessed` on its line. Those teach the `Sorter` nothing, or a mistake would prove itself right, and only those change when the owner corrects another one from the same vendor. What somebody chose and what's in a closed month stay as they are.
+
+A new name for a category is kept as a pair of names (`Names`), in `users.categories` or in this browser's default details, and applied whenever purchases and closings are read. So it counts everywhere at once without a purchase being saved again, and a closed month gets the name without a correction. Renaming to a name that's in use makes the two one.
+
 In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again, so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together. `server/texts.blood` does this for purchases and adjustments alike, and in the browser `web/kept.blood` does the same for their lists and for moving them to the account.
 
-A new one is filled in from the vendor's last purchase and from its document in the vault, until someone types something else. The document holds the purchase's id in the field it has for an invoice's.
+A new one is filled in from its document in the vault, with the currency of the vendor's last purchase and the category the `Sorter` gives, until someone types something else. The document holds the purchase's id in the field it has for an invoice's.
 
 ## The books
 

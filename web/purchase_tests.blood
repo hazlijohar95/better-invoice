@@ -265,3 +265,131 @@ test "an expense's words can't become markup" {
         assert !app.view().contains("<img src=x")
     }
 }
+
+/// An expense that nobody gave a category.
+fn bare(id: str, vendor: str, date: str) -> invoice.Purchase {
+    let p = purchase(id, vendor, date, "10")
+    p.lines[0].category = ""
+    p
+}
+
+test "a new expense gets its category by itself, and a choice stays" {
+    let app = bought("/expenses/new", false, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut app, "purchase.field", "vendor", "ACME Sdn Bhd")
+    assert app.view().contains("value=\"Travel\"") && app.view().contains("Like your others from ACME Sdn Bhd.")
+    tell(mut app, "purchase.field", "vendor", "Figma")
+    assert app.view().contains("value=\"Software\"")
+    tell(mut app, "purchase.field", "vendor", "Qwertz")
+    assert (app.buying.form ?? { return assert false }).rows[0].category.is_empty()
+    tell(mut app, "purchase.field", "lines.0.description", "Flight to Penang")
+    assert app.view().contains("value=\"Travel\"")
+    tell(mut app, "purchase.field", "lines.0.amount", "5")
+    tell(mut app, "purchase.save", "", "")
+    let sent = sent_purchase(app)?.record
+    assert sent.lines[0].category == "Travel" && sent.lines[0].guessed
+
+    // What somebody chose is left as it is, whatever is typed after that.
+    let app = bought("/expenses/new", false, [])
+    tell(mut app, "purchase.field", "lines.0.category", "Fun")
+    tell(mut app, "purchase.field", "vendor", "Figma")
+    tell(mut app, "purchase.field", "lines.0.amount", "5")
+    tell(mut app, "purchase.save", "", "")
+    let sent = sent_purchase(app)?.record
+    assert sent.lines[0].category == "Fun" && !sent.lines[0].guessed
+}
+
+test "one answer sorts everything from a vendor, one save at a time" {
+    let app = bought("/expenses", false, [bare("a", "Qwertz", "2026-12-01"), bare("b", "Qwertz Ltd", "2026-11-01"), bare("c", "Other", "2026-12-02")])
+    let page = app.view()
+    assert page.contains("What were these for?") && page.contains("2 expenses, $20.00")
+    let at = page.find("purchase.sort\" data-key=\"local/a 0 ") ?? page.find("purchase.sort\" data-key=\"local/b 0 ") ?? { return assert false }
+    assert at > 0
+    tell(mut app, "purchase.sort", "local/a 0 Marketing", "")
+    let first = sent_purchase(app)?
+    assert first.from == .Some("r") && first.record.lines[0].category == "Marketing" && !first.record.lines[0].guessed && first.record.revision != "r"
+    assert !app.view().contains(">Qwertz</a></strong><p>2")
+    tell(mut app, "purchase.sorted", "local/${first.record.id}", std.json.encode(first.record))
+    let second = sent_purchase(app)?.record
+    assert second.id != first.record.id && second.lines[0].category == "Marketing"
+    tell(mut app, "purchase.sorted", "local/${second.id}", std.json.encode(second))
+    assert asked(app, "db.save") is .None && app.buying.sorting.is_empty()
+    // The other way to answer is the list with all of them.
+    tell(mut app, "purchase.sort", "local/c 0", "Travel")
+    let third = sent_purchase(app)?.record
+    assert third.id == "c" && third.lines[0].category == "Travel"
+    tell(mut app, "purchase.sorted", "local/c", "It was changed somewhere else")
+    assert app.buying.sorting.is_empty()
+}
+
+test "older expenses that we know are sorted with one click, but not in a closed month" {
+    let app = bought("/expenses", false, [bare("a", "Figma", "2026-12-01"), bare("b", "Figma", "2026-10-01")])
+    assert app.view().contains("2 older expenses have no category")
+    app.library.closings.rows = [invoice.Closing { storage: .Local, through: "2026-10", closed_at: 1, accrual: [], cash: [] }]
+    assert app.view().contains("1 older expense has no category")
+    tell(mut app, "purchase.sort-all", "", "")
+    let sent = sent_purchase(app)?.record
+    assert sent.id == "a" && sent.lines[0].category == "Software" && sent.lines[0].guessed
+}
+
+test "correcting one expense corrects the others that nobody chose" {
+    let guessed = purchase("a", "Figma", "2026-12-01", "10")
+    guessed.lines[0].category = "Software"
+    guessed.lines[0].guessed = true
+    let chosen = purchase("b", "Acme", "2026-12-02", "10")
+    let app = bought("/expenses", false, [guessed, chosen])
+    let fixed = purchase("c", "Figma", "2026-12-03", "10")
+    fixed.lines[0].category = "Design"
+    tell(mut app, "purchase.saved", "c ", std.json.encode(fixed))
+    let sent = sent_purchase(app)?.record
+    assert sent.id == "a" && sent.lines[0].category == "Design" && sent.lines[0].guessed
+    tell(mut app, "purchase.sorted", "local/a", std.json.encode(sent))
+    assert asked(app, "db.save") is .None
+    // When the choices disagree, what was filled in isn't emptied.
+    let other = purchase("d", "Figma", "2026-12-04", "10")
+    tell(mut app, "purchase.saved", "d ", std.json.encode(other))
+    assert asked(app, "db.save") is .None
+}
+
+test "a category is renamed everywhere, or joined with another" {
+    let rent = purchase("r", "Landlord", "2026-12-03", "900")
+    rent.lines[0].category = "Rent"
+    let app = bought("/settings/categories", false, [purchase("a", "Acme", "2026-12-01", "100"), rent])
+    tell(mut app, "defaults", "", "[]")
+    assert app.view().contains("<strong>Travel</strong><p>1 expense from Acme</p>") && app.view().contains("Ready to use")
+    tell(mut app, "category", "Travel", "")
+    tell(mut app, "category.field", "", "Trips")
+    tell(mut app, "confirm", "", "")
+    let kept = std.json.decode<Defaults>((asked(app, "db.put") ?? { return assert false }).value)?
+    assert kept.categories.of("Travel") == "Trips"
+    tell(mut app, "category.renamed", "local", "")
+    assert app.prompt.dialog is .None && app.view().contains("<strong>Trips</strong>") && !app.view().contains("<strong>Travel</strong>")
+    tell(mut app, "category", "Trips", "")
+    tell(mut app, "category.field", "", "rent")
+    assert app.view().contains("the two become one") && app.view().contains("Merge")
+    tell(mut app, "confirm", "", "")
+    tell(mut app, "category.renamed", "local", "")
+    assert app.view().contains("2 expenses from")
+    // Saving the details, opened before that, keeps the names.
+    tell(mut app, "defaults.save", "", "")
+    assert std.json.decode<Defaults>((asked(app, "db.put") ?? { return assert false }).value)?.categories.of("Travel") == "Rent"
+
+    let app = bought("/settings/categories", true, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut app, "defaults", "", "[]")
+    tell(mut app, "category", "Travel", "")
+    tell(mut app, "category.field", "", "Trips")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "PUT /api/me/categories"
+    tell(mut app, "category.renamed", "server", r#"{"list":[{"was":"Travel","now":"Trips"}]}"#)
+    assert app.view().contains("<strong>Trips</strong>")
+}
+
+test "expenses show the months next to each other, and what changed since the last one" {
+    let rows = [purchase("a", "Acme", "2026-11-01", "100"), purchase("b", "Acme", "2026-10-01", "60"), purchase("c", "New Ltd", "2026-11-01", "5")]
+    let app = bought("/expenses?period=2026-11", false, rows)
+    let page = app.view()
+    assert page.contains("aria-label=\"November 2026: $105.00\"") && page.contains("aria-label=\"October 2026: $60.00\"") && page.contains("<small>+$40.00</small>") && page.contains("<small>New</small>") && page.contains("Changes are from October 2026.")
+    tell(mut app, "purchase.vendor", "Acme", "")
+    assert app.address() == "/expenses?period=2026-11&vendor=Acme" && app.view().contains("Expenses from Acme") && !app.view().contains("New Ltd</a>")
+    tell(mut app, "purchase.month", "2026-10", "")
+    assert app.address().contains("period=2026-10")
+}

@@ -40,6 +40,8 @@ pub enum Dialog {
     DropPurchase(Place)
     /// Deleting the adjustment at this place.
     DropAdjustment(Place)
+    /// Giving a category another name, and what's typed so far.
+    Rename(str, str)
     /// Closing the books up to this month, and opening the last closed ones again.
     Close(str)
     Reopen(str)
@@ -271,6 +273,10 @@ fn App.confirm(mut app: App, e: Event) {
         .DropAdjustment(place) => {
             let ask = delete_kept(ADJUSTMENTS, place).then("adjustment.deleted", place.key())
             app.wait_for(move ask)
+        }
+        .Rename(was, typed) => {
+            let (was, typed) = (was.clone(), typed.clone())
+            app.rename_category(was, typed, e.now)
         }
         .Close(month) => {
             let month = month.clone()

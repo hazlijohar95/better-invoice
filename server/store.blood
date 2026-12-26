@@ -21,10 +21,15 @@ pub struct User {
     pub name: str
     /// Whether this person agreed to keep invoices and images on the server.
     pub syncs: i64
+    /// `invoice.Names` as JSON, or "".
+    pub categories: str
 }
 
 /// What the browser is told about them.
-fn User.account(u: User) -> invoice.Account { invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0 } }
+fn User.account(u: User) -> invoice.Account { invoice.Account { email: u.email.clone(), name: u.name.clone(), syncs: u.syncs != 0, categories: u.names() } }
+
+/// What this person calls the categories.
+fn User.names(u: User) -> invoice.Names { (try std.json.decode<invoice.Names>(u.categories)).ok() ?? invoice.Names {} }
 
 const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000
 
@@ -35,7 +40,7 @@ fn sign_in(profile: Profile) -> User needs { sql.Db, std.sys.Clock, std.sys.Rand
     sql"INSERT INTO users(id, google_id, email, name, created_at)
         VALUES(${id}, ${profile.sub}, ${profile.email}, ${profile.name}, ${now})
         ON CONFLICT(google_id) DO UPDATE SET email = excluded.email, name = excluded.name
-        RETURNING id, email, name, syncs".returning_one<User>()?
+        RETURNING id, email, name, syncs, categories".returning_one<User>()?
 }
 
 /// Only a hash of the token is stored, so a copy of the database can't be used to sign in.
@@ -72,7 +77,7 @@ fn Caller.id(who: Caller) -> sql.Query {
     }
 }
 
-fn Caller.user(who: Caller) -> sql.Query { sql"SELECT id, email, name, syncs FROM users WHERE id = ${who.id()}" }
+fn Caller.user(who: Caller) -> sql.Query { sql"SELECT id, email, name, syncs, categories FROM users WHERE id = ${who.id()}" }
 
 /// Queues finding out who asks, which goes with every query on their data.
 fn Caller.ask(who: Caller, mut b: sql.Batch) -> sql.OptSlot<User> {
@@ -86,6 +91,9 @@ struct Asked<T> { user: Option<User>, found: T }
 
 /// The id of who asked, or "" when nobody did.
 fn Asked.owner<T>(asked: Asked<T>) -> str { if asked.user is .Some(u) { u.id.clone() } else { "" } }
+
+/// What whoever asked calls the categories.
+fn Asked.names<T>(asked: Asked<T>) -> invoice.Names { if asked.user is .Some(u) { u.names() } else { invoice.Names {} } }
 
 fn Asked.map<T, U>(move asked: Asked<T>, f: (move T) -> U) -> Asked<U> {
     let Asked { user, found } = move asked
@@ -142,6 +150,20 @@ fn find_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
     out.opt(user)?
 }
 
+/// Gives a category a new name, everywhere at once.
+fn rename_category(who: Caller, name: invoice.Name) -> http.Response needs { sql.Db } fails { http.Answered, sql.Error } {
+    for _ in 0..TRIES {
+        let user = find_user(who)? ?? fail http.Answered { answer: refuse(401, LOG_IN) }
+        let names = user.names()
+        names.rename(name.was, name.now)
+        let wrong = names.problem()
+        if !wrong.is_empty() { return refuse(422, wrong) }
+        let text = std.json.encode(names)
+        if who.change(sql"UPDATE users SET categories = $text WHERE id = ${who.id()} AND categories = ${user.categories}")?.known()? { return json(200, names) }
+    }
+    refuse(409, "Your categories kept changing. Try again.")
+}
+
 fn set_syncs(who: Caller, syncs: bool) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
     let value: i64 = if syncs { 1 } else { 0 }
     who.change(sql"UPDATE users SET syncs = $value WHERE id = ${who.id()}")?
@@ -187,15 +209,17 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let adjusted = b.query_all<TextRow>(who.texts(ADJUSTMENTS))
     let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
     let out = b.run()?
+    let owner = out.opt(user)?
+    let names = if owner is .Some(u) { u.names() } else { invoice.Names {} }
     let purchases: Vec<invoice.Purchase> = []
     let odd: Vec<TextRow> = []
-    for row in out.rows(bought)? { if row.purchase() is .Some(p) { purchases.push(p.clone()) } else { odd.push(row.clone()) } }
+    for row in out.rows(bought)? { if row.purchase(names) is .Some(p) { purchases.push(p.clone()) } else { odd.push(row.clone()) } }
     let adjustments: Vec<invoice.Adjustment> = []
     let strange: Vec<TextRow> = []
     for row in out.rows(adjusted)? { if row.adjustment() is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
     let closings: Vec<invoice.Closing> = []
     let torn: Vec<ClosingRow> = []
-    for row in out.rows(closed)? { if row.closing() is .Some(c) { closings.push(c.clone()) } else { torn.push(row.clone()) } }
+    for row in out.rows(closed)? { if row.closing(names) is .Some(c) { closings.push(c.clone()) } else { torn.push(row.clone()) } }
     let found: Vec<invoice.Record> = []
     let unreadable: Vec<Kept> = []
     let happened = by_invoice(out.rows(events)?)
@@ -203,7 +227,6 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
         let events = happened.lookup(row.id) ?? []
         if row.record(events) is .Some(r) { found.push(r.clone()) } else { unreadable.push(Kept { row: row.clone(), events: move events }) }
     }
-    let owner = out.opt(user)?
     Asked {
         user: owner.clone()
         found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?], purchases: move purchases, unreadable_purchases: move odd, adjustments: move adjustments, unreadable_adjustments: move strange, closings: move closings, unreadable_closings: move torn }

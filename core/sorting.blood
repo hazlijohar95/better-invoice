@@ -1,0 +1,431 @@
+/// Which category something that was bought belongs to, so that nobody has to think about it. What the owner
+/// chose before counts for more than anything known here, and choosing another category is how it learns:
+/// there are no rules to write. Nothing is asked from anyone else, so what people buy stays with them.
+///
+/// It only fills one in when it's sure. A wrong category is worse than none: nobody looks for it.
+namespace invoice
+
+/// How a category was found.
+@derive(Copy, Eq)
+pub enum Clue {
+    /// The owner put things from this vendor there.
+    Vendor
+    /// The owner put things with this word there, from several vendors.
+    Habit
+    /// It's a vendor that many people know, or a word that says what it is.
+    Known
+}
+
+@derive(Eq)
+pub struct Guess {
+    pub category: str
+    pub clue: Clue
+    /// Whether to fill it in. Otherwise it's only worth offering.
+    pub sure: bool
+}
+
+/// Vendors that sell one kind of thing. A `!` is for a name that's also an ordinary word: it has to be all of
+/// the vendor's name, where others can have more after them.
+const VENDORS: [(str, str); 18] = [
+    ("Advertising", "google ads, google adwords, facebook ads, meta ads, meta platforms, linkedin ads, tiktok ads, microsoft ads, outbrain, taboola, adroll, vistaprint")
+    ("Bank fees", "stripe, paypal, wise!, payoneer, square!, sumup, adyen, worldpay, braintree, gocardless, mollie, razorpay, billplz, ipay88, toyyibpay, senangpay, maybank, cimb, public bank, rhb, hong leong bank, hsbc, barclays, lloyds bank, natwest, chase!, chase bank, wells fargo, citibank, bank of america, dbs!, dbs bank, ocbc, uob")
+    ("Contractors", "upwork, fiverr, toptal, freelancer!")
+    ("Equipment", "dell, lenovo, logitech, ikea, herman miller, steelcase, best buy, currys, harvey norman, hewlett packard, asus, acer!, canon!, epson")
+    ("Insurance", "allianz, axa, prudential, aia!, great eastern, zurich insurance, chubb, hiscox, geico, state farm, liberty mutual, etiqa, tokio marine, aviva, cigna, aetna, unitedhealthcare, united healthcare, blue cross, blue shield, kaiser permanente, humana")
+    ("Meals", "starbucks, mcdonald, mcdonalds, kfc, burger king, subway!, pizza hut, domino, dominos, uber eats, ubereats, doordash, grubhub, deliveroo, just eat, foodpanda, grabfood, grab food, shopeefood, chipotle, sweetgreen, dunkin, tim hortons, costa coffee, pret a manger, greggs, nando, nandos, zus coffee, oldtown, secret recipe, tealive, panera, ezcater")
+    ("Office supplies", "staples!, office depot, officeworks, ryman!, uline, mr diy, popular bookstore")
+    ("Payroll", "gusto!, adp!, paychex, rippling!, justworks, talenox, kakitangan, payrollpanda, kwsp, perkeso")
+    ("Phone and internet", "maxis, celcom, celcomdigi, digi!, u mobile, unifi, telekom malaysia, time dotcom, verizon, at t!, t mobile, comcast, xfinity, vodafone, o2!, ee!, bt!, singtel, starhub, telstra, optus, sky broadband, virgin media, bell canada, telus, starlink")
+    ("Postage and delivery", "dhl, fedex, ups!, usps, royal mail, pos malaysia, poslaju, pos laju, j t express, ninja van, gdex, lalamove, australia post, canada post, singpost, evri, dpd, shippo, easyship, stamps!, sendle")
+    ("Professional fees", "deloitte, kpmg, pwc, ernst young, bdo!, grant thornton, rsm!, crowe!, legalzoom")
+    ("Rent", "wework, regus, common ground!, industrious!")
+    ("Software", "adobe, github, gitlab, atlassian, slack!, slack technologies, zoom!, zoom video, notion!, notion labs, figma, linear!, vercel, netlify, heroku, cloudflare, digitalocean, hetzner, linode, ovh, ovhcloud, aws, amazon web services, google cloud, google workspace, azure, openai, chatgpt, anthropic, cursor!, dropbox, box!, asana!, trello, monday!, clickup, airtable, zapier, calendly, docusign, hubspot, salesforce, zendesk, intercom!, shopify, squarespace, wix, wordpress, godaddy, namecheap, porkbun, xero, quickbooks, intuit, freshbooks, sage!, bukku, autocount, 1password, lastpass, bitwarden, loom!, miro!, canva, grammarly, sentry!, datadog, new relic, twilio, sendgrid, postmark!, mailgun, resend!, neon!, supabase, mongodb, jetbrains, webflow, typeform, mailchimp, semrush, ahrefs, evernote")
+    ("Taxes and licenses", "lhdn, lembaga hasil, hmrc, irs!, inland revenue, internal revenue service, companies house, ssm!, suruhanjaya syarikat, franchise tax board, secretary of state, jabatan kastam, dewan bandaraya, majlis bandaraya, majlis perbandaran")
+    ("Training", "udemy, coursera, linkedin learning, skillshare, pluralsight, o reilly, hrd corp")
+    ("Travel", "lyft, bolt!, airasia, malaysia airlines, batik air, singapore airlines, british airways, united airlines, delta!, delta air, american airlines, southwest airlines, jetblue, alaska airlines, ryanair, easyjet, lufthansa, klm, air france, emirates!, qatar airways, cathay pacific, qantas, scoot!, airbnb, booking!, expedia, agoda, traveloka, trip!, marriott, hilton, hyatt, holiday inn, ihg, accor, ibis!, sheraton, westin!, ritz carlton, four seasons, amtrak, trainline, eurostar, deutsche bahn, gojek, vrbo, hertz, avis!, sixt, europcar, enterprise rent")
+    ("Utilities", "tenaga nasional, tnb, air selangor, syabas!, indah water, british gas, edf energy, octopus energy, thames water, con edison, duke energy, sp services, sp group")
+    ("Vehicle", "petronas, petron!, shell!, shell malaysia, caltex, bp!, bhpetrol, esso, exxon, exxonmobil, chevron, texaco, touch n go, autozone, halfords, kwik fit, jiffy lube, parkmobile")
+]
+
+/// Vendors that sell many things, with what it mostly is, or "". What was bought there says more.
+const BROAD: [(str, str); 12] = [("grab", "Travel"), ("uber", "Travel"), ("google", "Software"), ("microsoft", "Software"), ("apple", ""), ("amazon", ""), ("linkedin", ""), ("shopee", ""), ("lazada", ""), ("costco", ""), ("walmart", ""), ("tesco", "")]
+
+/// Words that say what something is, in English and Malay. One with more words counts for more.
+const WORDS: [(str, str); 21] = [
+    ("Advertising", "advertising, advert, advertisement, ads, marketing, sponsorship, billboard, flyer, brochure, branding, seo, iklan")
+    ("Bank fees", "bank charge, bank fee, transaction fee, processing fee, payment processing, wire fee, card fee, merchant fee, overdraft, caj bank")
+    ("Contractors", "contractor, subcontractor, freelance, freelancer, consultant, consulting, consultancy")
+    ("Cost of goods", "raw material, inventory, wholesale, packaging, ingredient, borong, bahan mentah")
+    ("Equipment", "laptop, computer, monitor, printer, keyboard, desk, chair, furniture, camera, projector, headset, webcam, tablet, macbook, iphone, ipad, perabot, komputer")
+    ("Insurance", "insurance, insurans, takaful, assurance, indemnity")
+    ("Meals", "restaurant, restoran, cafe, coffee, kopi, kopitiam, lunch, dinner, breakfast, meal, catering, katering, bakery, pizza, sushi, burger, bistro, diner, steakhouse, tavern, deli, food, nasi, makan, makanan, mamak")
+    ("Memberships", "membership, annual dues, member fee")
+    ("Office supplies", "stationery, office supply, toner, ink cartridge, photocopy, alat tulis")
+    ("Payroll", "payroll, salary, wage, payroll tax, epf, socso, gaji")
+    ("Phone and internet", "internet, broadband, telecom, telecommunication, phone bill, mobile plan, sim card, data plan, fibre, roaming")
+    ("Postage and delivery", "courier, postage, shipping, freight, parcel, logistic, delivery fee, kurier")
+    ("Professional fees", "legal, lawyer, law, solicitor, attorney, advocate, accounting, accountant, bookkeeping, audit, auditor, notary, company secretary, tax agent, tax filing, tax return, cpa, peguam, guaman")
+    ("Rent", "rent, office rental, monthly rental, coworking, co working, lease, tenancy, landlord, sewa, sewaan")
+    ("Repairs", "repair, maintenance, plumbing, plumber, electrician, cleaning, cleaner, landscaping, hvac, renovation, handyman, janitorial, pest control, locksmith, pembaikan")
+    ("Software", "software, saas, hosting, web hosting, domain, domain name, cloud, software license, software licence, software maintenance, software subscription, perisian")
+    ("Taxes and licenses", "stamp duty, business license, business licence, trade license, trade licence, permit, annual return, property tax, income tax, quit rent, cukai, lesen")
+    ("Training", "training, course, workshop, seminar, webinar, conference, tuition, certification, bootcamp, coaching, latihan, kursus")
+    ("Travel", "hotel, flight, airline, airway, airfare, taxi, train ticket, lodging, accommodation, resort, motel, inn, hostel, car rental, rent a car, limousine, cab, penginapan")
+    ("Utilities", "electricity, electric bill, water bill, gas bill, utility, sewerage, energy, water supply, waste collection, elektrik, bil air")
+    ("Vehicle", "petrol, fuel, gasoline, diesel, parking, toll, car wash, car service, tyre, tire, road tax, vehicle, auto part, minyak, parkir")
+]
+
+/// Ends of a company's name, and of a site's, that don't say which one it is.
+const ENDS: [str; 22] = ["bhd", "berhad", "sdn", "plt", "ltd", "limited", "llc", "llp", "plc", "inc", "corp", "corporation", "gmbh", "pty", "pte", "co", "company", "www", "com", "net", "org", "the"]
+
+/// Words that many vendors share, so that they say nothing about what someone buys.
+const EMPTY: [str; 28] = ["services", "service", "solutions", "group", "global", "international", "enterprise", "enterprises", "trading", "store", "shop", "kedai", "online", "malaysia", "payment", "invoice", "bill", "monthly", "month", "annual", "from", "with", "and", "for", "order", "purchase", "item", "items"]
+
+/// How many vendors have to agree on a word before it's sure.
+const HABIT: u64 = 3
+
+/// The words of a text, in small letters. Numbers aren't words: they tell one branch or bill from the next.
+fn words_of(text: str) -> Vec<str> {
+    let low = std.text.lower(text)
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let lettered = false
+    for i in 0..low.len() + 1 {
+        let c: u8 = if i < low.len() { low.byte(i) } else { ' ' }
+        if c >= 128 || std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z') {
+            if !std.text.is_ascii_digit(c) { lettered = true }
+            continue
+        }
+        if lettered { out.push(low[start..i].clone()) }
+        start = i + 1
+        lettered = false
+    }
+    out
+}
+
+fn says_nothing(word: str) -> bool { word.len() < 3 || std.slice.any(EMPTY, { e => e == word }) }
+
+/// The words that say what was bought. What it was for comes after them, and is about something else: a screen
+/// for the restaurant isn't a meal.
+fn bought_words(description: str) -> Vec<str> {
+    let all = words_of(description)
+    let start: u64 = 0
+    for i in 0..all.len() {
+        if all[i] != "for" && all[i] != "from" && all[i] != "during" && all[i] != "untuk" { continue }
+        if std.slice.any(all.slice(start, i), { w => !says_nothing(w) }) { return all.slice(start, i) }
+        // `Payment for insurance` says it there.
+        start = i + 1
+    }
+    all.slice(start, all.len())
+}
+
+/// What a vendor goes by, however its name was written: `GRAB 8842 Sdn. Bhd.` is `grab`.
+fn vendor_key(vendor: str) -> str {
+    let words = words_of(vendor)
+    words.retain({ w => !std.slice.any(ENDS, { e => e == w }) })
+    if words.is_empty() { std.text.lower(vendor.trim()) } else { std.text.join(words, " ") }
+}
+
+/// Whether two names are of one vendor.
+pub fn same_vendor(a: str, b: str) -> bool { a == b || vendor_key(a) == vendor_key(b) }
+
+/// One of several is the same word.
+fn singular(word: str) -> str { if word.len() > 3 && word.ends_with("s") && !word.ends_with("ss") { word[..word.len() - 1].clone() } else { word.clone() } }
+
+/// The first two words of a vendor's key, or "" when it has fewer. Branches differ in the rest.
+fn trunk(key: str) -> str {
+    let words = key.split(" ")
+    if words.len() >= 2 { "${words[0]} ${words[1]}" } else { "" }
+}
+
+/// A line the owner put somewhere: which vendor it's from, what it says, and where it went.
+struct Said { vendor: str, category: str, words: Vec<str> }
+
+/// What the owner said, by what it's found with, and what's known here.
+pub struct Sorter {
+    /// By vendor, and by the first two words of one. The last one bought is first.
+    vendors: std.Map<str, Vec<Said>>
+    trunks: std.Map<str, Vec<Said>>
+    /// By word, and by the category it would have here. One for each vendor and category.
+    words: std.Map<str, Vec<Said>>
+    own: std.Map<str, Vec<Said>>
+    /// The category of each known vendor, each broad one and each phrase, with `!` where it's all of a name.
+    known: std.Map<str, str>
+    broad: std.Map<str, str>
+    phrases: std.Map<str, str>
+    names: Names
+}
+
+fn add_said(mut map: std.Map<str, Vec<Said>>, key: str, move said: Said) {
+    if key.is_empty() { return }
+    let list = map.remove(key) ?? []
+    list.push(move said)
+    map.insert(key.clone(), move list)
+}
+
+fn add_once(mut map: std.Map<str, Vec<Said>>, key: str, vendor: str, category: str) {
+    if map.get_view(key) is .Some(list) && std.slice.any(list.view_of(), { s => s.vendor == vendor && s.category == category }) { return }
+    add_said(mut map, key, Said { vendor: vendor.clone(), category: category.clone(), words: [] })
+}
+
+/// What's known, with nothing from the owner yet.
+fn Sorter.new(names: Names) -> Sorter {
+    let out = Sorter { vendors: std.Map.new(), trunks: std.Map.new(), words: std.Map.new(), own: std.Map.new(), known: std.Map.new(), broad: std.Map.new(), phrases: std.Map.new(), names: names.clone() }
+    for (category, list) in VENDORS { for name in list.split(", ") { out.known.insert("${vendor_key(name)}${if name.ends_with("!") { "!" } else { "" }}", category.clone()) } }
+    for (name, category) in BROAD { out.broad.insert(name.clone(), category.clone()) }
+    for (category, list) in WORDS {
+        for phrase in list.split(", ") { out.phrases.insert(std.text.join([singular(w) for w in phrase.split(" ")], " "), category.clone()) }
+    }
+    out
+}
+
+/// Learns from purchases, the last one first. What was only guessed teaches nothing, or a mistake would
+/// prove itself right.
+pub fn Sorter.of(purchases: [view Purchase], names: Names) -> Sorter {
+    let out = Sorter.new(names)
+    for p in purchases {
+        let key = vendor_key(p.vendor)
+        for l in p.lines {
+            if l.guessed || l.category.is_empty() { continue }
+            let words = bought_words(l.description)
+            if out.usual(key, words) is .Some(usual) { add_once(mut out.own, usual, key, l.category) }
+            for w in words { out.learn_word(w, key, l.category) }
+            for w in key.split(" ") { out.learn_word(w, key, l.category) }
+            let said = Said { vendor: key.clone(), category: l.category.clone(), words: move words }
+            add_said(mut out.trunks, trunk(key), Said { vendor: key.clone(), category: l.category.clone(), words: said.words.clone() })
+            add_said(mut out.vendors, key, said)
+        }
+    }
+    out
+}
+
+fn Sorter.learn_word(mut s: Sorter, word: str, vendor: str, category: str) {
+    if word.len() > 3 && !says_nothing(word) { add_once(mut s.words, word, vendor, category) }
+}
+
+/// The category of the longest phrase in these words, or None when two that are as long disagree.
+fn Sorter.phrase_in(s: Sorter, words: [str]) -> Option<str> {
+    let each = [singular(w) for w in words]
+    for n in [3u64, 2, 1] {
+        let found: Option<str> = .None
+        for i in 0..each.len() {
+            if i + n > each.len() { break }
+            let category = s.phrases.lookup(std.text.join(each.slice(i, i + n), " ")) ?? { continue }
+            if found is .Some(other) && other != category { return .None }
+            found = .Some(move category)
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+
+/// What a vendor is known for.
+enum Known {
+    /// One kind of thing.
+    One(str)
+    /// Many kinds, and mostly this one, or "".
+    Many(str)
+    Not
+}
+
+fn Sorter.vendor_known(s: Sorter, key: str) -> Known {
+    if s.known.lookup("$key!") is .Some(category) { return .One(category) }
+    let words = key.split(" ")
+    let most = std.num.min(words.len(), 4)
+    // The longest name first: `uber eats` isn't `uber`.
+    for n in 0..most {
+        let start = std.text.join(words.slice(0, most - n), " ")
+        if s.known.lookup(start) is .Some(category) { return .One(category) }
+        if s.broad.lookup(start) is .Some(category) { return .Many(category) }
+    }
+    .Not
+}
+
+/// Whether a vendor is known to sell many kinds of things.
+pub fn Sorter.sells_much(s: Sorter, vendor: str) -> bool { s.vendor_known(vendor_key(vendor)) is .Many(_) }
+
+/// What this would be for anybody.
+fn Sorter.usual(s: Sorter, key: str, words: [str]) -> Option<str> {
+    let known = s.vendor_known(key)
+    if known is .One(category) { return .Some(category.clone()) }
+    if s.phrase_in(words) is .Some(category) { return .Some(category) }
+    if known is .Many(category) { return if category.is_empty() { .None } else { .Some(category.clone()) } }
+    s.phrase_in(key.split(" "))
+}
+
+/// The same category under the name the owner has for it: the one they gave it, or the one they keep choosing
+/// where this would be said.
+fn Sorter.in_own_words(s: Sorter, category: str) -> str {
+    let usual = s.names.of(category)
+    let said = s.own.get_view(category) ?? { return usual }
+    let (most, n) = most_said(said.view_of())
+    if n >= 2 && n * 3 > said.len() * 2 { most } else { usual }
+}
+
+/// The category that most of these are in, the first of them when there are several, and how many are.
+fn most_said(said: [Said]) -> (str, u64) {
+    let counts: std.Map<str, u64> = std.Map.new()
+    for each in said { counts.insert(each.category.clone(), (counts.lookup(each.category) ?? 0) + 1) }
+    let (most, count): (str, u64) = ("", 0)
+    for each in said {
+        let n = counts.lookup(each.category) ?? 0
+        if n > count {
+            most = each.category.clone()
+            count = n
+        }
+    }
+    (move most, count)
+}
+
+/// Where this vendor's things go, by where the owner put the others. `sure` when those agree on it, and there
+/// are as many as it `takes`.
+fn settle(said: [Said], words: [str], takes: u64) -> (str, bool) {
+    let telling = [w.clone() for w in words if !says_nothing(w)]
+    // The one that says the same, or half of it, when all that say as much agree.
+    let (closest, best, split): (str, u64, bool) = ("", 0, false)
+    for each in said {
+        let shared: u64 = 0
+        for w in telling { if each.words.contains(w) { shared += 1 } }
+        if shared > best {
+            closest = each.category.clone()
+            best = shared
+            split = false
+        } else if shared == best && shared > 0 && each.category != closest { split = true }
+    }
+    if best > 0 && !split && best * 2 >= telling.len() { return (move closest, true) }
+    let (most, n) = most_said(said)
+    if n == said.len() { return (move most, n >= takes) }
+    // They may have changed their mind.
+    if said.len() >= 3 && said[1].category == said[0].category && said[2].category == said[0].category { return (said[0].category.clone(), true) }
+    (move most, false)
+}
+
+/// Where the owner puts what has one of these words, when everything with it went to one place.
+fn Sorter.habit(s: Sorter, words: [str]) -> Option<Guess> {
+    let best: Option<Guess> = .None
+    let most: u64 = 1
+    for w in words {
+        let said = s.words.get_view(w) ?? { continue }
+        let (category, n) = most_said(said.view_of())
+        if n != said.len() || n <= most { continue }
+        most = n
+        best = .Some(Guess { category: move category, clue: .Habit, sure: n >= HABIT })
+    }
+    best
+}
+
+/// The best guess for one line of a purchase, or None when nothing speaks for any.
+pub fn Sorter.guess(s: Sorter, vendor: str, description: str) -> Option<Guess> {
+    let key = vendor_key(vendor)
+    let words = bought_words(description)
+    if s.vendors.get_view(key) is .Some(said) {
+        let many = s.vendor_known(key) is .Many(_)
+        let (category, sure) = settle(said.view_of(), words, if many { 2 } else { 1 })
+        // What it says may tell more than the vendor does.
+        let told: str = if s.phrase_in(words) is .Some(c) { s.in_own_words(c) } else { "" }
+        if told == category { sure = true }
+        if !told.is_empty() && told != category {
+            if !sure && std.slice.any(said.view_of(), { x => x.category == told }) { return .Some(Guess { category: move told, clue: .Vendor, sure: true }) }
+            let new = !std.slice.any(said.view_of(), { x => std.slice.any(words, { w => x.words.contains(w) }) })
+            if new && many { return .Some(Guess { category: move told, clue: .Known, sure: false }) }
+        }
+        return .Some(Guess { category: move category, clue: .Vendor, sure })
+    }
+    if s.trunks.get_view(trunk(key)) is .Some(said) {
+        let (category, n) = most_said(said.view_of())
+        if n == said.len() { return .Some(Guess { category: move category, clue: .Vendor, sure: true }) }
+    }
+    if s.usual(key, words) is .Some(category) { return .Some(Guess { category: s.in_own_words(category), clue: .Known, sure: true }) }
+    for w in key.split(" ") { words.push(w.clone()) }
+    s.habit(words)
+}
+
+fn offer(mut list: Vec<str>, name: str, most: u64) { if list.len() < most && !name.is_empty() && !list.contains(name) { list.push(name.clone()) } }
+
+/// Up to `most` categories to choose from, the likeliest first. `common` are the ones to go on with.
+pub fn Sorter.offers(s: Sorter, vendor: str, description: str, common: [str], most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.guess(vendor, description) is .Some(g) { offer(mut out, g.category, most) }
+    if s.vendors.get_view(vendor_key(vendor)) is .Some(said) { for each in said.view_of() { offer(mut out, each.category, most) } }
+    if s.usual(vendor_key(vendor), bought_words(description)) is .Some(category) { offer(mut out, s.in_own_words(category), most) }
+    for name in common { offer(mut out, name, most) }
+    out
+}
+
+/// Fills in the categories that nobody chose, where it's sure. An earlier guess stays when it isn't any more.
+/// Gives whether that changed anything.
+pub fn Sorter.sort(s: Sorter, mut p: Purchase) -> bool {
+    let changed = false
+    for l in mut p.lines {
+        if !l.guessed && !l.category.is_empty() { continue }
+        let g = s.guess(p.vendor, l.description) ?? { continue }
+        if !g.sure || g.category == l.category { continue }
+        l.guessed = true
+        l.category = g.category.clone()
+        changed = true
+    }
+    changed
+}
+
+/// What the owner calls a category that had another name before. It's looked up when purchases are read, so
+/// that a new name counts for everything at once, closed months too: only the name changes there.
+@derive(Eq, std.Json)
+pub struct Name { pub was: str, pub now: str }
+
+@derive(Eq, std.Json)
+pub struct Names { pub list: Vec<Name> = [] }
+
+/// How many bytes the names may take together, since they come along with everything that's asked.
+const MAX_NAMES: u64 = 8_000
+
+/// What a category is called now.
+pub fn Names.of(n: Names, category: str) -> str {
+    if n.list.is_empty() { return category.clone() }
+    let low = std.text.lower(category)
+    for each in n.list { if std.text.lower(each.was) == low { return each.now.clone() } }
+    category.clone()
+}
+
+/// Calls a category something else. Under a name that's in use already the two become one.
+pub fn Names.rename(mut n: Names, was: str, now: str) {
+    let (was, now) = (one_line(was, MAX_NAME), one_line(now, MAX_NAME))
+    if was.is_empty() || now.is_empty() || was == now { return }
+    let (low, new) = (std.text.lower(was), std.text.lower(now))
+    // Its earlier names follow it, so that one look is always enough.
+    for each in mut n.list { if std.text.lower(each.now) == low { each.now = now.clone() } }
+    n.list.retain({ x => std.text.lower(x.was) != new && std.text.lower(x.was) != low })
+    n.list.push(Name { was: move was, now: move now })
+    n.list.retain({ x => x.was != x.now })
+}
+
+/// These names, and after them the ones in `more` that they don't have.
+pub fn Names.and(n: Names, more: Names) -> Names {
+    let out = n.clone()
+    for each in more.list {
+        let now = n.of(each.now)
+        if n.of(each.was) == each.was && now != each.was { out.list.push(Name { was: each.was.clone(), now: move now }) }
+    }
+    out
+}
+
+/// Why these can't be kept, or "".
+pub fn Names.problem(n: Names) -> str { if std.json.encode(n).len() > MAX_NAMES { "You have renamed too many categories." } else { "" } }
+
+/// The purchase with its categories as they're called now.
+pub fn Purchase.renamed(move p: Purchase, names: Names) -> Purchase {
+    if !names.list.is_empty() { for l in mut p.lines { l.category = names.of(l.category) } }
+    p
+}
+
+/// The closed months with the categories as they're called now.
+pub fn Closing.renamed(move c: Closing, names: Names) -> Closing {
+    if names.list.is_empty() { return c }
+    for p in mut c.accrual { p.rename(names) }
+    for p in mut c.cash { p.rename(names) }
+    c
+}
+
+fn Posting.rename(mut p: Posting, names: Names) {
+    if !(p.about.kind is .Purchase) { return }
+    for l in mut p.lines { if l.account is .Expenses { l.label = names.of(l.label) } }
+}

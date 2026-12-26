@@ -51,6 +51,20 @@ pub fn Books.spending(b: Books, currency: str, period: str) -> Spending {
     out
 }
 
+/// What was spent in each of these months.
+pub fn Books.spent_by_month(b: Books, currency: str, months: [str]) -> Vec<decimal.Decimal> {
+    let out = [decimal.Decimal.ZERO for _ in months]
+    for p in b.postings {
+        if !(p.about.kind is .Purchase) || p.about.currency != currency { continue }
+        let i = months.find_index({ m => p.is_in(m) }) ?? { continue }
+        for l in p.lines { if l.account is .Expenses || l.account is .Returns { out[i] = sum(out[i], l.amount) } }
+    }
+    out
+}
+
+/// Whether two names are listed as one vendor here.
+pub fn same_party(a: str, b: str) -> bool { squeeze(a) == squeeze(b) }
+
 /// How soon a bill has to be paid.
 @derive(Copy, Eq)
 pub enum Due { Late, Soon, Later, Unknown }

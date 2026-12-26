@@ -95,7 +95,11 @@ curl -X PUT {origin}/api/purchases/hosting-12 \
   -d '{ "purchase": { "vendor": "Acme Hosting", "number": "A-7", "date": "2026-12-01", "dueDate": "2026-12-31", "currency": "EUR", "lines": [{ "category": "Software", "amount": "121.00", "tax": "21.00" }] } }'
 ```
 
-An `amount` has every tax in it. `tax` is the part that the owner can claim back, so leave it out if they can't. `from` and `revision` work as they do for invoices, but `revision` goes inside `purchase`: with `from` a purchase that changed since isn't replaced.
+An `amount` has every tax in it. `tax` is the part that the owner can claim back, so leave it out if they can't.
+
+Leave out the `category` unless the owner chose it. It's then worked out from what they chose before, and the line says `"guessed": true`. It stays empty when there's nothing to go by. Leave `guessed` out when you send a category that somebody chose, because one that's guessed can change when they correct another.
+
+`from` and `revision` work as they do for invoices, but `revision` goes inside `purchase`: with `from` a purchase that changed since isn't replaced.
 
 It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with the type `paid`, or `refunded` for money that came back, and `DELETE /api/purchases/{id}/events/{event}` takes one back. A new purchase can bring its payments along in `events`; after that a `PUT` leaves them alone.
 
@@ -142,7 +146,7 @@ An `amount` is a debit when it's more than zero, and otherwise a credit. The lin
 | `income` | Money earned in other ways, such as interest |
 | `assets`, `debts`, `equity` | Things that last, loans and other debts, and what belongs to the owner |
 
-The `label` says which one: the name of the tax, the category of the expense, or the loan. The accounts in the last two rows are only used by adjustments. Give each of these an account in your ledger. Three things can be asked for:
+The `label` says which one: the name of the tax, the category of the expense, or the loan. The owner can rename a category, which changes its label in every month, closed ones too, and isn't in the list of changes. The amounts stay the same. The accounts in the last two rows are only used by adjustments. Give each of these an account in your ledger. Three things can be asked for:
 
 - `?basis=cash` counts sales and expenses when they're paid. Otherwise it's `accrual`: by the date of the invoice.
 - `?period=2026-11` gives one month, and `?period=2026` one year.

@@ -40,12 +40,14 @@ fn App.due_note(app: App) -> str {
 fn App.expenses_address(app: App) -> str {
     let query = app.period_query()
     push_part(mut query, "category", app.buying.category)
+    push_part(mut query, "vendor", app.buying.vendor)
     "/expenses$query"
 }
 
 fn App.read_expenses(mut app: App, query: str) {
     app.read_period(query)
     app.buying.category = std.url.query_param(query, "category") ?? ""
+    app.buying.vendor = std.url.query_param(query, "vendor") ?? ""
     app.buying.page = 0
 }
 
@@ -142,15 +144,66 @@ fn month_before(period: str) -> str {
     if months.len() == 2 { months[0].clone() } else { "" }
 }
 
-/// The largest shares, the largest first. `event` is what a click on one is, or "".
-fn shares_view(title: str, shares: [invoice.Share], currency: str, event: str, chosen: str) -> str {
+/// The largest shares, the largest first. `event` is what a click on one is. With the ones of the month before,
+/// it also says how each has changed.
+fn shares_view(title: str, shares: [invoice.Share], before: [invoice.Share], currency: str, event: str, chosen: str) -> str {
     let out = "<div class=\"shares\"><h3>$title</h3><ul>"
     for s in shares {
-        let amount = "<b>${esc(invoice.format_money(currency, s.amount))}</b>"
+        let change = ""
+        if !before.is_empty() {
+            let was = before.find_index({ b => std.text.lower(b.name) == std.text.lower(s.name) })
+            if was is .Some(i) {
+                let d = s.amount.saturating_sub(before[i].amount)
+                if !d.is_zero() { change = "<small>${when(d.is_positive(), "+")}${esc(invoice.format_money(currency, d))}</small>" }
+            } else {
+                change = "<small>New</small>"
+            }
+        }
+        let amount = "$change<b>${esc(invoice.format_money(currency, s.amount))}</b>"
         // Refunds aren't a category that a purchase has.
-        if event.is_empty() || s.name == invoice.RETURNED { out.push("<li><div><span>${esc(s.name)}</span>$amount</div></li>") } else { out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${esc(s.name)}\" aria-pressed=\"${s.name == chosen}\"><span>${esc(s.name)}${icon("chevron-down")}</span>$amount</button></li>") }
+        if s.name == invoice.RETURNED { out.push("<li><div><span>${esc(s.name)}</span>$amount</div></li>") } else { out.push("<li><button type=\"button\" data-on=\"$event\" data-key=\"${esc(s.name)}\" aria-pressed=\"${s.name == chosen}\"><span>${esc(s.name)}${icon("chevron-down")}</span>$amount</button></li>") }
     }
     out.push("</ul></div>")
+    out
+}
+
+/// How many months the chart of what was spent has.
+const SPENT_MONTHS: u64 = 12
+
+/// What was spent in each month, up to this one or to the period that's shown when that's over. A click on a
+/// month shows it. Without two months to compare it's "".
+fn App.spent_chart(app: App, b: invoice.Books, currency: str, period: str) -> str {
+    let last: str = if period.len() == 4 { "$period-12" } else if period.is_empty() { app.today[0..7] } else { period }
+    let from = invoice.months_ending(app.today, SPENT_MONTHS)
+    if from.is_empty() { return "" }
+    let inside = !(std.text.cmp(last, from[0]) is .Less) && !(std.text.cmp(last, app.today[0..7]) is .Greater)
+    let months = if inside || period.len() == 4 && app.today.starts_with(period) { move from } else { invoice.months_ending("$last-01", SPENT_MONTHS) }
+    let sums = b.spent_by_month(currency, months)
+    let (low, high, some): (f64, f64, u64) = (0.0, 0.0, 0)
+    for x in sums {
+        low = std.num.min(low, x.to_f64())
+        high = std.num.max(high, x.to_f64())
+        if !x.is_zero() { some += 1 }
+    }
+    if some < 2 { return "" }
+    let s = scale_of(low, high)
+    let n = months.len().to_f64()
+    let zero = s.place(0.0)
+    let out = "<div class=\"chart spent\" role=\"group\" aria-label=\"Spent in each month\"><div class=\"plot\">"
+    let tick = s.low
+    while tick <= s.high + s.step / 2.0 {
+        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>")
+        tick = tick + s.step
+    }
+    out.push("<div class=\"months\">")
+    for i in 0..months.len() {
+        let top = s.place(sums[i].to_f64())
+        let down = top < zero
+        let name = month_text(months[i])
+        let amount = esc(invoice.format_money(currency, sums[i]))
+        out.push("<button type=\"button\" class=\"month\" data-on=\"purchase.month\" data-key=\"${months[i]}\" style=\"--back:-${number((i.to_f64() + 0.5) / n * 100.0)}%\" aria-pressed=\"${months[i] == period}\" aria-label=\"$name: $amount\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(if down { zero - top } else { top - zero })}%\"></i><span class=\"month-name\">${name[0..3]}</span><span class=\"tip\"><strong>$name</strong><b>$amount</b></span></button>")
+    }
+    out.push("</div></div></div>")
     out
 }
 
@@ -160,7 +213,7 @@ fn has_category(p: invoice.Purchase, name: str) -> bool {
 }
 
 fn App.expenses_view(app: App) -> str {
-    let out = "<div class=\"page-body expenses\">${app.purchase_notes()}"
+    let out = "<div class=\"page-body expenses\">${app.purchase_notes()}${app.unsorted_view()}"
     if !app.library.purchases_settled() { return "$out${bones("Loading your expenses…")}</div>" }
     let all = app.library.purchases.all()
     if all.is_empty() {
@@ -187,11 +240,15 @@ fn App.expenses_view(app: App) -> str {
     out.push("<dl class=\"cards\"><div class=\"card\"><dt>Spent</dt><dd class=\"figure\">${esc(invoice.format_money(currency, s.total))}</dd>${when(!compared.is_empty(), "<dd>$compared</dd>")}</div><div class=\"card\"><dt>Still to pay</dt><dd class=\"figure\">${esc(invoice.format_money(currency, owed))}</dd>${when(count > 0, "<dd><a href=\"/bills\">${plural(count, "bill", "bills")} from any month</a></dd>")}</div><div class=\"card\" title=\"Not counted in what you spent\"><dt>Tax to claim back</dt><dd class=\"figure\">${esc(invoice.format_money(currency, s.claimable))}</dd></div></dl>")
 
     let chosen: str = if std.slice.any(s.categories, { c => c.name == app.buying.category }) { app.buying.category } else { "" }
-    if !s.categories.is_empty() {
-        out.push("<section class=\"panel\" aria-labelledby=\"went\"><header><h2 id=\"went\">Spending</h2></header><div class=\"went\">${shares_view("Categories", s.categories, currency, "purchase.category", chosen)}${shares_view("Vendors", s.vendors, currency, "", "")}</div></section>")
+    let vendor: str = if std.slice.any(s.vendors, { v => v.name == app.buying.vendor }) { app.buying.vendor } else { "" }
+    let trend = app.spent_chart(b, currency, period)
+    if !s.categories.is_empty() || !trend.is_empty() {
+        // A month that isn't over would seem to go down everywhere.
+        let past = if before.is_empty() || !(std.text.cmp(period, app.today[0..7]) is .Less) { invoice.Spending {} } else { b.spending(currency, before) }
+        out.push("<section class=\"panel\" aria-labelledby=\"went\"><header><h2 id=\"went\">Spending</h2></header>$trend${when(!s.categories.is_empty(), "<div class=\"went\">${shares_view("Categories", s.categories, past.categories, currency, "purchase.category", chosen)}${shares_view("Vendors", s.vendors, past.vendors, currency, "purchase.vendor", vendor)}</div>")}${when(!past.categories.is_empty() && !s.categories.is_empty(), "<p class=\"note\">Changes are from ${month_text(before)}.</p>")}</section>")
     }
-    all.retain({ p => p.currency == currency && p.date.starts_with(period) && (chosen.is_empty() || has_category(p, chosen)) })
-    out.push("<section class=\"panel\" aria-labelledby=\"bought\"><header><h2 id=\"bought\">${if chosen.is_empty() { "Expenses" } else { "Expenses in ${esc(chosen)}" }}</h2>${when(!chosen.is_empty(), button("ghost xs", "purchase.category", chosen, "${icon("x")}All categories"))}</header>")
+    all.retain({ p => p.currency == currency && p.date.starts_with(period) && (chosen.is_empty() || has_category(p, chosen)) && (vendor.is_empty() || invoice.same_party(p.vendor, vendor)) })
+    out.push("<section class=\"panel\" aria-labelledby=\"bought\"><header><h2 id=\"bought\">Expenses${when(!chosen.is_empty(), " in ${esc(chosen)}")}${when(!vendor.is_empty(), " from ${esc(vendor)}")}</h2>${when(!chosen.is_empty(), button("ghost xs", "purchase.category", chosen, "${icon("x")}All categories"))}${when(!vendor.is_empty(), button("ghost xs", "purchase.vendor", vendor, "${icon("x")}All vendors"))}</header>")
     if all.is_empty() { return "$out<p class=\"note\">Nothing was bought in ${period_text(period)}.</p></section></div>" }
     out.push("<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Vendor</th><th scope=\"col\">Category</th><th scope=\"col\">Date</th><th scope=\"col\">Status</th><th scope=\"col\" class=\"number\">Total</th></tr></thead><tbody>")
     let (start, end) = page_of(all.len(), app.buying.page)
@@ -253,7 +310,7 @@ fn App.purchase_form(app: App, form: PurchaseForm) -> str {
     let several = form.rows.len() > 1
     for i in 0..form.rows.len() {
         let row = form.rows[i]
-        out.push("<div class=\"cost\"><div class=\"pair\">${Input { label: "Amount", path: "lines.$i.amount", value: row.amount.clone(), kind: "number", placeholder: "0.00", event: "purchase.field" }.view(issues)}${Input { label: "Category", path: "lines.$i.category", value: row.category.clone(), placeholder: "Such as Travel", event: "purchase.field", list: "categories" }.view(issues)}</div><div class=\"pair\">${Input { label: "Claimable tax", path: "lines.$i.tax", value: row.tax.clone(), kind: "number", placeholder: "0.00", event: "purchase.field", optional: true }.view(issues)}${Input { label: "Description", path: "lines.$i.description", value: row.description.clone(), placeholder: "What you bought", event: "purchase.field", optional: true }.view(issues)}</div>${when(several, button("ghost xs", "purchase.remove", "$i", "${icon("trash")}Remove this part"))}</div>")
+        out.push("<div class=\"cost\"><div class=\"pair\">${Input { label: "Amount", path: "lines.$i.amount", value: row.amount.clone(), kind: "number", placeholder: "0.00", event: "purchase.field" }.view(issues)}${Input { label: "Category", path: "lines.$i.category", value: row.category.clone(), placeholder: "Such as Travel", event: "purchase.field", list: "categories" }.view(issues)}</div>${app.guess_note(form, row)}<div class=\"pair\">${Input { label: "Claimable tax", path: "lines.$i.tax", value: row.tax.clone(), kind: "number", placeholder: "0.00", event: "purchase.field", optional: true }.view(issues)}${Input { label: "Description", path: "lines.$i.description", value: row.description.clone(), placeholder: "What you bought", event: "purchase.field", optional: true }.view(issues)}</div>${when(several, button("ghost xs", "purchase.remove", "$i", "${icon("trash")}Remove this part"))}</div>")
     }
     let wrong = issue_at(issues, "lines")
     out.push("<footer>${button("outline xs", "purchase.add", "", "${icon("plus")}Split into another category")}${when(several, "<strong class=\"number\">Total ${money(p.currency, try p.total())}</strong>")}</footer>${below(wrong)}</section>")

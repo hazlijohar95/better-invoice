@@ -12,6 +12,8 @@ pub struct Cost {
     pub amount: decimal.Decimal = decimal.Decimal.ZERO
     /// The part of `amount` that's tax its owner can claim back. Whether they can isn't known here.
     pub tax: decimal.Decimal = decimal.Decimal.ZERO
+    /// Whether the category was worked out by `Sorter`, and nobody has chosen one.
+    pub guessed: bool = false
 }
 
 @derive(Eq, std.Json)
@@ -46,9 +48,10 @@ pub struct SavePurchase {
 }
 
 /// The kinds of expense that are offered to start with. Anybody can use their own.
-pub const EXPENSES: [str; 16] = [
-    "Advertising", "Bank fees", "Contractors", "Cost of goods", "Equipment", "Insurance", "Meals", "Office supplies",
-    "Phone and internet", "Professional fees", "Rent", "Repairs", "Software", "Training", "Travel", "Utilities",
+pub const EXPENSES: [str; 21] = [
+    "Advertising", "Bank fees", "Contractors", "Cost of goods", "Equipment", "Insurance", "Meals", "Memberships",
+    "Office supplies", "Payroll", "Phone and internet", "Postage and delivery", "Professional fees", "Rent", "Repairs",
+    "Software", "Taxes and licenses", "Training", "Travel", "Utilities", "Vehicle",
 ]
 
 /// What a line without a category is listed under.
@@ -75,6 +78,7 @@ pub fn Purchase.clean(move p: Purchase) -> Purchase {
     for l in mut p.lines {
         l.category = same_category(one_line(l.category, MAX_NAME), EXPENSES)
         l.description = one_line(l.description, MAX_NAME)
+        if l.category.is_empty() { l.guessed = false }
     }
     p
 }
