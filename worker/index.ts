@@ -151,7 +151,11 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 			answer = encoder.encode(JSON.stringify(await carryOut(JSON.parse(text(at, size)), request)));
 			return answer.length;
 		}),
-		cf_take: (at: number, size: number) => bytes(at, size).set(answer),
+		cf_take: (at: number, size: number) => {
+			bytes(at, size).set(answer);
+			// It can be many megabytes, and the API needs more now to read it.
+			answer = new Uint8Array();
+		},
 		cf_now_ms: () => Date.now(),
 		cf_random: (at: number, size: number) => void crypto.getRandomValues(bytes(at, size)),
 		cf_log: (at: number, size: number) => console.error(text(at, size)),

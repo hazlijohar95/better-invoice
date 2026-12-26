@@ -64,6 +64,8 @@ pub fn Event.problem(e: Event, kind: Kind) -> str {
         if !e.act.has_amount() { return "Only a payment or a refund has an amount." }
         if !a.is_positive() { return "Enter an amount above zero" }
     }
+    // Nobody sees these, and JSON takes six bytes for each.
+    for c in e.note.chars() { if c < ' ' && !(c == '\n' || c == '\r' || c == '\t') { return "The note has a character that can't be shown" } }
     if e.note.len() > MAX_NOTE { "The note is too long" } else { "" }
 }
 

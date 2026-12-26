@@ -422,6 +422,65 @@ test "an account holds a limited number of invoices" {
     }
 }
 
+fn noted(serial: str, size: u64, events: Option<Vec<invoice.Event>>) -> str {
+    let inv = numbered(serial)
+    inv.metadata.notes = "x".repeat(size)
+    std.json.encode(invoice.NewInvoice { id: "i$serial", revision: "r$serial", invoice_fields: move inv, events: events.clone() })
+}
+
+fn edited(size: u64) -> str {
+    let inv = numbered("last")
+    inv.metadata.notes = "x".repeat(size)
+    std.json.encode(invoice.Edited { invoice_fields: move inv })
+}
+
+fn sent(id: str, note: str) -> invoice.Event { invoice.Event { id: id.clone(), act: .Sent, note: note.clone() } }
+
+test "an account's invoices and events have to fit in one answer" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let mb: u64 = 1_000_000
+        for n in 0..9 { assert http.call(.Post, "/api/invoices", who, noted("$n", mb, .None)).status == 201 }
+
+        let many: Vec<invoice.Event> = [sent("e$n", "") for n in 0..500]
+        let refused = http.call(.Post, "/api/invoices", who, noted("big", 900_000, .Some(many.clone())))
+        assert refused.status == 403 && body_text(refused).contains("no room")
+        assert http.call(.Get, "/api/invoices/ibig", who).status == 404
+        assert http.call(.Post, "/api/invoices", signed_in(true, "eve")?, noted("big", 900_000, .None)).status == 201
+
+        // Its answer may have been lost, so it's sent again, and doesn't count twice.
+        for _ in 0..2 { assert http.call(.Post, "/api/invoices", who, noted("last", 900_000, .None)).status == 201 }
+
+        let longer = http.call(.Put, "/api/invoices/ilast", who, edited(mb))
+        assert longer.status == 403 && body_text(longer).contains("no room")
+        assert http.call(.Put, "/api/invoices/ilast", who, edited(900_000)).status == 200
+
+        // JSON would take six times the room for these.
+        assert http.call(.Post, "/api/invoices/i0/events", who, r#"{"id":"c","type":"sent","note":"a\u0001"}"#).status == 422
+        assert http.call(.Post, "/api/invoices/i8/events", who, r#"{"id":"c","type":"sent","note":"a\n\tb"}"#).status == 200
+        assert http.call(.Delete, "/api/invoices/i8/events/c", who).status == 200
+
+        // One event after another fills what's left.
+        let status: u16 = 200
+        let n: u64 = 0
+        while status == 200 {
+            let _ = sql"DELETE FROM changes".exec()?
+            status = http.call(.Post, "/api/invoices/i${n / 400}/events", who, std.json.encode(sent("f$n", "y".repeat(500)))).status
+            n += 1
+        }
+        assert status == 403 && n > 50 && n < 400
+        // A longer note that doesn't fit in the place of a short one isn't said to be saved.
+        assert http.call(.Post, "/api/invoices/i0/events", who, std.json.encode(sent("f0", "y"))).status == 200
+        for k in 0..5 { let _ = http.call(.Post, "/api/invoices/i1/events", who, std.json.encode(sent("g$k", ""))) }
+        let left = http.call(.Post, "/api/invoices/i0/events", who, std.json.encode(sent("f0", "y".repeat(500))))
+        assert left.status == 403 && body_text(left).contains("no room")
+
+        assert http.call(.Delete, "/api/invoices/i5", who).status == 204
+        assert http.call(.Put, "/api/invoices/ilast", who, edited(mb)).status == 200
+    }
+}
+
 test "deleting an account takes everything in it, and nobody else's" {
     provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
         migrate()?
