@@ -1,0 +1,72 @@
+namespace invoice
+
+fn tagged_cost(category: str, amount: str, department: str, location: str) -> Cost {
+    Cost { category: category.clone(), amount: num(amount), department: department.clone(), location: location.clone() }
+}
+
+fn shop() -> Purchase {
+    Purchase { id: "p", vendor: "Mill", storage: .Local, date: "2026-11-03", currency: "USD", lines: [tagged_cost("Software", "40", "Sales", "Penang"), tagged_cost("Software", "10", "Design", ""), tagged_cost("Rent", "30", "", "Penang")], events: [Event { id: "x", act: .Paid, day: "2026-12-02" }] }
+}
+
+test "a profit and loss by department adds up to the whole one" {
+    let sale = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-20", "60")])
+    sale.invoice_fields.invoice_details.department = " sales "
+    let wages = Adjustment { id: "w", date: "2026-12-31", title: "Wages", currency: "USD", lines: [Line { account: .Expenses, label: "Wages", amount: num("25"), department: "Design" }, Line { account: .Bank, amount: num("-25") }] }
+    for basis in [Basis.Accrual, Basis.Cash] {
+        let b = Books.of([sale], [shop()], basis).adjusted([wages])
+        assert balances(b)
+        for period in ["", "2026", "2026-11", "2026-12"] {
+            let whole = b.statement(.Profit, "USD", [period.clone()], [])
+            for d in DIMENSIONS {
+                let split = b.profit_by(d, "USD", period, [])
+                for r in whole.rows { if !(r.weight is .Heading) && !r.total.is_zero() { assert (split.row(r.name) ?? { return assert false }).total == r.total } }
+            }
+        }
+        // The name that's first in the books is the one that's shown.
+        let split = b.profit_by(.Department, "USD", "", [])
+        assert split.periods.len() == 3 && split.periods[0] == "Design" && std.text.lower(split.periods[1]) == "sales" && split.periods[2] == "No department"
+        assert figure(split, "Software", 0) == num("10") && figure(split, "Software", 1) == num("40") && figure(split, "Wages", 0) == num("25") && figure(split, "Rent", 2) == num("30")
+        assert split.csv().starts_with("Account,Design,")
+    }
+    let b = Books.of([sale], [shop()], .Accrual)
+    assert figure(b.profit_by(.Department, "USD", "", []), "Net sales", 1) == num("100")
+    assert b.tagged(.Location, "penang").flows(.Spent, "USD", "").total == num("70") && b.tagged(.Location, "").flows(.Spent, "USD", "").total == num("10")
+    assert b.csv("USD", "2026-11").contains(",USD,Sales,Penang\r\n")
+}
+
+test "only a refund that's clearly from one department counts there" {
+    let p = shop()
+    p.events.push(Event { id: "y", act: .Refunded, day: "2026-12-09", amount: .Some(num("5")) })
+    let b = Books.of([], [p.clone()], .Accrual)
+    assert balances(b) && b.tagged(.Location, "").flows(.Spent, "USD", "2026-12").total == num("-5")
+    p.lines = [tagged_cost("Software", "40", "Sales", ""), tagged_cost("Travel", "20", "Sales", "")]
+    assert Books.of([], [p], .Accrual).tagged(.Department, "Sales").flows(.Spent, "USD", "").total == num("55")
+}
+
+test "a closed month keeps its departments, and what else changes is corrected where it belongs" {
+    let p = shop()
+    let kept = [closed([], [p], [], "2026-11")]
+    p.lines[0].department = "Support"
+    let moved = Books.of([], [p], .Accrual).keep(kept, .Accrual)
+    assert !std.slice.any(moved.postings, { x => x.cause is .Corrected }) && moved.tag_names(.Department, "USD", "") == ["Design", "Sales"]
+    p = shop()
+    p.lines[1].amount = num("16")
+    let books = Books.of([], [p], .Accrual).keep(kept, .Accrual)
+    assert balances(books) && books.tagged(.Department, "Design").flows(.Spent, "USD", "2026-12").total == num("6") && books.tagged(.Department, "Sales").flows(.Spent, "USD", "2026-12").total.is_zero()
+}
+
+test "whoever has the link doesn't see what an invoice counts for" {
+    let r = booked(.Invoice, [], [])
+    r.invoice_fields.invoice_details.department = "Sales"
+    assert (move r).for_others().invoice_fields.invoice_details.tags().is_empty()
+    let old = std.json.decode<Cost>("{\"category\":\"Rent\",\"amount\":\"3\"}") ?? { return assert false }
+    assert old.tags().is_empty()
+}
+
+test "what has no department doesn't say so in each line" {
+    let plain = Line { account: .Sales, amount: num("-5") }
+    assert std.json.encode(plain) == "{\"account\":\"sales\",\"label\":\"\",\"amount\":\"-5\"}"
+    let sold = Line { location: "Ipoh", ..plain.clone() }
+    assert std.json.encode(sold).ends_with(",\"location\":\"Ipoh\"}")
+    for l in [plain, sold] { assert (std.json.decode<Line>(std.json.encode(l)) ?? { return assert false }) == l }
+}

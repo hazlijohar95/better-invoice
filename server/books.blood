@@ -54,7 +54,7 @@ fn Facts.books(f: Facts, basis: invoice.Basis) -> Option<invoice.Books> needs { 
 }
 
 /// The books as they are, with the closed months as they were.
-struct KeptBooks { basis: invoice.Basis, books: invoice.Books, closings: Vec<invoice.Closing>, last_change: i64 }
+struct KeptBooks { basis: invoice.Basis, books: invoice.Books, closings: Vec<invoice.Closing>, last_change: i64, facts: Facts }
 
 /// `basis` and `period` are as someone wrote them. They're refused here when they can't be right.
 fn kept_books(who: Caller, basis: str, period: str) -> KeptBooks needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
@@ -64,12 +64,12 @@ fn kept_books(who: Caller, basis: str, period: str) -> KeptBooks needs { sql.Db,
     // Leaving a document out unsaid would take it out of someone's ledger.
     let closings = facts.closings() ?? fail http.Answered { answer: refuse(500, INCOMPLETE) }
     let live = facts.books(way) ?? fail http.Answered { answer: refuse(500, INCOMPLETE) }
-    KeptBooks { basis: way, books: live.keep(closings, way), closings: move closings, last_change: facts.last_change }
+    KeptBooks { basis: way, books: live.keep(closings, way), closings: move closings, last_change: facts.last_change, facts: move facts }
 }
 
 /// The entries in a period, and only those after the closed months that `mark` stands for.
 fn list_entries(who: Caller, basis: str, mark: str, period: str) -> http.Response needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
-    let KeptBooks { basis: way, books, closings, last_change } = kept_books(who, basis, period)?
+    let KeptBooks { basis: way, books, closings, last_change, .. } = kept_books(who, basis, period)?
     if books.entries(closings, way, mark, period, last_change) is .Some(found) { json(200, found) } else { http.Response.error_json(409, "reopened", OPENED_AGAIN) }
 }
 

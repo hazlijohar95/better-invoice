@@ -143,6 +143,9 @@ pub struct Details {
     pub billing_details: Vec<Rate> = []
     /// Whether the percentages of tax are in the prices already, or are added to them.
     pub prices_include_tax: bool = false
+    /// For its owner's reports only: it isn't printed, and nobody else gets to see it.
+    pub department: str = ""
+    pub location: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -233,6 +236,8 @@ pub struct Record {
 pub fn Record.for_others(move r: Record) -> Record {
     let inv = r.invoice_fields
     inv.extensions = NOTHING
+    inv.invoice_details.department = ""
+    inv.invoice_details.location = ""
     for item in mut inv.items { item.extensions = NOTHING }
     let events: Vec<Event> = []
     for e in r.events { events.push(Event { id: "${events.len()}", act: e.act, day: e.day.clone(), amount: e.amount }) }

@@ -1,0 +1,54 @@
+/// The products, discounts and reports that an account's owner keeps.
+namespace server
+
+const NO_PRESET: str = "This isn't there any more."
+const UNREADABLE_PRESET: str = "This is stored, but it can't be read."
+const NO_ROOM_FOR_PRESET: str = "There's no room left in your account for more of these."
+
+const PRESETS: Table = Table { name: "presets", created: .PresetCreated, edited: .PresetEdited, deleted: .PresetDeleted, most: 2_000, bytes: 2_000_000 }
+
+fn TextRow.preset(row: TextRow) -> Option<invoice.Preset> needs { std.sys.Stdio } { row.read<invoice.Preset>("preset") }
+
+/// None for each that can't be read, so that its owner is told about it.
+fn list_presets(who: Caller) -> Asked<Vec<Option<invoice.Preset>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let asked = who.rows<TextRow>(who.texts(PRESETS))?
+    Asked { user: asked.user.clone(), found: [row.preset() for row in asked.found] }
+}
+
+/// Saves one, new or changed, under the id its owner chose. The same one again, after an answer
+/// that got lost, changes nothing.
+fn save_preset(who: Caller, id: str, move body: invoice.SavePreset) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if !invoice.is_id(id) { return refuse(422, BAD_ID) }
+    let from = body.from.clone()
+    let s = (move body.preset).clean()
+    let issues = s.issues()
+    if !issues.is_empty() { return refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    s.id = id.clone()
+    s.storage = .Server
+    s.updated_at = who.now
+    let given = invoice.is_id(s.revision)
+    if !given { s.revision = new_id()? }
+    for _ in 0..TRIES {
+        let row = find_row(who, PRESETS, id)?.known()?
+        let was: Option<str> = .None
+        if row is .Some(r) {
+            let now = r.preset() ?? { return refuse(500, UNREADABLE_PRESET) }
+            s.created_at = now.created_at
+            let same = invoice.Preset { updated_at: now.updated_at, ..s.clone() }
+            if given && same == now { return json(200, now) }
+            if from is .Some(f) && f != now.revision { return preset_changed() }
+            was = .Some(r.document.clone())
+        } else if from is .Some(_) {
+            return refuse(404, NO_PRESET)
+        } else if s.created_at <= 0 || s.created_at > who.now { s.created_at = who.now }
+        let asked = store_row(who, PRESETS, id, std.json.encode(s), was, .None)?
+        match if was is .None { asked.allowed()? } else { asked.known()? } {
+            .Done => return json(if was is .None { 201 } else { 200 }, s)
+            .Full => return refuse(403, NO_ROOM_FOR_PRESET)
+            .Raced => {}
+        }
+    }
+    preset_changed()
+}
+
+fn preset_changed() -> http.Response { http.Response.error_json(409, invoice.CHANGED, "This was changed somewhere else since you opened it.") }

@@ -24,7 +24,7 @@ A category that was worked out is marked `guessed` on its line. Those teach the 
 
 A new name for a category is kept as a pair of names (`Names`), in `users.categories` or in this browser's default details, and applied whenever purchases and closings are read. So it counts everywhere at once without a purchase being saved again, and a closed month gets the name without a correction. Renaming to a name that's in use makes the two one.
 
-In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again, so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together. `server/texts.blood` does this for purchases and adjustments alike, and in the browser `web/kept.blood` does the same for their lists and for moving them to the account.
+In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again, so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together. `server/texts.blood` does this for purchases, adjustments, bank statements and presets alike, and in the browser `web/kept.blood` does the same for their lists and for moving them to the account.
 
 A new one is filled in from its document in the vault, with the currency of the vendor's last purchase and the category the `Sorter` gives, until someone types something else. The document holds the purchase's id in the field it has for an invoice's.
 
@@ -46,11 +46,31 @@ The browser and the account each close their own books, since another device see
 
 What can't be posted, such as a payment without a day, is a `Finding`, which the screen shows with the way to put it right. Like the dashboard, the books count an invoice whether or not it was sent. Unlike it, they keep void and refunded invoices, with the entries that undo them.
 
+### Reports
+
+The statements (`core/statements.blood`), what's owed by how late it is (`core/aging.blood`), what changed and how long the money lasts (`core/trends.blood`) and what was sold (`core/items.blood`) are all added up from the postings, never from the documents beside them. So they agree with each other and with the books, closed months included. What was sold comes from the lines of invoices, which don't have discounts or fees, so a row of its own holds what's left between those and the sales. `server/reports.blood` gives the statements and what's owed to other programs and to AI.
+
+## Departments and locations
+
+A cost, an invoice and a line of an adjustment can each name a department and a location (`core/tags.blood`). There's no list of them: the names in use are the ones offered. Each amount takes them into the postings, so the profit and loss has a column for each and one for what has none, and those add up to the whole. A refund of a purchase only counts for a department when all of the purchase does. What's owned and owed isn't split. A closed month keeps the departments it was closed with, and changing only those makes no correction. They're left out of a shared invoice.
+
+## Products, discounts and saved reports
+
+These are `Preset`s (`core/presets.blood`), all in one table. An invoice copies what it uses and doesn't refer to it. A saved report has the query of the app's address for each of its parts, without the period, so `web/reports.blood` shows a part and a report by itself with the same code.
+
+## Bank statements
+
+A `BankStatement` (`core/bank.blood`) is what a bank says about one account: lines, and the balances around them. It never changes the books. `reconcile` ties each line to an entry that moved money: first where someone chose one, then one of the same amount whose client or vendor the line names, within 14 days, then the nearest of the same amount within 5 days, and then a line of another account that's the other side of a transfer. This is worked out each time, so correcting an invoice corrects its match too, and only a person's own choice is stored, in the line's `entry`.
+
+The books have one bank account, whatever number of them there are. So `compare` adds up the accounts, on the last day that all of them have a statement for, and splits the difference into what came before the first statement, lines that aren't in the books, entries that are on no statement, those that are on another side of that day, and gaps between two statements. The parts always add up to the difference.
+
+`core/bank_file.blood` reads the CSV file of any bank: it finds the separator, the row with the names and the columns by what's in them, and checks its reading against the balances. The import form shows the result, and whoever brings the file in can change it. Lines that another statement of the account already has are left out, so files may overlap. An account can have 1,000 statements, of 4 MB together.
+
 ## The browser app
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
-The app's state has five parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, `adjustments.blood` the adjustment being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+The app's state has six parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, `adjustments.blood` the adjustment being written, `bank.blood` the bank file being brought in, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
 The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice, expense or adjustment.
 
@@ -96,11 +116,11 @@ The core knows no country's rules. An invoice, and each of its lines, has `exten
 
 We write no integrations. `GET /api/entries` gives the books in one format, and whoever wants them in a ledger or a database maps ten accounts to its own. A copy is kept up to date by replacing: a program asks for what comes `after` the closed months it has, and puts that in the place of everything it had from later. So it needs no list of what was edited or deleted, and can't drift. `next` in the answer names the last closing by its month and the time it was closed, so a month that was opened and closed again is another one, and the program is told to start over (`core/entries.blood`).
 
-`server/books.blood` works out an account's books for this, for closing and for the AI's `read_books`. A document that can't be read refuses all three, since leaving it out would take it out of someone's ledger.
+`server/books.blood` works out an account's books for this, for closing, for the reports and for the AI's `read_books`. A document that can't be read refuses all of them, since leaving it out would take it out of someone's ledger.
 
 ### Changes and webhooks
 
-Each change to an invoice or a purchase, and each closing, is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`, and a month where it starts with `books.`. A new way to change any of them has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
+Each change to an invoice or a purchase, and each closing, is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`, likewise an adjustment's, a bank statement's or a preset's, and a month where it starts with `books.`. A new way to change any of them has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
 
 A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
 

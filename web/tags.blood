@@ -1,0 +1,64 @@
+/// Departments and locations: where they're typed, and the names that are offered. Nobody has to use them, so the
+/// fields are folded away until one is filled in.
+namespace web
+
+fn add_name(mut out: Vec<str>, name: str) {
+    let low = std.text.lower(name.trim())
+    if !low.is_empty() && !std.slice.any(out, { o => std.text.lower(o) == low }) { out.push(name.trim()) }
+}
+
+/// Every name in use, in the order of the alphabet.
+fn App.tag_names(app: App, d: invoice.Dimension) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in app.library.purchases.all() { for l in p.lines { add_name(mut out, l.tags().of(d)) } }
+    for r in app.library.records() { add_name(mut out, r.invoice_fields.invoice_details.tags().of(d)) }
+    for a in app.library.adjustments.all() { for l in a.lines { add_name(mut out, l.tags().of(d)) } }
+    out.sort_by { x, y => std.text.cmp(std.text.lower(x), std.text.lower(y)) }
+    out
+}
+
+/// What was typed, spelled like the same name elsewhere.
+fn App.known_tags(app: App, t: invoice.Tags) -> invoice.Tags {
+    if t.is_empty() { return t.clone() }
+    invoice.Tags { department: invoice.same_category(t.department.trim(), app.tag_names(.Department)), location: invoice.same_category(t.location.trim(), app.tag_names(.Location)) }
+}
+
+fn set_tag(mut t: invoice.Tags, name: str, value: str) {
+    if name == "department" { t.department = value.clone() } else if name == "location" { t.location = value.clone() }
+}
+
+fn tag_inputs(event: str, path: str, t: invoice.Tags) -> str {
+    "<div class=\"pair\">${Input { label: "Department", path: "$path.department", value: t.department.clone(), placeholder: "Such as Sales", event: event.clone(), list: "departments", optional: true }.view([])}${Input { label: "Location", path: "$path.location", value: t.location.clone(), placeholder: "Such as Penang", event: event.clone(), list: "locations", optional: true }.view([])}</div>"
+}
+
+/// Both fields, open when there's something in them.
+fn tag_fields(event: str, path: str, t: invoice.Tags) -> str {
+    "<details class=\"tagging\"${when(!t.is_empty(), " open")}><summary>${icon("tag")}Department and location</summary>${tag_inputs(event, path, t)}</details>"
+}
+
+/// The same as a part of the invoice's form.
+fn tag_fold(t: invoice.Tags) -> str {
+    "<details class=\"fold\"${when(!t.is_empty(), " open")}><summary><span>Department and location</span>${icon("chevron-down")}</summary><div class=\"fold-body\"><p>For your reports only. They aren't printed, and your client doesn't see them.</p>${tag_inputs("field", "invoiceDetails", t)}</div></details>"
+}
+
+/// The names to offer while typing.
+fn App.tag_lists(app: App) -> str {
+    let out = ""
+    for d in invoice.DIMENSIONS {
+        out.push("<datalist id=\"${d.name()}s\">")
+        for name in app.tag_names(d) { out.push("<option value=\"${esc(name)}\"></option>") }
+        out.push("</datalist>")
+    }
+    out
+}
+
+/// A choice of one department or location, or "" when none is in use. The first letter of a value tells a name from
+/// the two that aren't one.
+fn tag_picker(d: invoice.Dimension, names: [str], chosen: Option<str>) -> str {
+    if names.is_empty() { return "" }
+    let on: str = if chosen is .Some(name) { "=$name" } else { "" }
+    let options = "${option("", "Every ${d.name()}", on)}"
+    for name in names { options.push(option("=$name", name, on)) }
+    options.push(option("=", d.nothing(), on))
+    picker("reports.${d.name()}", "", if d is .Department { "Department" } else { "Location" }, options)
+}

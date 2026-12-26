@@ -3,11 +3,14 @@ namespace web
 
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
-const PLACES: [(str, str, str); 8] = [
+const PLACES: [(str, str, str); 11] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
     ("/bills", "bill", "Bills"),
     ("/expenses", "wallet", "Expenses"),
+    ("/bank", "bank", "Bank"),
+    ("/contacts", "user", "Contacts"),
+    ("/reports", "chart", "Reports"),
     ("/books", "book", "Books"),
     ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
@@ -22,6 +25,9 @@ fn App.path(app: App) -> str {
         .Bills => "/bills"
         .Expenses => "/expenses"
         .NewPurchase | .Purchase(_) => app.buying.back()
+        .Bank => "/bank"
+        .Contacts => "/contacts"
+        .Reports => "/reports"
         .Books | .NewAdjustment | .Adjustment(_) => "/books"
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
@@ -36,6 +42,9 @@ fn App.address(app: App) -> str {
         .Dashboard => app.dashboard_address()
         .Invoices => app.filter.address()
         .Expenses => app.expenses_address()
+        .Bank => app.bank_address()
+        .Contacts => app.contacts_address()
+        .Reports => app.reports_address()
         .Books => app.ledger_address()
         .Edit(place) => "/edit/${place.key()}"
         .Create => if app.start is .Draft(id) { "/create/invoice?draft=$id" } else { "/create/invoice" }
@@ -82,6 +91,9 @@ fn App.view(app: App) -> str {
         .Bills => app.bills_view()
         .Expenses => app.expenses_view()
         .NewPurchase | .Purchase(_) => app.purchase_view()
+        .Bank => app.bank_view()
+        .Contacts => app.contacts_view()
+        .Reports => app.reports_view()
         .Books => app.books_view()
         .NewAdjustment | .Adjustment(_) => app.adjustment_view()
         .Vault => app.vault_view()
@@ -136,6 +148,9 @@ fn App.bar_actions(app: App) -> str {
         .Expenses => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>"
         .NewPurchase | .Purchase(_) => app.purchase_actions()
         .NewAdjustment | .Adjustment(_) => app.adjustment_actions()
+        .Bank => app.bank_actions()
+        .Contacts => icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
+        .Reports => app.reports_actions()
         .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}<a class=\"button outline\" href=\"/books/adjustments/new\" aria-label=\"Add adjustment\">${icon("plus")}<span>Add adjustment</span></a>${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
         .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
@@ -234,7 +249,14 @@ fn App.dialog_view(app: App) -> str {
         }
         .Conflict => app.modal("This was changed somewhere else", "It was saved in another tab or on another device since you opened it. Replace that version with yours, or open it and lose the changes you made here.", "", "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .DropAdjustment(place) => app.modal("Delete adjustment?", "It leaves your books for good. If its month is closed, that's posted as a correction.", app.about_adjustment(place), app.actions("danger", "Delete adjustment", true))
+        .DropStatement(place) => app.modal("Delete bank statement?", "Your books stay as they are. You can add the file again later.", app.about_statement(place), app.actions("danger", "Delete statement", true))
         .DropPurchase(place) => app.modal("Delete expense?", "It leaves your books for good, with its payments. A document that goes with it stays in the vault.", app.about_purchase(place), app.actions("danger", "Delete expense", true))
+        .EditPreset(draft) => app.preset_dialog(draft)
+        .KeepReport(name, into) => app.keep_dialog(name, into)
+        .DropPreset(place) => {
+            let what: str = if app.library.presets.find(place) is .Some(p) { match p.kind { .Product => "product", .Discount => "discount", .Report => "report" } } else { "this" }
+            app.modal("Delete $what?", if what == "report" { "Only the saved settings go. Your books stay as they are." } else { "Invoices that already have it stay as they are." }, app.about_preset(place), app.actions("danger", "Delete", true))
+        }
         .Rename(was, typed) => app.rename_dialog(was, typed)
         .Close(month) => app.close_dialog(month)
         .Reopen(month) => app.reopen_dialog(month)

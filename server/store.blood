@@ -191,6 +191,12 @@ struct Everything {
     adjustments: Vec<invoice.Adjustment>
     @std.Json(rename: "unreadableAdjustments")
     unreadable_adjustments: Vec<TextRow>
+    statements: Vec<invoice.BankStatement>
+    @std.Json(rename: "unreadableStatements")
+    unreadable_statements: Vec<TextRow>
+    presets: Vec<invoice.Preset>
+    @std.Json(rename: "unreadablePresets")
+    unreadable_presets: Vec<TextRow>
     closings: Vec<invoice.Closing>
     @std.Json(rename: "unreadableClosings")
     unreadable_closings: Vec<ClosingRow>
@@ -207,6 +213,8 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let papers = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let bought = b.query_all<TextRow>(who.texts(PURCHASES))
     let adjusted = b.query_all<TextRow>(who.texts(ADJUSTMENTS))
+    let banked = b.query_all<TextRow>(who.texts(STATEMENTS))
+    let again = b.query_all<TextRow>(who.texts(PRESETS))
     let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
     let out = b.run()?
     let owner = out.opt(user)?
@@ -217,6 +225,12 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let adjustments: Vec<invoice.Adjustment> = []
     let strange: Vec<TextRow> = []
     for row in out.rows(adjusted)? { if row.adjustment() is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
+    let statements: Vec<invoice.BankStatement> = []
+    let blurred: Vec<TextRow> = []
+    for row in out.rows(banked)? { if row.statement() is .Some(s) { statements.push(s.clone()) } else { blurred.push(row.clone()) } }
+    let presets: Vec<invoice.Preset> = []
+    let faded: Vec<TextRow> = []
+    for row in out.rows(again)? { if row.preset() is .Some(p) { presets.push(p.clone()) } else { faded.push(row.clone()) } }
     let closings: Vec<invoice.Closing> = []
     let torn: Vec<ClosingRow> = []
     for row in out.rows(closed)? { if row.closing(names) is .Some(c) { closings.push(c.clone()) } else { torn.push(row.clone()) } }
@@ -229,7 +243,7 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     }
     Asked {
         user: owner.clone()
-        found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?], purchases: move purchases, unreadable_purchases: move odd, adjustments: move adjustments, unreadable_adjustments: move strange, closings: move closings, unreadable_closings: move torn }
+        found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?], purchases: move purchases, unreadable_purchases: move odd, adjustments: move adjustments, unreadable_adjustments: move strange, statements: move statements, unreadable_statements: move blurred, presets: move presets, unreadable_presets: move faded, closings: move closings, unreadable_closings: move torn }
     }
 }
 

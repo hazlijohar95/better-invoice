@@ -35,6 +35,7 @@ pub struct CostRow {
     /// Whether the category was worked out, and whether somebody has typed one since it's open.
     pub guessed: bool = false
     pub chosen: bool = false
+    pub tags: invoice.Tags = invoice.Tags {}
 }
 
 /// The purchase being written.
@@ -63,6 +64,8 @@ pub struct Buying {
     pub paper: str = ""
     /// Whether a new one starts as a bill that's still to be paid.
     pub later: bool = false
+    /// The line of a bank statement that a new one is for.
+    pub given: Option<Given> = .None
     /// The category that Expenses is narrowed to, or "".
     pub category: str = ""
     pub page: u64 = 0
@@ -80,18 +83,20 @@ pub struct Buying {
 fn Buying.unsaved(b: Buying) -> bool { if b.form is .Some(f) { f.changed } else { false } }
 
 /// The list that the open purchase was opened from, or belongs to.
-fn Buying.back(b: Buying) -> str { if b.later { "/bills" } else { "/expenses" } }
+fn Buying.back(b: Buying) -> str { if b.given is .Some(_) { "/bank" } else if b.later { "/bills" } else { "/expenses" } }
 
 fn Buying.address(b: Buying) -> str {
     let query: str = ""
     push_part(mut query, "document", b.paper)
     if b.later { push_part(mut query, "as", "bill") }
+    if b.given is .Some(g) { g.push(mut query) }
     "/expenses/new$query"
 }
 
 /// Takes what the address of a purchase says. What's open now is where it goes back to.
 fn App.start_buying(mut app: App, query: str) {
     app.buying.paper = std.url.query_param(query, "document") ?? ""
+    app.buying.given = Given.read(query)
     app.buying.later = (std.url.query_param(query, "as") ?? "") == "bill" || app.route is .Bills
 }
 
@@ -105,7 +110,7 @@ fn App.purchase_paper(app: App) -> str {
 }
 
 fn row_from(l: invoice.Cost, point: str) -> CostRow {
-    CostRow { category: l.category.clone(), description: l.description.clone(), amount: invoice.write_number(l.amount, point), tax: if l.tax.is_zero() { "" } else { invoice.write_number(l.tax, point) }, guessed: l.guessed }
+    CostRow { category: l.category.clone(), description: l.description.clone(), amount: invoice.write_number(l.amount, point), tax: if l.tax.is_zero() { "" } else { invoice.write_number(l.tax, point) }, guessed: l.guessed, tags: l.tags() }
 }
 
 fn PurchaseForm.edit(p: invoice.Purchase, revision: str, point: str) -> PurchaseForm {
@@ -144,6 +149,14 @@ fn App.guess_purchase(mut app: App) {
         amount = if d.amount.is_empty() { hints.amount.clone() ?? "" } else { d.amount.clone() }
         currency = if d.currency.is_empty() { hints.currency.clone() ?? "" } else { d.currency.clone() }
     }
+    if app.buying.given is .Some(g) {
+        // The bank knows for sure what was paid and when. Who it was is often clearer from a document.
+        kind = "receipt"
+        day = g.day.clone()
+        amount = g.amount.abs().to_str()
+        if vendor.is_empty() { vendor = g.name.clone() }
+        if !g.currency.is_empty() { currency = g.currency.clone() }
+    }
     if !form.touched.contains("vendor") { form.purchase.vendor = move vendor }
     let last = app.library.purchases.from_vendor(form.purchase.vendor)
     if !form.touched.contains("date") { form.purchase.date = if day.is_empty() { app.today.clone() } else { move day } }
@@ -179,7 +192,8 @@ fn App.written_purchase(app: App, form: PurchaseForm) -> (invoice.Purchase, Vec<
         let (amount, tax) = (typed_amount(row.amount, app.point), typed_amount(row.tax, app.point))
         if amount is .None { issues.push(invoice.Issue { path: "lines.$i.amount", message: not_a_number(app.point) }) }
         if tax is .None { issues.push(invoice.Issue { path: "lines.$i.tax", message: not_a_number(app.point) }) }
-        p.lines.push(invoice.Cost { category: invoice.same_category(row.category.trim(), known), guessed: row.guessed, description: row.description.clone(), amount: amount ?? decimal.Decimal.ZERO, tax: tax ?? decimal.Decimal.ZERO })
+        let tags = app.known_tags(row.tags)
+        p.lines.push(invoice.Cost { category: invoice.same_category(row.category.trim(), known), guessed: row.guessed, description: row.description.clone(), amount: amount ?? decimal.Decimal.ZERO, tax: tax ?? decimal.Decimal.ZERO, department: tags.department.clone(), location: tags.location.clone() })
     }
     if form.saved is .None && form.paid {
         let day: str = if form.paid_on.is_empty() { p.date.clone() } else { form.paid_on.clone() }
@@ -233,6 +247,7 @@ fn App.edit_purchase(mut app: App, path: str, value: str) {
                     }
                     "description" => { form.rows[i].description = value.clone() }
                     "amount" => { form.rows[i].amount = value.clone() }
+                    "department" | "location" => set_tag(mut form.rows[i].tags, name, value)
                     _ => { form.rows[i].tax = value.clone() }
                 }
             }
@@ -290,7 +305,7 @@ fn App.on_purchase_saved(mut app: App, e: Event) {
         if mine && app.keep_writing(p) { return }
         if mine {
             let left = if (try p.standing(app.today)).ok() is .Some(s) { s.left.is_positive() } else { false }
-            app.go(if left { "/bills" } else { "/expenses" })
+            app.go(if app.buying.given is .Some(_) { "/bank" } else if left { "/bills" } else { "/expenses" })
         }
         return
     }

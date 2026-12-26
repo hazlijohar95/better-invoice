@@ -1,0 +1,84 @@
+/// What's kept to be used again: products with their price, discounts, and reports with their settings.
+namespace invoice
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum PresetKind { Product, Discount, Report }
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Preset {
+    pub id: str = ""
+    @std.Json(rename: "type")
+    pub storage: Storage = .Server
+    pub kind: PresetKind = .Product
+    pub name: str = ""
+    /// What a product's line says below its name.
+    pub description: str = ""
+    /// The price of one, or what a discount takes off: an amount in `currency`, or a percentage.
+    pub amount: decimal.Decimal = decimal.Decimal.ZERO
+    pub percent: bool = false
+    pub currency: str = ""
+    /// The parts of a report, each as the app's address for it has them after the `?`.
+    pub parts: Vec<str> = []
+    pub created_at: i64 = 0
+    pub updated_at: i64 = 0
+    /// Names the last edit. Saving from an older copy is refused.
+    pub revision: str = ""
+}
+
+/// One to be saved, new or changed.
+@derive(std.Json)
+pub struct SavePreset {
+    pub preset: Preset
+    /// The revision it was changed from, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+}
+
+pub const MAX_REPORT_PARTS: u64 = 12
+const MAX_PART: u64 = 1_000
+const MAX_DESCRIPTION: u64 = 2_000
+
+/// The same one as it's stored, without what its kind doesn't have.
+pub fn Preset.clean(move p: Preset) -> Preset {
+    p.name = one_line(p.name, MAX_NAME)
+    p.description = if p.kind is .Product { p.description.trim().clone() } else { "" }
+    p.currency = std.text.upper(p.currency.trim())
+    if !(p.kind is .Discount) { p.percent = false }
+    if p.percent || p.kind is .Report { p.currency = "" }
+    if p.kind is .Report { p.amount = decimal.Decimal.ZERO } else { p.parts = [] }
+    p
+}
+
+pub fn Preset.issues(p: Preset) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    need(mut out, p.name, "name", "Enter a name")
+    match p.kind {
+        .Product => {
+            check_currency(mut out, p.currency, "currency")
+            require(mut out, !p.amount.is_negative(), "amount", "A price can't be less than zero")
+            require(mut out, p.description.len() <= MAX_DESCRIPTION, "description", "This is too long")
+        }
+        .Discount => {
+            if !p.percent { check_currency(mut out, p.currency, "currency") }
+            require(mut out, p.amount.is_positive(), "amount", "Enter how much it takes off")
+            if p.percent { require(mut out, !(decimal.Decimal.cmp(p.amount, decimal.Decimal.from_i64(100)) is .Greater), "amount", "It can't take off more than 100%") }
+        }
+        .Report => {
+            require(mut out, !p.parts.is_empty(), "parts", "There's nothing in this report")
+            require(mut out, p.parts.len() <= MAX_REPORT_PARTS, "parts", "A report can have $MAX_REPORT_PARTS parts at most")
+            require(mut out, !std.slice.any(p.parts, { x => x.len() > MAX_PART }), "parts", "This is too long")
+        }
+    }
+    out
+}
+
+/// Whether it can be used on an invoice in this currency.
+pub fn Preset.fits(p: Preset, currency: str) -> bool { !(p.kind is .Report) && (p.percent || p.currency == currency) }
+
+impl Stored for Preset {
+    fn key(x: Preset) -> str { x.id.clone() }
+    fn kept_in(x: Preset) -> Storage { x.storage }
+    fn written(x: Preset) -> (str, i64) { ("", x.created_at) }
+    fn moved_to(move x: Preset, storage: Storage) -> Preset { Preset { storage, ..x } }
+}

@@ -79,7 +79,15 @@ pub struct Line {
     /// Which one it is: the tax, the kind of expense, the loan.
     pub label: str = ""
     pub amount: decimal.Decimal
+    /// Only what's earned and spent has any.
+    @std.Json(omit_empty: true)
+    pub department: str = ""
+    @std.Json(omit_empty: true)
+    pub location: str = ""
 }
+
+/// Whether both are the same thing in the same account, so that they add up to one line.
+fn Line.is_like(l: Line, o: Line) -> bool { l.account == o.account && l.label == o.label && l.department == o.department && l.location == o.location }
 
 /// `Tax payable: VAT`.
 fn BookAccount.with(a: BookAccount, label: str) -> str { if label.is_empty() { a.name() } else { "${a.name()}: $label" } }
@@ -192,6 +200,8 @@ struct Worth {
     /// Where what's owed goes, and what was given back on something settled.
     owed: BookAccount
     back: BookAccount
+    /// Whose money it is that was given back, when that's clear.
+    tags: Tags = Tags {}
 }
 
 fn nothing_in(account: BookAccount) -> Line { Line { account, amount: decimal.Decimal.ZERO } }
@@ -204,7 +214,7 @@ fn Invoice.worth(inv: Invoice) -> Worth fails { std.Overflow } {
         if !(c.role is .Tax) || c.unclear { continue }
         parts.push(Line { account: if c.amount.is_negative() { .Withheld } else { .Tax }, label: c.label.trim(), amount: if credit { c.amount } else { c.amount.neg() } })
     }
-    Worth { total: if credit { t.total.neg() } else { t.total }, parts: move parts, rest: nothing_in(.Sales), owed: .Receivable, back: .Refunds }
+    Worth { total: if credit { t.total.neg() } else { t.total }, parts: move parts, rest: nothing_in(.Sales).for_tags(inv.invoice_details.tags().clean()), owed: .Receivable, back: .Refunds, tags: inv.invoice_details.tags().clean() }
 }
 
 fn Purchase.worth(p: Purchase) -> Worth fails { std.Overflow } {
@@ -213,10 +223,11 @@ fn Purchase.worth(p: Purchase) -> Worth fails { std.Overflow } {
         let tax = payable(l.tax, p.currency)?
         let label: str = if l.category.trim().is_empty() { UNSORTED } else { l.category.trim() }
         if !tax.is_zero() { parts.push(Line { account: .Claimable, amount: tax }) }
-        parts.push(Line { account: .Expenses, label: move label, amount: payable(l.amount, p.currency)?.checked_sub(tax)? })
+        parts.push(Line { account: .Expenses, label: move label, amount: payable(l.amount, p.currency)?.checked_sub(tax)?, department: l.department.clone(), location: l.location.clone() })
     }
     let last = parts.pop() ?? nothing_in(.Expenses)
-    Worth { total: p.total()?.neg(), parts: move parts, rest: move last, owed: .Payable, back: .Returns }
+    let tags = if std.slice.all(p.lines, { l => l.tags() == last.tags() }) { last.tags() } else { Tags {} }
+    Worth { total: p.total()?.neg(), parts: move parts, rest: move last, owed: .Payable, back: .Returns, tags: move tags }
 }
 
 /// The same document once it doesn't count any more.
@@ -243,7 +254,7 @@ fn Worth.lines(w: Worth, basis: Basis, code: str, money: decimal.Decimal, owed: 
         out.push(Line { amount, ..t.clone() })
     }
     out.push(Line { amount: rest.neg(), ..w.rest.clone() })
-    out.push(Line { account: w.back, amount: counted.checked_sub(money)?.checked_sub(open)? })
+    out.push(Line { account: w.back, amount: counted.checked_sub(money)?.checked_sub(open)?, department: w.tags.department.clone(), location: w.tags.location.clone() })
     out
 }
 
@@ -254,7 +265,7 @@ fn difference(before: [Line], after: [Line]) -> Vec<Line> fails { std.Overflow }
     for i in 0..after.len() {
         let l = after[i]
         let change = if i < before.len() { l.amount.checked_sub(before[i].amount)? } else { l.amount }
-        match out.find_index({ o => o.account == l.account && o.label == l.label }) {
+        match out.find_index({ o => o.is_like(l) }) {
             .Some(at) => { out[at].amount = out[at].amount.checked_add(change)? }
             .None => out.push(Line { amount: change, ..l.clone() })
         }
@@ -469,13 +480,13 @@ fn cell(text: str) -> str {
 
 /// The postings of a period in one currency, with a row for each line.
 pub fn Books.csv(b: Books, currency: str, period: str) -> str {
-    let out = "Date,Entry,Description,Name,Number,Account,Debit,Credit,Currency\r\n"
+    let out = "Date,Entry,Description,Name,Number,Account,Debit,Credit,Currency,Department,Location\r\n"
     for p in b.postings {
         if p.about.currency != currency || !p.is_in(period) { continue }
         let start = "${p.day},${cell(p.id)},${cell(p.title())},${cell(p.about.party)},${cell(p.about.number)}"
         for l in p.lines {
             let amount = plain_number(currency, l.amount.abs())
-            out.push("$start,${cell(l.name())},${if l.amount.is_negative() { ",$amount" } else { "$amount," }},${cell(currency)}\r\n")
+            out.push("$start,${cell(l.name())},${if l.amount.is_negative() { ",$amount" } else { "$amount," }},${cell(currency)},${cell(l.department)},${cell(l.location)}\r\n")
         }
     }
     out

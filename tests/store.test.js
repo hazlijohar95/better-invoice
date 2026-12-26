@@ -56,6 +56,20 @@ test("an adjustment is kept as it was given", async () => {
   assert.deepEqual((await everything()).adjustments, [saved("2", { title: "Rent" })])
 })
 
+test("a product is kept as it was given", async () => {
+  const store = "inv_presets"
+  await save(store, { from: null, record: saved("1", { kind: "product", name: "Day" }) })
+  await assert.rejects(save(store, { from: "0", record: saved("3") }), { code: "changed" })
+  assert.deepEqual((await everything()).presets, [saved("1", { kind: "product", name: "Day" })])
+})
+
+test("a bank statement is kept as it was given", async () => {
+  const store = "inv_statements"
+  await save(store, { from: null, record: saved("1", { account: "Main" }) })
+  assert.deepEqual(await save(store, { from: "1", record: saved("2", { account: "Savings" }) }), saved("2", { account: "Savings" }))
+  assert.deepEqual((await everything()).statements, [saved("2", { account: "Savings" })])
+})
+
 test("months are closed on top of each other, and only the last can be opened again", async () => {
   const closing = (through) => ({ through, accrual: [], cash: [] })
   assert.deepEqual(await closeMonths({ after: "", closing: closing("2026-10") }), closing("2026-10"))
@@ -76,5 +90,5 @@ test("everything here is given, and emptied, together", async () => {
   assert.deepEqual((await everything("eve@example.com")).drafts.map((d) => d.id), ["b"])
   assert.deepEqual((await everything("ada@example.com")).drafts.map((d) => d.id), ["a", "b"])
   for (const id of ["a", "b"]) await remove("inv_drafts", id)
-  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], purchases: [], adjustments: [], closings: [], drafts: [] })
+  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], purchases: [], adjustments: [], statements: [], presets: [], closings: [], drafts: [] })
 })

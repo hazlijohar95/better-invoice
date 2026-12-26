@@ -1,0 +1,112 @@
+/// Who owes how much, and for how long already. It's what the books have as receivable or payable, document by
+/// document, so it comes to the same as the balance sheet.
+namespace invoice
+
+pub const AGES: [str; 5] = ["Not due yet", "1–30 days", "31–60 days", "61–90 days", "Over 90 days"]
+
+/// What's left on one document.
+@derive(std.Json)
+pub struct Owing {
+    pub about: Subject
+    /// Its own day, and the day it had to be paid by, which is the same when it says none.
+    pub day: str
+    pub due: str
+    /// Which of the `AGES` it has.
+    pub age: u64
+    pub amount: decimal.Decimal
+}
+
+@derive(std.Json)
+pub struct Debtor {
+    pub name: str
+    pub ages: Vec<decimal.Decimal>
+    pub total: decimal.Decimal
+    pub owing: Vec<Owing>
+}
+
+@derive(std.Json)
+pub struct Aging {
+    /// The one with the most first.
+    pub parties: Vec<Debtor>
+    pub ages: Vec<decimal.Decimal>
+    pub total: decimal.Decimal
+}
+
+/// The days that documents have to be paid by, for `Books.aging`.
+pub fn due_days(records: [view Record], purchases: [view Purchase]) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    add_due_days(mut out, records, purchases)
+    out
+}
+
+pub fn add_due_days(mut out: std.Map<str, str>, records: [view Record], purchases: [view Purchase]) {
+    for r in records { if r.invoice_fields.invoice_details.due_date is .Some(day) { let _ = out.insert(r.subject().key(r.storage), day.clone()) } }
+    for p in purchases { if p.due_date is .Some(day) { let _ = out.insert(p.subject().key(p.storage), day.clone()) } }
+}
+
+/// The last day of a month or a year, or today for all time.
+pub fn last_day(period: str, today: str) -> str {
+    if period.is_empty() { return today.clone() }
+    let month: str = if period.len() == 4 { "$period-12" } else { period }
+    let next = std.time.parse_date("${month_after(month)}-01") ?? { return today.clone() }
+    std.time.format_date(std.time.add_days(next, -1))
+}
+
+fn age_of(late: i64) -> u64 { if late <= 0 { 0 } else if late <= 30 { 1 } else if late <= 60 { 2 } else if late <= 90 { 3 } else { 4 } }
+
+/// What's in `Receivable` or `Payable` at the end of a period. These have to be the books that count things
+/// when they're invoiced: in the others nothing is owed. How late it is goes by today while the period isn't over.
+pub fn Books.aging(b: Books, account: BookAccount, currency: str, period: str, today: str, dues: std.Map<str, str>) -> Aging {
+    let ends = last_day(period, today)
+    let at: str = if std.text.cmp(ends, today) is .Greater { today } else { ends }
+    let found: Vec<Owing> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    for p in b.postings {
+        if p.about.currency != currency || is_past(p.day, period) && !period.is_empty() { continue }
+        for l in p.lines {
+            if l.account != account { continue }
+            let key = p.about.key(p.about.storage)
+            let i = places.lookup(key) ?? found.len()
+            if i == found.len() {
+                let _ = places.insert(key.clone(), i)
+                found.push(Owing { about: p.about.clone(), day: p.day.clone(), due: dues.lookup(key) ?? p.day.clone(), age: 0, amount: decimal.Decimal.ZERO })
+            }
+            // What's owed to someone is a credit.
+            found[i].amount = sum(found[i].amount, if account is .Payable { l.amount.neg() } else { l.amount })
+        }
+    }
+    let out = Aging { parties: [], ages: no_amounts(AGES.len()), total: decimal.Decimal.ZERO }
+    for o in move found {
+        if o.amount.is_zero() { continue }
+        let one = move o
+        one.age = age_of(days_between(one.due, at) ?? 0)
+        let i = out.parties.find_index({ d => same_party(d.name, one.about.party) }) ?? out.parties.len()
+        if i == out.parties.len() { out.parties.push(Debtor { name: one.about.party.clone(), ages: no_amounts(AGES.len()), total: decimal.Decimal.ZERO, owing: [] }) }
+        out.parties[i].ages[one.age] = sum(out.parties[i].ages[one.age], one.amount)
+        out.parties[i].total = sum(out.parties[i].total, one.amount)
+        out.ages[one.age] = sum(out.ages[one.age], one.amount)
+        out.total = sum(out.total, one.amount)
+        out.parties[i].owing.push(move one)
+    }
+    for d in mut out.parties { d.owing.sort_by { x, y => std.text.cmp(x.due, y.due) } }
+    out.parties.sort_by { x, y =>
+        let by_amount = decimal.Decimal.cmp(y.total, x.total)
+        if by_amount is .Equal { std.text.cmp(x.name, y.name) } else { by_amount }
+    }
+    out
+}
+
+/// A row for each document that's owed.
+pub fn Aging.csv(a: Aging, currency: str) -> str {
+    let out = "Name,Number,Date,Due"
+    for age in AGES { out.push(",$age") }
+    out.push(",Total,Currency\r\n")
+    for d in a.parties {
+        for o in d.owing {
+            out.push("${cell(d.name)},${cell(o.about.number)},${o.day},${o.due}")
+            for i in 0..AGES.len() { out.push(if i == o.age { ",${plain_number(currency, o.amount)}" } else { "," }) }
+            out.push(",${plain_number(currency, o.amount)},${cell(currency)}\r\n")
+        }
+    }
+    out
+}

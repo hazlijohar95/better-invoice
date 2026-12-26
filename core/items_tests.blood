@@ -1,0 +1,45 @@
+namespace invoice
+
+fn sold(id: str, kind: Kind, day: str, items: [(str, str, str)]) -> Record {
+    let r = booked(kind, [], [])
+    r.id = id.clone()
+    r.invoice_fields.invoice_details.date = day.clone()
+    r.invoice_fields.items = [Item { name: n.clone(), quantity: num(q), unit_price: num(p) } for (n, q, p) in items]
+    r
+}
+
+fn listed(s: SoldItems) -> str { std.text.join(["${i.name} ${i.quantity.normalize().to_str()} ${i.amount.normalize().to_str()}" for i in s.items], ", ") }
+
+test "items are added up over invoices, and come to the sales in the books" {
+    let a = sold("a", .Invoice, "2026-11-05", [("Logo", "1", "500"), ("Hours", "3", "80")])
+    let b = sold("b", .Invoice, "2026-12-05", [(" logo ", "2", "450"), ("Gift", "1", "0")])
+    b.invoice_fields.invoice_details.billing_details = [Rate { id: "d", role: .Discount, label: "Less", value: num("100"), kind: .Fixed }]
+    let c = sold("c", .Credit, "2026-12-09", [("Hours", "1", "80")])
+    let q = sold("q", .Quote, "2026-12-09", [("Hours", "9", "80")])
+    let all: Vec<Record> = [move a, move b, move c, move q]
+    let views: Vec<view Record> = []
+    for i in 0..all.len() {
+        let one: view Record = all[i]
+        views.push(one)
+    }
+    let books = Books.of(views, [], .Accrual)
+    let code = books.currencies[0].clone()
+    let s = books.items_sold(views, code, "")
+    assert listed(s) == "Logo 3 1400, Hours 2 160, Gift 1 0" && s.rest == num("-100") && s.total == num("1460")
+    assert s.total == figure(books.statement(.Profit, code, [""], []), "Net sales", 0)
+    let december = books.items_sold(views, code, "2026-12")
+    assert listed(december) == "logo 2 900, Gift 1 0, Hours -1 -80" && december.total == num("720")
+    assert s.csv(code).contains("Logo,3,1400.00,$code\r\n") && s.csv(code).contains("Discounts and other differences,,-100.00")
+    assert books.items_sold(views, "XXX", "").items.is_empty()
+}
+
+test "a voided invoice sold nothing" {
+    let r = sold("a", .Invoice, "2026-11-05", [("Logo", "1", "500")])
+    r.events = [Event { id: "v", act: .Voided, day: "2026-12-02" }]
+    let books = Books.of([r.clone()], [], .Accrual)
+    let code = books.currencies[0].clone()
+    let views: Vec<view Record> = [r]
+    let s = books.items_sold(views, code, "")
+    assert s.items.is_empty() && s.total.is_zero() && s.rest.is_zero()
+    assert listed(books.items_sold(views, code, "2026-11")) == "Logo 1 500" && listed(books.items_sold(views, code, "2026-12")) == "Logo -1 -500"
+}

@@ -3,7 +3,7 @@
 namespace web
 
 /// A line, with its amount as typed. Only one of the two is filled in.
-pub struct EntryRow { pub account: invoice.BookAccount = .Bank, pub label: str = "", pub debit: str = "", pub credit: str = "" }
+pub struct EntryRow { pub account: invoice.BookAccount = .Bank, pub label: str = "", pub debit: str = "", pub credit: str = "", pub tags: invoice.Tags = invoice.Tags {} }
 
 fn EntryRow.is_empty(r: EntryRow) -> bool { r.debit.trim().is_empty() && r.credit.trim().is_empty() }
 
@@ -30,6 +30,8 @@ pub struct Adjusting {
     pub starter: str = ""
     /// The one that a new one repeats a month later, like `server/9f2c`, or "".
     pub copy: str = ""
+    /// The line of a bank statement that a new one is for.
+    pub given: Option<Given> = .None
 }
 
 /// What people write entries for, and how to fill in its lines.
@@ -60,12 +62,13 @@ fn Adjusting.address(a: Adjusting) -> str {
     let query: str = ""
     push_part(mut query, "as", a.starter)
     push_part(mut query, "copy", a.copy)
+    if a.given is .Some(g) { g.push(mut query) }
     "/books/adjustments/new$query"
 }
 
 fn entry_row(l: invoice.Line, point: str) -> EntryRow {
     let amount = invoice.write_number(l.amount.abs(), point)
-    let row = EntryRow { account: l.account, label: l.label.clone() }
+    let row = EntryRow { account: l.account, label: l.label.clone(), tags: l.tags() }
     if l.amount.is_negative() { row.credit = move amount } else { row.debit = move amount }
     row
 }
@@ -98,6 +101,7 @@ fn App.settle_adjustment(mut app: App) {
     let name: str = if !app.adjusting.starter.is_empty() { app.adjusting.starter.clone() } else if first { "opening" } else { "other" }
     let form = AdjustmentForm { adjustment: move new, rows: [] }
     form.start(name)
+    if app.adjusting.given is .Some(g) { form.take(g, app.point) }
     app.adjusting.form = .Some(move form)
 }
 
@@ -109,6 +113,21 @@ fn AdjustmentForm.start(mut form: AdjustmentForm, name: str) {
     form.rows.retain({ r => !r.is_empty() })
     for (account, label) in s.lines() {
         if !std.slice.any(form.rows, { r => r.account == account && r.label == label }) { form.rows.push(EntryRow { account, label: label.clone() }) }
+    }
+}
+
+/// Fills in what a bank says. The line without an amount gets the other side of it.
+fn AdjustmentForm.take(mut form: AdjustmentForm, g: Given, point: str) {
+    form.adjustment.date = g.day.clone()
+    if !g.currency.is_empty() { form.adjustment.currency = g.currency.clone() }
+    if !g.name.is_empty() {
+        form.adjustment.title = g.name.clone()
+        form.titled = true
+    }
+    for r in mut form.rows {
+        if r.account is .Bank {
+            if g.amount.is_negative() { r.credit = invoice.write_number(g.amount.neg(), point) } else { r.debit = invoice.write_number(g.amount, point) }
+        } else if r.account is .Expenses && r.label.is_empty() && g.amount.is_positive() { r.account = .Income }
     }
 }
 
@@ -130,7 +149,8 @@ fn App.written_adjustment(app: App, form: AdjustmentForm) -> Written {
         if credit is .None { issues.push(invoice.Issue { path: "lines.$i.credit", message: not_a_number(app.point) }) }
         if row.is_empty() { empty = .Some(i) }
         let amount = (debit ?? decimal.Decimal.ZERO).saturating_sub(credit ?? decimal.Decimal.ZERO)
-        a.lines.push(invoice.Line { account: row.account, label: invoice.same_category(row.label.trim(), app.labels(row.account)), amount })
+        let tags = app.known_tags(row.tags)
+        a.lines.push(invoice.Line { account: row.account, label: invoice.same_category(row.label.trim(), app.labels(row.account)), amount, department: tags.department.clone(), location: tags.location.clone() })
     }
     let rest: Option<Rest> = .None
     if empty is .Some(row) && (try a.gap()).ok() is .Some(gap) && !gap.is_zero() {
@@ -176,6 +196,7 @@ fn App.edit_adjustment(mut app: App, path: str, value: str) {
                 match name {
                     "account" => { for a in invoice.ACCOUNTS { if a.name() == value { form.rows[i].account = a } } }
                     "label" => { form.rows[i].label = value.clone() }
+                    "department" | "location" => set_tag(mut form.rows[i].tags, name, value)
                     "debit" => {
                         form.rows[i].debit = value.clone()
                         if !value.trim().is_empty() { form.rows[i].credit = "" }
@@ -230,7 +251,7 @@ fn App.on_adjustment_saved(mut app: App, e: Event) {
             // The books open where it is.
             app.currency = a.currency.clone()
             app.ledger = Ledger { basis: app.ledger.basis, period: .Some(a.date[0..7].clone()) }
-            app.go("/books")
+            app.go(if app.adjusting.given is .Some(_) { "/bank" } else { "/books" })
         }
         return
     }

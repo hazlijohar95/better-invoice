@@ -1,0 +1,147 @@
+namespace invoice
+
+fn on_bank(day: str, text: str, amount: str) -> BankLine { BankLine { day: day.clone(), text: text.clone(), amount: decimal.Decimal.parse(amount) ?? decimal.Decimal.ZERO } }
+
+fn stated(account: str, opening: str, closing: str, lines: [BankLine]) -> BankStatement {
+    BankStatement { id: account.clone(), account: account.clone(), currency: "USD", opening: (try decimal.Decimal.parse(opening)).ok(), closing: (try decimal.Decimal.parse(closing)).ok(), lines: [l.clone() for l in lines], revision: "r" }
+}
+
+fn moved(id: str, day: str, party: str, amount: str, own: bool) -> Movement {
+    Movement { id: id.clone(), day: day.clone(), amount: decimal.Decimal.parse(amount) ?? decimal.Decimal.ZERO, title: party.clone(), about: Subject { id: id.clone(), storage: .Local, kind: if own { .Adjustment } else { .Invoice }, number: "", party: party.clone(), currency: "USD" }, own }
+}
+
+fn lines_in(text: str) -> str {
+    let f = BankFile.of(text) ?? { return "none" }
+    let read = f.read(f.guess())
+    std.text.join(["${l.day} ${l.text} ${l.amount.normalize().to_str()}" for l in read.lines], "; ")
+}
+
+test "days are read the way banks write them" {
+    for (text, day) in [("2026-12-05", "2026-12-05"), ("2026-12-05T10:00:00Z", "2026-12-05"), ("2026/12/05 10:00", "2026-12-05"), ("05/12/2026", "2026-12-05"), ("5.12.26", "2026-12-05"), ("5 Dec 2026", "2026-12-05"), ("05-Dec-26", "2026-12-05"), ("5Dec2026", "2026-12-05"), ("Dec 5, 2026", "2026-12-05"), ("Sat 5 Dec 2026", "2026-12-05"), ("20261205", "2026-12-05")] {
+        assert (read_day(text, false) ?? "") == day
+    }
+    assert (read_day("12/05/2026", true) ?? "") == "2026-12-05"
+    for text in ["", "31/02/2026", "13/13/2026", "1,234.56", "INV-0012", "1.500,25", "日付", "99999999"] { assert read_day(text, false) is .None }
+}
+
+test "amounts are read the way banks write them" {
+    for (text, amount) in [("12.50", "12.5"), ("-12.50", "-12.5"), ("(1,200.00)", "-1200"), ("12.50-", "-12.5"), ("12.50 DR", "-12.5"), ("12.50CR", "12.5"), ("RM 1,200.00", "1200"), ("$$12", "12"), ("€12", "12"), ("12.50 USD", "12.5"), ("+7", "7")] {
+        assert (read_bank_amount(text, ".") ?? { return assert false }).normalize().to_str() == amount
+    }
+    assert (read_bank_amount("1.200,50", ",") ?? { return assert false }).to_str() == "1200.50"
+    for text in ["", "REF123", "abc", "x€1", "12.50.1", "-"] { assert read_bank_amount(text, ".") is .None }
+}
+
+test "a file is read whatever its bank calls the columns" {
+    assert lines_in("Date,Description,Amount,Balance\n2026-12-01,Rent,-100.00,900.00\n2026-12-02,\"Orbit, Inc \"\"x\"\"\",50.00,950.00\n") == "2026-12-01 Rent -100; 2026-12-02 Orbit, Inc \"x\" 50"
+    // Other things above and below it, a column for each side, and the last line first.
+    assert lines_in("Account:;12345678\nExported 24/12/2026;\n\nDatum;Text;Debit;Credit;Saldo\n23/12/2026;Mill;1.200,50;;799,50\n03/12/2026;Orbit;;2.000,00;2.000,00\nTotal;;1.200,50;2.000,00;\n") == "2026-12-03 Orbit 2000; 2026-12-23 Mill -1200.5"
+    assert lines_in("Posted\tDetails\tAmount\tDR/CR\n12/13/2026\tMill\t20.00\tDR\n12/14/2026\tOrbit\t30.00\tCR\n") == "2026-12-13 Mill -20; 2026-12-14 Orbit 30"
+    // Without names for the columns, and with a reference that's a number too.
+    assert lines_in("05 Dec 2026,1002003,CARD MILL,-5.25\n06 Dec 2026,1002004,ORBIT,7.00") == "2026-12-05 CARD MILL -5.25; 2026-12-06 ORBIT 7"
+    // A card that writes what was spent without a sign, which its balances give away.
+    assert lines_in("Date,Merchant,Amount,Balance\n2026-12-01,Mill,20.00,-20.00\n2026-12-02,Cloudy,5.00,-25.00\n") == "2026-12-01 Mill -20; 2026-12-02 Cloudy -5"
+    for text in ["", "hello", "a,b\nc,d", "Date,Amount\n"] { assert BankFile.of(text) is .None }
+}
+
+test "a day that could be read two ways is asked about" {
+    let f = BankFile.of("Date,Text,Amount\n01/12/2026,A,1.00\n02/12/2026,B,2.00\n") ?? { return assert false }
+    let c = f.guess()
+    // A few days apart is likelier than two months.
+    assert !c.month_first && f.unsure_days(c)
+    let g = BankFile.of("Date,Text,Amount\n12/13/2026,A,1.00\n12/14/2026,B,2.00\n") ?? { return assert false }
+    assert g.guess().month_first && !g.unsure_days(g.guess())
+}
+
+test "what's on another statement already isn't there twice, and the balances still follow" {
+    let f = BankFile.of("Date,Text,Amount,Balance\n2026-12-01,Coffee,-3.00,97.00\n2026-12-01,Coffee,-3.00,94.00\n2026-12-02,Orbit,50.00,144.00\n") ?? { return assert false }
+    let read = f.read(f.guess())
+    assert read.adds_up() && read.left_out == 0
+    let first = BankStatement { id: "a", account: "Main", currency: "USD" }
+    assert read.into(mut first, [], read.last_balance()) == 0
+    assert first.lines.len() == 3 && (first.opening ?? decimal.Decimal.ZERO).to_str() == "100.00" && (first.closing ?? decimal.Decimal.ZERO).to_str() == "144.00"
+    first.lines.truncate(1)
+    let second = BankStatement { id: "b", account: " main", currency: "usd" }
+    assert read.into(mut second, [first], read.last_balance()) == 1
+    assert second.lines.len() == 2 && (second.opening ?? decimal.Decimal.ZERO).to_str() == "97.00" && (second.closing ?? decimal.Decimal.ZERO).to_str() == "144.00"
+    let other = BankStatement { id: "c", account: "Savings", currency: "USD" }
+    assert read.into(mut other, [first], .None) == 0 && other.opening is .None && other.closing is .None
+}
+
+test "a statement that can't be right is refused" {
+    let good = stated("Main", "0", "5", [on_bank("2026-12-01", "A", "5")])
+    assert good.issues().is_empty()
+    for (path, wrong) in [("account", BankStatement { account: "", ..good.clone() }), ("currency", BankStatement { currency: "", ..good.clone() }), ("lines", BankStatement { lines: [], ..good.clone() }), ("closing", BankStatement { closing: .None, ..good.clone() }), ("lines.0.day", BankStatement { lines: [on_bank("soon", "A", "5")], ..good.clone() }), ("lines.0.amount", BankStatement { lines: [on_bank("2026-12-01", "A", "0.001")], ..good.clone() })] {
+        assert wrong.issues()[0].path == path
+    }
+    let s = BankStatement { lines: [on_bank("2026-12-02", " B ", "1"), on_bank("2026-12-01", "A", "1")], ..good.clone() }.clean()
+    assert s.lines[0].text == "A" && s.lines[1].text == "B" && s.first_day() == "2026-12-01" && s.last_day() == "2026-12-02"
+}
+
+test "a line finds the entry that names the same party, or else the nearest" {
+    let s = stated("Main", "0", "0", [on_bank("2026-12-10", "TRF ORBIT 0099", "100"), on_bank("2026-12-10", "TRANSFER", "100"), on_bank("2026-12-10", "Lumen", "100"), on_bank("2026-12-10", "Mill", "-20"), on_bank("2026-12-10", "Mill", "-21")])
+    let r = reconcile([s], [moved("far", "2026-11-01", "Lumen", "100", false), moved("orbit", "2026-12-01", "Orbit Ltd", "100", false), moved("near", "2026-12-08", "Zed", "100", false), moved("late", "2026-12-16", "Zed", "-20", false)])
+    assert r.ties[0][0] == Tie.Entry(1) && r.ties[0][1] == Tie.Entry(2)
+    // Too long ago, too many days without a name, and another amount.
+    assert r.ties[0][2] is .Nothing && r.ties[0][3] is .Nothing && r.ties[0][4] is .Nothing && r.open_in(0) == 3
+    assert !r.found[0] && r.found[1] && r.found[2] && !r.found[3]
+}
+
+test "what someone chose comes first, for as long as it's there" {
+    let s = stated("Main", "0", "0", [on_bank("2026-12-10", "Orbit", "100"), on_bank("2026-12-10", "Orbit", "100")])
+    s.lines[0].entry = "far"
+    s.lines[1].entry = NO_ENTRY
+    let r = reconcile([s], [moved("far", "2026-01-01", "Zed", "100", false), moved("orbit", "2026-12-10", "Orbit", "100", false)])
+    assert r.ties[0][0] == Tie.Entry(0) && r.ties[0][1] is .Nothing
+    // Its amount changed since, so it's found again.
+    let r = reconcile([s], [moved("far", "2026-01-01", "Zed", "90", false), moved("orbit", "2026-12-10", "Orbit", "100", false)])
+    assert r.ties[0][0] == Tie.Entry(1)
+}
+
+test "money between two accounts belongs together, and not within one" {
+    let a = stated("Main", "0", "0", [on_bank("2026-12-10", "To savings", "-100"), on_bank("2026-12-11", "Back", "100")])
+    let b = stated("Savings", "0", "0", [on_bank("2026-12-12", "From main", "100")])
+    let r = reconcile([a, b], [])
+    assert r.ties[0][0] == Tie.Between(1, 0) && r.ties[1][0] == Tie.Between(0, 0) && r.ties[0][1] is .Nothing
+}
+
+fn adds_up(c: Comparison) -> bool {
+    let all = c.before.saturating_add(c.lines).saturating_add(c.entries).saturating_add(c.timing).saturating_add(c.gaps)
+    c.difference() == all
+}
+
+fn figures(c: Comparison) -> str { std.text.join([x.normalize().to_str() for x in [c.bank, c.books, c.before, c.lines, c.entries, c.timing, c.gaps]], " ") }
+
+test "the difference between the bank and the books is explained to the cent" {
+    let main = stated("Main", "1000", "1067", [on_bank("2026-12-01", "Orbit", "100"), on_bank("2026-12-05", "Fee", "-3"), on_bank("2026-12-20", "Mill", "-30")])
+    // Everything's there but a fee, and the books started with less.
+    let books: Vec<Movement> = [moved("open", "2026-12-01", "Opening balances", "900", true), moved("a", "2026-12-02", "Orbit", "100", false), moved("b", "2026-12-20", "Mill", "-30", false), moved("c", "2026-12-06", "Zed", "-8", false), moved("d", "2026-12-28", "Later", "5", false)]
+    let r = reconcile([main], books)
+    let c = r.compare([main]) ?? { return assert false }
+    assert c.from == "2026-12-01" && c.day == "2026-12-20" && adds_up(c)
+    assert figures(c) == "1067 962 100 -3 8 0 0"
+    let days = days_covered([main]) ?? { return assert false }
+    assert !r.is_missing(0, days) && !r.is_missing(1, days) && r.is_missing(3, days) && !r.is_missing(4, days)
+
+    // Two accounts, of which one has a later statement and one a month missing.
+    main.lines[0].entry = "a"
+    let more = stated("main", "1200", "1190", [on_bank("2027-02-01", "Zed", "-10")])
+    let savings = stated("Savings", "50", "60", [on_bank("2026-12-22", "Interest", "10")])
+    let books: Vec<Movement> = [moved("open", "2026-11-30", "Opening balances", "1050", true), moved("a", "2026-12-24", "Orbit", "100", false)]
+    let r = reconcile([main, more, savings], books)
+    let c = r.compare([main, more, savings]) ?? { return assert false }
+    // Orbit paid by the bank's day, and is in the books after it.
+    assert c.day == "2026-12-22" && adds_up(c) && figures(c) == "1260 1050 0 -23 0 100 133"
+
+    // Nothing to compare without a balance.
+    let bare = stated("Savings", "", "", [on_bank("2026-12-22", "Interest", "10")])
+    assert reconcile([main, bare], []).compare([main, bare]) is .None && reconcile([], []).compare([]) is .None
+}
+
+test "the movements of the books are those with money in them" {
+    let p = Purchase { id: "p", vendor: "Mill", date: "2026-12-01", currency: "USD", lines: [Cost { category: "Rent", amount: num("20") }], events: [Event { id: "e", act: .Paid, day: "2026-12-03" }] }
+    let a = Adjustment { id: "a", date: "2026-12-02", title: "Owner", currency: "USD", lines: [Line { account: .Bank, amount: num("5") }, Line { account: .Equity, amount: num("-5") }] }
+    let all = Books.of([], [p], .Accrual).adjusted([a]).movements("USD")
+    assert all.len() == 2 && all[0].own && all[0].id == "adjustment:a" && all[1].id == "purchase:p/e" && all[1].amount.normalize().to_str() == "-20" && !all[1].own
+    assert Books.of([], [p], .Accrual).movements("EUR").is_empty()
+}

@@ -1,4 +1,4 @@
-/// What's stored as one text for each: purchases and adjustments. A change is made to the text that was read,
+/// What's stored as one text for each: purchases, adjustments, bank statements and presets. A change is made to the text that was read,
 /// and stored only over that one. When someone else was first it's done again with theirs, so two devices
 /// that each change something both keep it.
 namespace server

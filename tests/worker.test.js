@@ -382,6 +382,22 @@ test("an adjustment is saved once and is in the books, in Postgres", async () =>
   assert.deepEqual(changes.map((c) => [c.type, c.data.adjustmentId]), ["created", "edited", "deleted"].map((x) => [`adjustment.${x}`, "w"]))
 })
 
+test("a bank statement is saved once, read by its owner only, and deleted, in Postgres", async () => {
+  const main = { account: "Main", currency: "USD", opening: "1000", closing: "900", lines: [{ day: "2026-12-01", text: "Wages", amount: "-100" }] }
+  const put = (statement, from) => api("ada", "PUT", "/statements/s", { statement, from })
+  const made = await Promise.all([1, 2].map(() => put({ ...main, revision: "1" })))
+  assert.deepEqual((await Promise.all(made.map(async (r) => (await r.text(), r.status)))).sort(), [200, 201])
+  const edits = await Promise.all(["2", "3"].map((revision) => put({ ...main, revision }, "1")))
+  assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409])
+  const [kept] = await (await api("ada", "GET", "/statements")).json()
+  assert.deepEqual([kept.account, kept.closing, kept.lines[0].amount], ["Main", "900", "-100"])
+  assert.deepEqual(await (await api("eve", "GET", "/statements")).json(), [])
+  assert.equal((await api("eve", "DELETE", "/statements/s")).status, 404)
+  assert.equal((await api("ada", "DELETE", "/statements/s")).status, 204)
+  const changes = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(changes.map((c) => [c.type, c.data.statementId]), ["created", "edited", "deleted"].map((x) => [`statement.${x}`, "s"]))
+})
+
 test("a purchase keeps every payment that two devices note at once, in Postgres", async () => {
   const bill = { vendor: "Ñandú", date: "2026-12-01", currency: "USD", lines: [{ category: "Travel", amount: "100" }] }
   const put = (purchase, from) => api("ada", "PUT", "/purchases/b", { purchase, from })
@@ -590,6 +606,22 @@ test("agents from one IPv6 network are counted together", async () => {
   assert.equal(await register("2001:db8:0:1::1"), 400)
 })
 
+test("a product is saved once, read by its owner only, and deleted, in Postgres", async () => {
+  const day = { kind: "product", name: "Day of work", amount: "900", currency: "USD" }
+  const put = (preset, from) => api("ada", "PUT", "/presets/d", { preset, from })
+  const made = await Promise.all([1, 2].map(() => put({ ...day, revision: "1" })))
+  assert.deepEqual((await Promise.all(made.map(async (r) => (await r.text(), r.status)))).sort(), [200, 201])
+  const edits = await Promise.all(["2", "3"].map((revision) => put({ ...day, revision }, "1")))
+  assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409])
+  const [kept] = await (await api("ada", "GET", "/presets")).json()
+  assert.deepEqual([kept.name, kept.amount], ["Day of work", "900"])
+  assert.deepEqual(await (await api("eve", "GET", "/presets")).json(), [])
+  assert.equal((await api("eve", "DELETE", "/presets/d")).status, 404)
+  assert.equal((await api("ada", "DELETE", "/presets/d")).status, 204)
+  const changes = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(changes.map((c) => [c.type, c.data.presetId]), ["created", "edited", "deleted"].map((x) => [`preset.${x}`, "d"]))
+})
+
 test("a webhook gets each change once, in order and signed, as the API lists them", async () => {
   const { secret, webhook } = await (await api("ada", "POST", "/webhooks", { url: "https://shop.test/hook" })).json()
   loseAnswerTo = "INSERT INTO invoices"
@@ -601,10 +633,11 @@ test("a webhook gets each change once, in order and signed, as the API lists the
   await Promise.all(["p1", "p2", "p3"].map(async (id) => (await api("ada", "POST", "/invoices/a/events", { id, type: "paid", amount: "0.1" })).text()))
   assert.equal((await api("ada", "DELETE", "/invoices/a")).status, 204)
   assert.equal((await api("ada", "PUT", "/purchases/b", { purchase: { vendor: "Acme", date: "2026-12-01", currency: "USD", lines: [{ amount: "1" }] } })).status, 201)
-  await until(() => posts.length >= 6)
+  assert.equal((await api("ada", "PUT", "/statements/s", { statement: { account: "Main", currency: "USD", lines: [{ day: "2026-12-01", amount: "1" }] } })).status, 201)
+  await until(() => posts.length >= 7)
 
   const listed = await (await api("ada", "GET", "/changes")).json()
-  assert.deepEqual(listed.map((c) => c.type), ["invoice.created", "event.added", "event.added", "event.added", "invoice.deleted", "purchase.created"])
+  assert.deepEqual(listed.map((c) => c.type), ["invoice.created", "event.added", "event.added", "event.added", "invoice.deleted", "purchase.created", "statement.created"])
   assert.deepEqual(posts.map((p) => JSON.parse(p.body)), listed)
   for (const { headers, body } of posts) {
     assert.equal(headers["webhook-id"], `${webhook.id}-${JSON.parse(body).data.number}`)
@@ -674,7 +707,7 @@ test("an AI client reads and writes through MCP, in the newer version and an old
 
   assert.deepEqual((await (await modern("server/discover")).json()).result.supportedVersions, ["2026-07-28", "2025-11-25", "2025-06-18"])
   const { tools } = (await (await modern("tools/list")).json()).result
-  assert.equal(tools.length, 13)
+  assert.equal(tools.length, 15)
   for (const { inputSchema } of tools) for (const name of inputSchema.required ?? []) assert.ok(inputSchema.properties[name])
   // The Worker lets the headers through that the body is checked against.
   assert.equal((await mcp("tools/list", { _meta: meta }, { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "ping" })).status, 400)
@@ -732,7 +765,7 @@ test("an app is let in, renews its access and is disconnected", async () => {
   const first = await (await ask(code)).json()
   assert.equal(first.token_type, "Bearer")
   const list = (token) => site("/api/mcp", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
-  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 13)
+  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 15)
   const second = await (await ask({ grant_type: "refresh_token", refresh_token: first.refresh_token })).json()
   assert.equal((await list(second.access_token)).status, 200)
 
@@ -853,7 +886,7 @@ test("an agent registers, is let in with its code, and can't register without en
   assert.equal(first.scope, "read")
   const second = await trade({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: first.identity_assertion })
   const list = await post(`${SITE}/api/mcp`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), { Authorization: `Bearer ${second.access_token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" })
-  assert.equal((await list.json()).result.tools.length, 6)
+  assert.equal((await list.json()).result.tools.length, 8)
 
   // The count starts again with each minute of the clock, which may turn once on the way.
   let last = 200

@@ -1,4 +1,5 @@
-/// The dashboard: what's been collected, what's owed, and by whom.
+/// The dashboard: what's in the bank and how long it lasts, what the last months came to, and below that what's been
+/// billed and collected.
 namespace web
 
 fn App.dashboard_address(app: App) -> str {
@@ -17,12 +18,17 @@ fn App.dashboard_view(app: App) -> str {
     let out = "<div class=\"page-body dashboard\">"
     let trouble = app.trouble()
     if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    out.push(app.due_note())
+    out.push(app.todo_view())
     if !app.library.records_settled() {
         out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
         return out
     }
+    let money = app.money_view()
     let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
+    if sets.is_empty() && !money.is_empty() {
+        out.push("$money</div>")
+        return out
+    }
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
             blank(figures_art(), "No invoices yet", "See what you've collected, what you're owed, and who your top clients are.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>")
@@ -37,6 +43,7 @@ fn App.dashboard_view(app: App) -> str {
     for s in sets { currencies.push(option(s.currency, s.currency, sets[at].currency)) }
     let f = sets[at]
     if sets.len() > 1 { out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>") }
+    out.push(money)
     out.push("<dl class=\"cards\">")
     out.push(card("", "Collected", f.currency, f.collected, ""))
     out.push(card("", "Outstanding", f.currency, f.outstanding, ""))
@@ -65,6 +72,43 @@ fn App.trouble(app: App) -> str {
     if app.library.server.state is .Failed { out.push("Your account’s invoices couldn’t be refreshed. ") }
     if !app.library.unreadable().is_empty() { out.push("${app.library.unreadable()} ") }
     if !out.is_empty() { out.push("Figures may be incomplete or out of date. Use Refresh to try again.") }
+    out
+}
+
+/// `4.2 months`, or years once that says more.
+fn lasting(months: f64) -> str {
+    if months < 1.0 { return "Less than a month" }
+    if months >= 120.0 { return "Over 10 years" }
+    let (n, unit): (f64, str) = if months >= 24.0 { (months / 12.0, "years") } else { (months, "months") }
+    // Rounded down: it's better to have a little longer than was said.
+    "${number((n * 10.0).floor() / 10.0)} $unit"
+}
+
+/// What the books say about money: what there is, how long it lasts, and what the last month came to. "" until
+/// there's anything in them, or while they're loading.
+fn App.money_view(app: App) -> str {
+    if !app.library.books_settled() { return "" }
+    let b = app.books(app.ledger.basis)
+    if b.currencies.is_empty() { return "" }
+    let currency = app.books_currency(b)
+    let month = app.today[0..7].clone()
+    let months = invoice.months_ending(app.today, SPENT_MONTHS)
+    if months.is_empty() { return "" }
+    let earned = b.flow_by_month(.Earned, currency, months)
+    let spent = b.flow_by_month(.Spent, currency, months)
+    let cash = b.cash(currency, app.today)
+    let at = months.len() - 1
+    let profit = earned[at].saturating_sub(spent[at])
+    let held = b.cash_by_month(currency, months)
+    let rate = if cash.months == 1 { "${esc(invoice.format_money(currency, cash.burn.abs()))} in the last whole month" } else { "${esc(invoice.format_money(currency, cash.burn.abs()))} a month, over the last ${cash.months} months" }
+    let (lasts, how): (str, str) = if cash.held.is_negative() { ("Check your balance", "The books have less than nothing in the bank. <a href=\"/books/adjustments/new?as=opening\">Enter opening balances</a>") } else if cash.months == 0 { ("Not known yet", "This needs a whole month to go by") } else if cash.left is .Some(left) { (lasting(left), "Using $rate") } else { ("Not running out", if cash.burn.is_zero() { "Nothing moved in the last whole months" } else { "Bringing in $rate" }) }
+    let more = "currency=${esc(currency)}"
+    let out = "<section class=\"panel money\" aria-labelledby=\"money\"><header><h2 id=\"money\">Your money</h2><a class=\"button ghost xs\" href=\"/reports?period=$month&amp;$more\">See what changed</a></header><dl class=\"cards\">"
+    out.push(card(if cash.held.is_negative() { "late" } else { "" }, "In the bank", currency, cash.held, "<a href=\"/reports?show=cash&amp;period=$month&amp;$more\">By your books, today</a>"))
+    out.push("<div class=\"card\"><dt>Lasts</dt><dd class=\"figure\">$lasts</dd><dd>$how</dd></div>")
+    let before = earned[at - 1].saturating_sub(spent[at - 1])
+    out.push(card(if profit.is_negative() { "late" } else { "" }, "Profit so far in ${month_text(month)}", currency, profit, "<a href=\"/reports?show=profit&amp;period=$month&amp;$more\">${esc(invoice.format_money(currency, before))} in ${month_text(months[at - 1])}</a>"))
+    out.push("</dl>${month_bars(currency, months, held, "", "money.month", "In the bank at the end of each month")}</section>")
     out
 }
 

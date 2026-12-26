@@ -1,0 +1,305 @@
+/// The statements: profit and loss, the balance sheet, cash flow, and who owes what for how long. All of them are
+/// added up from the postings in the books, so they agree with those and with each other.
+namespace invoice
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Report {
+    Profit
+    Balance
+    Cash
+}
+
+pub const REPORTS: [Report; 3] = [.Profit, .Balance, .Cash]
+
+pub fn Report.name(r: Report) -> str { match r { .Profit => "profit", .Balance => "balance", .Cash => "cash" } }
+
+pub fn Report.parse(name: str) -> Option<Report> {
+    for r in REPORTS { if r.name() == name { return .Some(r) } }
+    .None
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Weight {
+    /// The name of the rows after it, without amounts.
+    Heading
+    Item
+    /// What the rows before it come to.
+    Total
+    /// What the whole statement comes to.
+    Result
+}
+
+/// One row of a statement, with an amount for each of its periods.
+@derive(Eq, std.Json)
+pub struct ReportRow {
+    pub name: str
+    pub weight: Weight
+    pub amounts: Vec<decimal.Decimal> = []
+    /// All periods together. For what there is at a moment, that's the last one.
+    pub total: decimal.Decimal = decimal.Decimal.ZERO
+    /// The name of the account in the books that it's from, or "" when it's more than one.
+    pub account: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Statement {
+    pub report: Report
+    pub currency: str
+    /// Months `2026-12` or years `2026`, the first one first, or only "" for all time. In a profit and loss by
+    /// department or location, these are their names.
+    pub periods: Vec<str>
+    pub rows: Vec<ReportRow>
+}
+
+/// The row with the cash that running the business brought in.
+const FROM_WORK: str = "Cash from running the business"
+
+/// The periods that are shown side by side, ending with this one.
+pub fn periods_ending(period: str, count: u64) -> Vec<str> {
+    if period.len() == 7 { return months_ending("$period-01", count) }
+    let year = std.num.parse_u64(period) ?? { return [period.clone()] }
+    let out: Vec<str> = []
+    for i in 0..count { if year + i + 1 > count { out.push("${year + i + 1 - count}") } }
+    out
+}
+
+/// The periods to show when `count` of them are asked for, without those before there was anything. For a year, 12 is each of
+/// its months. `months` are the ones with entries, newest first.
+pub fn periods_shown(months: [str], period: str, count: u64) -> Vec<str> {
+    let year = period.len() == 4
+    if year && count == 12 { return months_of_year(period) }
+    let out = periods_ending(period, if year { std.num.min(count, 3) } else { count })
+    if period.is_empty() || months.is_empty() { return out }
+    let first = months[months.len() - 1].clone()
+    out.retain({ p => p == period || !(std.text.cmp(p, first[0..p.len()]) is .Less) })
+    out
+}
+
+pub fn months_of_year(year: str) -> Vec<str> { months_ending("$year-12-01", 12) }
+
+/// Whether a day comes after the whole of a period. A period's own days start with it, and sort after it.
+fn is_past(day: str, period: str) -> bool { !day.starts_with(period) && std.text.cmp(day, period) is .Greater }
+
+/// One account in every period of a statement.
+struct Slot {
+    account: BookAccount
+    label: str
+    /// What moved in each period, and what's in it by the end of each.
+    moved: Vec<decimal.Decimal>
+    held: Vec<decimal.Decimal>
+    /// What was in it before the year of each.
+    earlier: Vec<decimal.Decimal>
+}
+
+fn no_amounts(n: u64) -> Vec<decimal.Decimal> { [decimal.Decimal.ZERO for _ in 0..n] }
+
+fn Books.slots(b: Books, currency: str, periods: [str]) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    let n = periods.len()
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        for l in p.lines {
+            let at = out.find_index({ s => s.account == l.account && s.label == l.label }) ?? out.len()
+            if at == out.len() { out.push(Slot { account: l.account, label: l.label.clone(), moved: no_amounts(n), held: no_amounts(n), earlier: no_amounts(n) }) }
+            for i in 0..n {
+                if is_past(p.day, periods[i]) { continue }
+                out[at].held[i] = sum(out[at].held[i], l.amount)
+                if p.is_in(periods[i]) { out[at].moved[i] = sum(out[at].moved[i], l.amount) }
+                if periods[i].len() >= 4 && std.text.cmp(p.day[0..4], periods[i][0..4]) is .Less { out[at].earlier[i] = sum(out[at].earlier[i], l.amount) }
+            }
+        }
+    }
+    sorted_slots(out)
+}
+
+/// In the order that accounts are listed, and by name within each.
+fn sorted_slots(slots: [Slot]) -> Vec<Slot> {
+    let sorted: Vec<Slot> = []
+    for a in ACCOUNTS {
+        let some = [s.clone() for s in slots if s.account == a]
+        some.sort_by { x, y => std.text.cmp(std.text.lower(x.label), std.text.lower(y.label)) }
+        for s in move some { sorted.push(s) }
+    }
+    sorted
+}
+
+/// Whether an account says what was earned or spent, and not what there is.
+pub fn BookAccount.is_result(a: BookAccount) -> bool { a is .Sales || a is .Refunds || a is .Income || a is .Expenses || a is .Returns }
+
+fn add_all(mut to: Vec<decimal.Decimal>, from: [decimal.Decimal]) { for i in 0..to.len() { to[i] = sum(to[i], from[i]) } }
+
+fn turned(amounts: [decimal.Decimal]) -> Vec<decimal.Decimal> { [a.neg() for a in amounts] }
+
+fn is_nothing(amounts: [decimal.Decimal]) -> bool { std.slice.all(amounts, { a => a.is_zero() }) }
+
+fn all_of(amounts: [decimal.Decimal]) -> decimal.Decimal {
+    let out = decimal.Decimal.ZERO
+    for a in amounts { out = sum(out, a) }
+    out
+}
+
+fn last_of(amounts: [decimal.Decimal]) -> decimal.Decimal { if amounts.is_empty() { decimal.Decimal.ZERO } else { amounts[amounts.len() - 1] } }
+
+/// Writes a statement from the top down.
+struct Sheet { rows: Vec<ReportRow>, count: u64, moment: bool }
+
+fn Sheet.new(count: u64, moment: bool) -> Sheet { Sheet { rows: [], count, moment } }
+
+fn Sheet.heading(mut s: Sheet, name: str) { s.rows.push(ReportRow { name: name.clone(), weight: .Heading }) }
+
+fn Sheet.row(mut s: Sheet, weight: Weight, name: str, amounts: [decimal.Decimal], account: str) {
+    let total = if s.moment { last_of(amounts) } else { all_of(amounts) }
+    s.rows.push(ReportRow { name: name.clone(), weight, amounts: amounts.to_vec(), total, account: account.clone() })
+}
+
+/// A heading, its rows, and what they come to. Nothing at all when there are no rows.
+fn Sheet.section(mut s: Sheet, name: str, total: str, items: [(str, Vec<decimal.Decimal>, str)]) -> Vec<decimal.Decimal> {
+    let out = no_amounts(s.count)
+    let shown = [i.clone() for i in items if !is_nothing(i.1)]
+    if shown.is_empty() { return out }
+    s.heading(name)
+    for (label, amounts, account) in shown {
+        s.row(.Item, label, amounts, account)
+        add_all(mut out, amounts)
+    }
+    s.row(.Total, total, out, "")
+    out
+}
+
+/// These accounts as rows. What's a credit in the books is turned around when `credit`.
+fn rows_of(slots: [Slot], held: bool, credit: bool, wanted: [BookAccount]) -> Vec<(str, Vec<decimal.Decimal>, str)> {
+    let out: Vec<(str, Vec<decimal.Decimal>, str)> = []
+    for s in slots {
+        if !std.slice.any(wanted, { a => a == s.account }) { continue }
+        let amounts = if held { s.held.clone() } else { s.moved.clone() }
+        out.push((if s.label.is_empty() { s.account.name() } else { s.label.clone() }, if credit { turned(amounts) } else { move amounts }, s.account.with(s.label)))
+    }
+    out
+}
+
+/// What of a slot is meant.
+@derive(Copy)
+enum Stretch { Moved, Held, Earlier }
+
+/// What was earned less what was spent, from amounts that are credits when they're earned.
+fn result_of(slots: [Slot], part: Stretch, n: u64) -> Vec<decimal.Decimal> {
+    let out = no_amounts(n)
+    for s in slots {
+        if !s.account.is_result() { continue }
+        add_all(mut out, turned(match part { .Moved => s.moved.clone(), .Held => s.held.clone(), .Earlier => s.earlier.clone() }))
+    }
+    out
+}
+
+/// `direct` are the categories that are the cost of what was sold, by the names their owner gave them.
+pub fn Books.statement(b: Books, report: Report, currency: str, periods: [str], direct: [str]) -> Statement {
+    let slots = b.slots(currency, periods)
+    let sheet = Sheet.new(periods.len(), report is .Balance)
+    if !slots.is_empty() {
+        match report {
+            .Profit => sheet.profit(slots, direct)
+            .Balance => sheet.balance(slots)
+            .Cash => sheet.cash(slots, b.unpaid(currency, periods))
+        }
+    }
+    Statement { report, currency: currency.clone(), periods: periods.to_vec(), rows: sheet.rows.clone() }
+}
+
+fn is_direct(s: Slot, direct: [str]) -> bool { s.account is .Expenses && std.slice.any(direct, { d => std.text.lower(d) == std.text.lower(s.label) }) }
+
+fn Sheet.profit(mut s: Sheet, slots: [Slot], direct: [str]) {
+    let (sold, rest): (Vec<Slot>, Vec<Slot>) = ([], [])
+    for x in slots { if is_direct(x, direct) { sold.push(x.clone()) } else { rest.push(x.clone()) } }
+    let earned = s.section("Sales", "Net sales", rows_of(slots, false, true, [.Sales, .Refunds]))
+    let cost = s.section("Cost of sales", "Total cost of sales", rows_of(sold, false, false, [.Expenses]))
+    let left = earned.clone()
+    add_all(mut left, turned(cost))
+    if !is_nothing(cost) { s.row(.Result, "Gross profit", left, "") }
+    let spent = s.section("Expenses", "Total expenses", rows_of(rest, false, false, [.Expenses, .Returns]))
+    add_all(mut left, turned(spent))
+    let other = s.section("Other income", "Total other income", rows_of(slots, false, true, [.Income]))
+    if !is_nothing(other) { s.row(.Result, "Operating profit", left, "") }
+    add_all(mut left, other)
+    s.row(.Result, "Net profit", left, "")
+}
+
+fn Sheet.balance(mut s: Sheet, slots: [Slot]) {
+    let assets = s.section("Assets", "Total assets", rows_of(slots, true, false, [.Bank, .Receivable, .Withheld, .Claimable, .Assets]))
+    let debts = s.section("Liabilities", "Total liabilities", rows_of(slots, true, true, [.Payable, .Tax, .Debts]))
+    let before = result_of(slots, .Earlier, s.count)
+    let now = result_of(slots, .Held, s.count)
+    add_all(mut now, turned(before))
+    let own = rows_of(slots, true, true, [.Equity])
+    own.push(("Profit of earlier years", move before, ""))
+    own.push(("Profit this year", move now, ""))
+    let equity = s.section("Equity", "Total equity", own)
+    if is_nothing(assets) && is_nothing(debts) && is_nothing(equity) { return }
+    let both = debts.clone()
+    add_all(mut both, equity)
+    s.row(.Result, "Liabilities and equity", both, "")
+}
+
+/// What changed in what's owned, borrowed and put in without any money moving, such as wear. It's in the profit
+/// and never was in the bank.
+fn Books.unpaid(b: Books, currency: str, periods: [str]) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    for p in b.postings {
+        if p.about.currency != currency || std.slice.any(p.lines, { l => l.account is .Bank }) { continue }
+        for l in p.lines {
+            if !(l.account is .Assets || l.account is .Debts || l.account is .Equity) { continue }
+            let at = out.find_index({ s => s.account == l.account && s.label == l.label }) ?? out.len()
+            if at == out.len() { out.push(Slot { account: l.account, label: l.label.clone(), moved: no_amounts(periods.len()), held: [], earlier: [] }) }
+            for i in 0..periods.len() { if p.is_in(periods[i]) { out[at].moved[i] = sum(out[at].moved[i], l.amount) } }
+        }
+    }
+    out
+}
+
+/// Starts from the profit and takes back what didn't move money. It ends with what the bank has.
+fn Sheet.cash(mut s: Sheet, slots: [Slot], unpaid: [Slot]) {
+    // The lines of every entry add up to zero, so what an account gains without the bank, others lose.
+    let wear = no_amounts(s.count)
+    for u in unpaid { add_all(mut wear, turned(u.moved)) }
+    let paid: Vec<Slot> = []
+    for x in slots {
+        let one = x.clone()
+        for u in unpaid { if u.account == x.account && u.label == x.label { add_all(mut one.moved, turned(u.moved)) } }
+        paid.push(move one)
+    }
+    let work: Vec<(str, Vec<decimal.Decimal>, str)> = [("Net profit", result_of(slots, .Moved, s.count), ""), ("Costs without a payment, such as depreciation", move wear, "")]
+    for r in rows_of(slots, false, true, [.Receivable, .Withheld, .Claimable, .Payable, .Tax]) { work.push(("Change in ${std.text.lower(r.0[0..1])}${r.0[1..]}", r.1.clone(), r.2.clone())) }
+    let change = s.section("From running the business", FROM_WORK, work)
+    add_all(mut change, s.section("From buying and selling assets", "Cash from assets", rows_of(paid, false, true, [.Assets])))
+    add_all(mut change, s.section("From loans and owners", "Cash from loans and owners", rows_of(paid, false, true, [.Debts, .Equity])))
+    let end = no_amounts(s.count)
+    for x in slots { if x.account is .Bank { add_all(mut end, x.held) } }
+    let start = end.clone()
+    for x in slots { if x.account is .Bank { add_all(mut start, turned(x.moved)) } }
+    s.row(.Result, "Change in cash", change, "")
+    let first = if start.is_empty() { decimal.Decimal.ZERO } else { start[0] }
+    s.rows.push(ReportRow { name: "Cash at the start", weight: .Item, amounts: move start, total: first })
+    let last = last_of(end)
+    s.rows.push(ReportRow { name: "Cash at the end", weight: .Result, amounts: move end, total: last, account: BookAccount.Bank.name() })
+}
+
+/// The amounts of a row by its name, for whoever needs one figure.
+pub fn Statement.row(s: Statement, name: str) -> Option<ReportRow> {
+    for r in s.rows { if r.name == name && !(r.weight is .Heading) { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn Statement.csv(s: Statement) -> str {
+    let many = s.periods.len() > 1 && !(s.report is .Balance)
+    let out = "Account"
+    for p in s.periods { out.push(",${if p.is_empty() { "All time" } else { cell(p) }}") }
+    out.push("${if many { ",Total" } else { "" }},Currency\r\n")
+    for r in s.rows {
+        out.push(cell(r.name))
+        for i in 0..s.periods.len() { out.push(if r.weight is .Heading { "," } else { ",${plain_number(s.currency, r.amounts[i])}" }) }
+        if many { out.push(if r.weight is .Heading { "," } else { ",${plain_number(s.currency, r.total)}" }) }
+        out.push(",${cell(s.currency)}\r\n")
+    }
+    out
+}

@@ -1,0 +1,47 @@
+namespace invoice
+
+fn owed_on(id: str, day: str, due: str, price: str) -> Record {
+    let r = booked(.Invoice, [], [])
+    r.id = id.clone()
+    r.invoice_fields.invoice_details.date = day.clone()
+    r.invoice_fields.invoice_details.due_date = if due.is_empty() { .None } else { .Some(due.clone()) }
+    r.invoice_fields.items[0].unit_price = num(price)
+    r
+}
+
+fn aged(a: Aging) -> str { std.text.join([x.normalize().to_str() for x in a.ages], " ") }
+
+test "what's owed is sorted by how late it is, and comes to what the balance sheet has" {
+    let late = owed_on("a", "2026-08-01", "2026-08-31", "500")
+    let part = owed_on("b", "2026-11-01", "2026-11-30", "100")
+    part.events = [Event { id: "x", act: .Paid, day: "2026-12-10", amount: .Some(num("40")) }]
+    let open = owed_on("c", "2026-12-20", "2027-01-20", "7")
+    let undue = owed_on("d", "2026-10-15", "", "9")
+    undue.invoice_fields.client_details.name = "Ann"
+    let b = Books.of([late, part, open, undue], [], .Accrual)
+    let dues = due_days([late, part, open, undue], [])
+    let now = b.aging(.Receivable, "USD", "2026-12", "2026-12-24", dues)
+    // By its own day when it doesn't say when it's due.
+    assert aged(now) == "7 60 0 9 500" && now.total.normalize().to_str() == "576"
+    assert [d.name.clone() for d in now.parties] == ["John Doe", "Ann"] && now.parties[0].owing.len() == 3
+    // The payment wasn't there yet a month before.
+    let then = b.aging(.Receivable, "USD", "2026-11", "2026-12-24", dues)
+    assert aged(then) == "100 0 9 0 500"
+    for period in ["2026-08", "2026-11", "2026-12", "2026", ""] {
+        let sheet = b.statement(.Balance, "USD", [period.clone()], [])
+        assert b.aging(.Receivable, "USD", period, "2026-12-24", dues).total == figure(sheet, "Accounts receivable", 0)
+    }
+    assert now.csv("USD").starts_with("Name,Number,Date,Due,Not due yet,1–30 days,31–60 days,61–90 days,Over 90 days,Total,Currency\r\nJohn Doe,")
+}
+
+test "bills are owed the other way round" {
+    let bill = Purchase { id: "p", vendor: "Mill", date: "2026-12-03", due_date: .Some("2026-12-10"), currency: "USD", lines: [Cost { category: "Rent", amount: num("44") }] }
+    let b = Books.of([], [bill], .Accrual)
+    let a = b.aging(.Payable, "USD", "", "2026-12-24", due_days([], [bill]))
+    assert aged(a) == "0 44 0 0 0" && a.parties[0].name == "Mill" && a.total == figure(b.statement(.Balance, "USD", [""], []), "Accounts payable", 0)
+    assert b.aging(.Receivable, "USD", "", "2026-12-24", due_days([], [bill])).parties.is_empty()
+}
+
+test "the last day of a period is known in every month" {
+    assert last_day("2026-02", "x") == "2026-02-28" && last_day("2028-02", "x") == "2028-02-29" && last_day("2026", "x") == "2026-12-31" && last_day("", "2026-12-24") == "2026-12-24"
+}

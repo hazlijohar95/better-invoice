@@ -139,6 +139,7 @@ const commands = {
   // Text as a file, `key` being its type. Excel takes the mark at its start to mean that it's UTF-8.
   text: ({ key, value, tag }) => saveFile(new Blob(["\ufeff", value], { type: `${key};charset=utf-8` }), tag),
   copy: saveCopy,
+  print: () => print(),
   png: ({ value }, pages) => savePictures(pages, value),
 }
 
@@ -365,7 +366,13 @@ root.addEventListener("input", (e) => {
 })
 
 root.addEventListener("change", async (e) => {
-  const { file: name, files: many, key } = e.target.dataset
+  const { file: name, files: many, text, key } = e.target.dataset
+  if (text) {
+    const [file] = e.target.files
+    e.target.value = ""
+    if (file) await sendText(text, file)
+    return
+  }
   if (many) {
     const files = [...e.target.files].map((file) => ({ file }))
     e.target.value = ""
@@ -383,6 +390,23 @@ root.addEventListener("change", async (e) => {
     send(name, { key, ok: false, value: "This file isn't a picture that can be read." })
   }
 })
+
+/** A file's text. Older programs write one byte for each letter, which isn't valid UTF-8 for é or £. */
+async function sendText(name, file) {
+  if (file.size > 2_000_000) return send(name, { key: file.name, ok: false, value: "The file is too large." })
+  try {
+    const bytes = await file.arrayBuffer()
+    let value
+    try {
+      value = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    } catch {
+      value = new TextDecoder("windows-1252").decode(bytes)
+    }
+    send(name, { key: file.name, value })
+  } catch {
+    send(name, { key: file.name, ok: false, value: "This file can't be read." })
+  }
+}
 
 // Dropping or pasting files, on any screen without an open dialog. A button that chooses files takes
 // what's dropped on it by itself.
@@ -405,6 +429,8 @@ document.addEventListener("drop", async (e) => {
   dropping(false)
   if (isChooser(e) || !takesFiles(e.dataTransfer)) return
   e.preventDefault()
+  const reader = root.querySelector("[data-text]")
+  if (reader) return sendText(reader.dataset.text, e.dataTransfer.files[0])
   const files = dropped(e.dataTransfer)
   if (files.length) send("vault.add", { value: await describe(files) })
 })

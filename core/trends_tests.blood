@@ -1,0 +1,57 @@
+namespace invoice
+
+fn shares(list: [Share]) -> str { std.text.join([("${s.name} ${s.amount.normalize().to_str()}") for s in list], ", ") }
+
+test "what's earned and spent agrees with the profit, by kind and by who it's with" {
+    let b = business(.Accrual)
+    let earned = b.flows(.Earned, "USD", "2026-12")
+    let spent = b.flows(.Spent, "USD", "2026-12")
+    assert shares(earned.kinds) == "Sales 100" && shares(earned.parties) == "John Doe 100"
+    assert shares(spent.kinds) == "Cost of goods 40, Depreciation 20" && shares(spent.parties) == "Mill 40, wear 20"
+    let months = ["2026-11", "2026-12", "2027-01", "2027-02"]
+    let profit = b.statement(.Profit, "USD", months, [])
+    let (ins, outs) = (b.flow_by_month(.Earned, "USD", months), b.flow_by_month(.Spent, "USD", months))
+    for i in 0..months.len() { assert ins[i].saturating_sub(outs[i]) == figure(profit, "Net profit", i) }
+}
+
+test "what changed the most comes first, whichever way it went" {
+    let was = [Share { name: "Rent", amount: num("100") }, Share { name: "Meals", amount: num("50") }, Share { name: "Travel", amount: num("5") }]
+    let now = [Share { name: "rent", amount: num("100") }, Share { name: "Software", amount: num("20") }, Share { name: "Travel", amount: num("6") }]
+    assert [("${c.name} ${c.by().normalize().to_str()}") for c in shifts(now, was)] == ["Meals -50", "Software 20", "Travel 1"]
+    assert percent_change(num("150"), num("100")) == .Some(50.0) && percent_change(num("1"), num("0")) is .None
+}
+
+test "cash lasts as long as the last whole months say, without counting loans" {
+    let months: Vec<Adjustment> = [wrote("open", "2026-08-01", [(.Bank, "", "1000"), (.Equity, "Opening balance", "-1000")])]
+    for (day, amount) in [("2026-09-05", "100"), ("2026-10-05", "200"), ("2026-11-05", "300"), ("2026-12-05", "50")] { months.push(wrote(day, day, [(.Expenses, "Rent", amount.clone()), (.Bank, "", "-$amount")])) }
+    months.push(wrote("loan", "2026-11-09", [(.Bank, "", "150"), (.Debts, "Loan", "-150")]))
+    let b = Books.new()
+    for a in months { b.count_adjustment(a) }
+    b.sort()
+    let c = b.cash("USD", "2026-12-24")
+    assert c.held.normalize().to_str() == "500" && c.burn.normalize().to_str() == "200" && c.months == 3 && c.left == .Some(2.5)
+    assert [x.normalize().to_str() for x in b.cash_by_month("USD", ["2026-10", "2026-11", "2026-12"])] == ["700", "550", "500"]
+    // With one whole month there's only that one, and with none there's nothing to go by.
+    assert b.cash("USD", "2026-10-09").months == 2 && b.cash("USD", "2026-08-09").months == 0 && b.cash("USD", "2026-08-09").left is .None
+    assert Books.new().cash("USD", "2026-12-24").left is .None
+}
+
+test "one kind or one party adds up to its share of the whole" {
+    let b = business(.Accrual)
+    for flow in [Flow.Earned, Flow.Spent] {
+        let all = b.flows(flow, "USD", "")
+        for k in all.kinds {
+            let one = b.only(flow, .Kind, std.text.upper(k.name))
+            assert one.flows(flow, "USD", "").total == k.amount
+            assert shares(one.flows(flow, "USD", "").parties) == shares(b.parties_of(flow, k.name, "USD", ""))
+        }
+        for p in all.parties {
+            let one = b.only(flow, .Party, p.name)
+            let added = decimal.Decimal.ZERO
+            for m in one.moves(flow, "USD", "") { added = added.saturating_add(m.amount) }
+            assert added == p.amount
+        }
+    }
+    let owing = b.aging(.Receivable, "USD", "", "2027-02-28", due_days([], []))
+    for d in owing.parties { assert b.open_with(d.name, .Receivable, "USD") == d.total }
+}

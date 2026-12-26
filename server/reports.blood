@@ -1,0 +1,47 @@
+/// The reports, for other programs and for AI. They're the ones the app shows, from the same books.
+namespace server
+
+/// What's asked for. Anything that's "" doesn't matter.
+@derive(std.Json)
+struct ReportWanted { report: str = "", period: str = "", basis: str = "", currency: str = "", span: u64 = 1, by: str = "" }
+
+@derive(std.Json)
+struct ShownStatements { closed: str, basis: invoice.Basis, statements: Vec<invoice.Statement>, problems: Vec<invoice.Problem> }
+
+@derive(std.Json)
+struct ShownAging { closed: str, ages: Vec<str>, currencies: Vec<CurrencyAging>, problems: Vec<invoice.Problem> }
+
+@derive(std.Json)
+struct CurrencyAging { currency: str, aging: invoice.Aging }
+
+/// The days that documents have to be paid by. It takes one at a time, like `Facts.books`.
+fn Facts.dues(f: Facts) -> std.Map<str, str> needs { std.sys.Stdio } {
+    let out: std.Map<str, str> = std.Map.new()
+    for row in f.invoices { if row.record([]) is .Some(r) { invoice.add_due_days(mut out, [r], []) } }
+    for row in f.bought { if row.purchase(f.names) is .Some(p) { invoice.add_due_days(mut out, [], [p]) } }
+    out
+}
+
+fn show_report(who: Caller, wanted: ReportWanted, today: str) -> http.Response needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let account: Option<invoice.BookAccount> = match wanted.report { "owed" => .Some(.Receivable), "owing" => .Some(.Payable), _ => .None }
+    let report = invoice.Report.parse(wanted.report)
+    if account is .None && report is .None { return refuse(404, "There's no such report. Choose profit, balance, cash, owed or owing.") }
+    if wanted.span < 1 || wanted.span > 12 { return refuse(422, "span: Write how many periods to compare, from 1 to 12.") }
+    let by = invoice.Dimension.parse(wanted.by)
+    if !wanted.by.is_empty() && (by is .None || !(report is .Some(r) && r is .Profit)) { return refuse(422, "by: Only profit can be split, by department or location.") }
+    // Nothing is owed in the books that count money as it moves.
+    if account is .Some(_) && wanted.basis == "cash" { return refuse(422, "basis: What's owed is only in the accrual books.") }
+    let KeptBooks { basis, books, closings, facts, .. } = kept_books(who, wanted.basis, wanted.period)?
+    let code = std.text.upper(wanted.currency.trim())
+    let codes = [c.clone() for c in books.currencies if code.is_empty() || c == code]
+    let problems = [p.clone() for p in books.problems() if code.is_empty() || p.about.currency == code]
+    let closed = invoice.closed_through(closings, .Server)
+    if account is .Some(a) {
+        let dues = facts.dues()
+        return json(200, ShownAging { closed, ages: [x.clone() for x in invoice.AGES], currencies: [CurrencyAging { currency: c.clone(), aging: books.aging(a, c, wanted.period, today, dues) } for c in codes], problems })
+    }
+    let kind = report ?? invoice.Report.Profit
+    let direct = [facts.names.of("Cost of goods")]
+    if by is .Some(d) { return json(200, ShownStatements { closed, basis, statements: [books.profit_by(d, c, wanted.period, direct) for c in codes], problems }) }
+    json(200, ShownStatements { closed, basis, statements: [books.statement(kind, c, invoice.periods_shown(books.months(c), wanted.period, wanted.span), direct) for c in codes], problems })
+}

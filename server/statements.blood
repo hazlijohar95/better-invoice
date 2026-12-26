@@ -1,0 +1,54 @@
+/// The bank statements that an account's owner brought in.
+namespace server
+
+const NO_STATEMENT: str = "This statement isn't there any more."
+const UNREADABLE_STATEMENT: str = "This statement is stored, but it can't be read."
+const NO_ROOM_FOR_STATEMENT: str = "There's no room left in your account for more bank statements."
+
+const STATEMENTS: Table = Table { name: "statements", created: .StatementCreated, edited: .StatementEdited, deleted: .StatementDeleted, most: 1_000, bytes: 4_000_000 }
+
+fn TextRow.statement(row: TextRow) -> Option<invoice.BankStatement> needs { std.sys.Stdio } { row.read<invoice.BankStatement>("statement") }
+
+/// None for each that can't be read, so that its owner is told about it.
+fn list_statements(who: Caller) -> Asked<Vec<Option<invoice.BankStatement>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let asked = who.rows<TextRow>(who.texts(STATEMENTS))?
+    Asked { user: asked.user.clone(), found: [row.statement() for row in asked.found] }
+}
+
+/// Saves a statement, new or changed, under the id its owner chose. The same one again, after an answer
+/// that got lost, changes nothing.
+fn save_statement(who: Caller, id: str, move body: invoice.SaveStatement) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if !invoice.is_id(id) { return refuse(422, BAD_ID) }
+    let from = body.from.clone()
+    let s = (move body.statement).clean()
+    let issues = s.issues()
+    if !issues.is_empty() { return refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    s.id = id.clone()
+    s.storage = .Server
+    s.updated_at = who.now
+    let given = invoice.is_id(s.revision)
+    if !given { s.revision = new_id()? }
+    for _ in 0..TRIES {
+        let row = find_row(who, STATEMENTS, id)?.known()?
+        let was: Option<str> = .None
+        if row is .Some(r) {
+            let now = r.statement() ?? { return refuse(500, UNREADABLE_STATEMENT) }
+            s.created_at = now.created_at
+            let same = invoice.BankStatement { updated_at: now.updated_at, ..s.clone() }
+            if given && same == now { return json(200, now) }
+            if from is .Some(f) && f != now.revision { return statement_changed() }
+            was = .Some(r.document.clone())
+        } else if from is .Some(_) {
+            return refuse(404, NO_STATEMENT)
+        } else if s.created_at <= 0 || s.created_at > who.now { s.created_at = who.now }
+        let asked = store_row(who, STATEMENTS, id, std.json.encode(s), was, .None)?
+        match if was is .None { asked.allowed()? } else { asked.known()? } {
+            .Done => return json(if was is .None { 201 } else { 200 }, s)
+            .Full => return refuse(403, NO_ROOM_FOR_STATEMENT)
+            .Raced => {}
+        }
+    }
+    statement_changed()
+}
+
+fn statement_changed() -> http.Response { http.Response.error_json(409, invoice.CHANGED, "This statement was changed somewhere else since you opened it.") }

@@ -99,6 +99,8 @@ An `amount` has every tax in it. `tax` is the part that the owner can claim back
 
 Leave out the `category` unless the owner chose it. It's then worked out from what they chose before, and the line says `"guessed": true`. It stays empty when there's nothing to go by. Leave `guessed` out when you send a category that somebody chose, because one that's guessed can change when they correct another.
 
+A line can count for a department and a location in the owner's reports, with `"department": "Sales"` and `"location": "Penang"`. An invoice has them in its `invoiceDetails`, where nobody but its owner sees them. The lines of [the books](#load-the-books-into-other-software) have them too, and leave them out where there's none. When you replace the lines of a purchase, send back what each one had.
+
 `from` and `revision` work as they do for invoices, but `revision` goes inside `purchase`: with `from` a purchase that changed since isn't replaced.
 
 It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with the type `paid`, or `refunded` for money that came back, and `DELETE /api/purchases/{id}/events/{event}` takes one back. A new purchase can bring its payments along in `events`; after that a `PUT` leaves them alone.
@@ -181,6 +183,58 @@ An `amount` is a debit when it's more than zero, and otherwise a credit, and the
 
 `GET /api/adjustments` lists them all and `GET /api/adjustments/{id}` gives one. In the list, `null` stands for one that can't be read. `DELETE /api/adjustments/{id}` deletes one for good.
 
+## Read reports
+
+`GET /api/reports/{report}` gives a report as the app shows it, from the same books, for each currency by itself:
+
+| Report | What it has |
+| --- | --- |
+| `profit` | The profit and loss |
+| `balance` | The balance sheet at the end of each period |
+| `cash` | The cash flow |
+| `owed` | What clients owe, by how many days it's late |
+| `owing` | What's owed to vendors, by how many days it's late |
+
+```sh
+curl "{origin}/api/reports/profit?period=2026-12&span=3" -H "Authorization: Bearer $KEY"
+```
+
+`period` is a month or a year, such as `2026`. Without one it's all time. `span` compares that many periods, ending with that one, up to 12; those before the first entry are left out. Of years it's 3 at most, and 12 gives each month of the year. `currency` leaves out the others. With `basis=cash` the statements count sales and expenses when they're paid. `by=department` or `by=location` gives the profit and loss of one period with a column for each, whose names are then in `periods`.
+
+Each of the `rows` of a statement has an amount for each of its `periods`. `problems` lists what makes a report incomplete, as in the books.
+
+## Add bank statements
+
+`PUT /api/statements/{id}` saves what a bank says happened in one account, under an id you choose. The app shows next to it what's in the books, and what's missing on either side:
+
+```sh
+curl -X PUT {origin}/api/statements/main-2026-12 \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"statement": {"account": "Current account", "currency": "EUR", "opening": "100.00", "closing": "85.00", "lines": [
+        {"day": "2026-12-01", "text": "Mill", "amount": "-20.00"},
+        {"day": "2026-12-02", "text": "Orbit", "amount": "5.00"}]}}'
+```
+
+An `amount` is more than zero when money came in. `opening` and `closing` are the balances before the first line and after the last one. Leave them out if you don't know them; otherwise the lines have to lead from one to the other. A statement has 2,000 lines at most. A line changes nothing in the books: to note a payment, [add an event](#payments-and-other-events).
+
+The app finds the entry for each line by itself. A line's `entry` says otherwise: the `id` of an entry in the books, or `/` for none. To change a statement only if nobody else has, send the `revision` you read as `from`, beside `statement`.
+
+`GET /api/statements` lists them all and `GET /api/statements/{id}` gives one. In the list, `null` stands for one that can't be read. `DELETE /api/statements/{id}` deletes one for good.
+
+## Products and discounts
+
+`PUT /api/presets/{id}` saves a product or a discount under an id you choose, for its owner to use on invoices:
+
+```sh
+curl -X PUT {origin}/api/presets/day \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"preset": {"kind": "product", "name": "Day of work", "description": "On site", "amount": "900.00", "currency": "EUR"}}'
+```
+
+A `discount` has in `amount` what it takes off, in its `currency`, or as a percentage with `"percent": true`. An invoice that used one keeps what it had. A `report` holds the `parts` of a report that was saved in the app. To change one only if nobody else has, send the `revision` you read as `from`, beside `preset`.
+
+`GET /api/presets` lists them all, with `null` for one that can't be read, `GET /api/presets/{id}` gives one and `DELETE /api/presets/{id}` deletes it for good.
+
 ## Close a month
 
 Once someone has filed a month's figures or loaded them into other software, close it. Its entries in the books then stay as they are, whatever changes later:
@@ -209,15 +263,15 @@ They see it as it is at that moment, with whether it's paid, and can download th
 
 ## What changed
 
-`GET /api/changes?after=0` lists what happened to the account's invoices, purchases, adjustments and books, oldest first, up to 100 at a time:
+`GET /api/changes?after=0` lists what happened to the account's invoices, purchases, adjustments, bank statements, presets and books, oldest first, up to 100 at a time:
 
 ```json
-[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "adjustmentId": null, "month": null, "eventId": "bank-8841" } }]
+[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "adjustmentId": null, "statementId": null, "presetId": null, "month": null, "eventId": "bank-8841" } }]
 ```
 
-`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited`, `purchase.deleted`, `adjustment.created`, `adjustment.edited`, `adjustment.deleted`, `books.closed` or `books.reopened`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
+`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited`, `purchase.deleted`, `adjustment.created`, `adjustment.edited`, `adjustment.deleted`, `statement.created`, `statement.edited`, `statement.deleted`, `preset.created`, `preset.edited`, `preset.deleted`, `books.closed` or `books.reopened`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
 
-A change says which invoice, purchase or adjustment to read, by its `invoiceId`, `purchaseId` or `adjustmentId`, or which `month` was closed or reopened, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
+A change says which invoice, purchase, adjustment, bank statement or preset to read, by its `invoiceId`, `purchaseId`, `adjustmentId`, `statementId` or `presetId`, or which `month` was closed or reopened, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
 
 ## Webhooks
 
@@ -266,6 +320,8 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | `read_invoice` | Gives one with its events and where it stands |
 | `get_figures` | What's billed, collected, outstanding, spent and still to be paid, in each currency |
 | `read_books` | Gives the accounts and entries of a month, a year or all time |
+| `list_products` | Lists the products and discounts to use on invoices |
+| `read_report` | Gives the profit and loss, balance sheet, cash flow, or who owes what |
 | `find_purchases` | Lists bills and receipts by words, state, currency or date |
 | `search_documents` | Finds documents in the vault by their words |
 | `create_invoice` | Saves a new one, with the next number and the sender, taxes and look of the last |
@@ -276,7 +332,7 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | `add_payment` | Notes that a purchase was paid, or that money came back |
 | `remove_payment` | Takes one back |
 
-A **read only** key is offered just the first six. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
+A **read only** key is offered just the first seven. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
 
 ## Keep your own data with it
 
