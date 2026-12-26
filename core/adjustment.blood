@@ -38,6 +38,8 @@ pub fn Adjustment.clean(move a: Adjustment) -> Adjustment {
     for l in mut a.lines {
         let label = one_line(l.label, MAX_NAME)
         l.label = if l.account is .Expenses { same_category(label, EXPENSES) } else { move label }
+        l.department = if l.account.is_result() { one_line(l.department, MAX_NAME) } else { "" }
+        l.location = if l.account.is_result() { one_line(l.location, MAX_NAME) } else { "" }
     }
     a
 }
@@ -54,7 +56,7 @@ fn Adjustment.posted(a: Adjustment) -> Vec<Line> {
     let lines: Vec<Line> = []
     for l in a.lines {
         let amount = payable(l.amount, a.currency) ?? l.amount
-        match lines.find_index({ o => o.account == l.account && o.label == l.label }) {
+        match lines.find_index({ o => o.is_like(l) }) {
             .Some(i) => { lines[i].amount = sum(lines[i].amount, amount) }
             .None => lines.push(Line { amount, ..l.clone() })
         }

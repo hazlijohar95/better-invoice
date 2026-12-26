@@ -1,0 +1,177 @@
+namespace web
+
+const DECEMBER_FILE: str = "Date,Details,Amount,Balance\n2026-12-05,ORBIT TRF,400.00,1400.00\n2026-12-09,CLOUDY 0991,-50.00,1350.00\n2026-12-11,Bank fee,-3.50,1346.50\n"
+
+fn unpaid(id: str, vendor: str, day: str, amount: str) -> invoice.Purchase {
+    let p = paid_for(id, vendor, day, "Software", amount)
+    p.events = []
+    p
+}
+
+/// A business with one paid bill, one that isn't, and an invoice that's open.
+fn banked(path: str) -> App {
+    let app = started("/dashboard", false)
+    tell(mut app, "local", "", std.json.encode(billed_on("b", "Orbit", "2026-12-01", "400")))
+    tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in [paid_for("q", "Cloudy", "2026-12-08", "Software", "50"), unpaid("u", "Mill", "2026-12-02", "75")]], "\n"))
+    tell(mut app, "go", path, "")
+    app
+}
+
+@derive(std.Json)
+struct SentStatement { from: Option<str>, record: invoice.BankStatement }
+
+fn sent_statement(app: App) -> SentStatement fails { std.json.Bad } { std.json.decode<SentStatement>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
+
+/// Brings in a file and saves it.
+fn with_file(text: str) -> App fails { std.json.Bad } {
+    let app = banked("/bank")
+    tell(mut app, "statement.file", "december.csv", text)
+    tell(mut app, "statement.field", "account", "Main")
+    tell(mut app, "statement.save", "", "")
+    let s = sent_statement(app)?.record
+    tell(mut app, "statement.added", s.id, std.json.encode(s))
+    app
+}
+
+test "a file is looked over before it's saved, and then compared" {
+    let app = banked("/bank")
+    assert app.view().contains("Check your books against your bank")
+    tell(mut app, "statement.file", "a.csv", "hello")
+    assert (asked(app, "toast") ?? { return assert false }).value.contains("No transactions found") && app.banking.file is .None
+    refuse(mut app, "statement.file", "a.csv", "The file is too large.")
+    assert (asked(app, "toast") ?? { return assert false }).tag == "The file is too large."
+
+    tell(mut app, "statement.file", "december.csv", DECEMBER_FILE)
+    let page = app.view()
+    assert page.contains("december.csv") && page.contains("3 lines, Dec 5, 2026 to Dec 11, 2026") && page.contains("$$400.00 in and $$53.50 out.") && page.contains("value=\"1346.50\"")
+    assert !page.contains("read in two ways") && !page.contains("don't follow") && !app.may_leave()
+    tell(mut app, "statement.save", "", "")
+    assert asked(app, "db.save") is .None && app.view().contains("Enter which account it's from")
+    tell(mut app, "statement.field", "turned", "on")
+    assert app.view().contains("don't follow")
+    tell(mut app, "statement.field", "turned", "off")
+    tell(mut app, "statement.field", "account", "Main")
+    tell(mut app, "statement.save", "", "")
+    let s = sent_statement(app)?
+    assert s.from is .None && s.record.account == "Main" && s.record.currency == "USD" && s.record.lines.len() == 3 && s.record.created_at == 1000
+    assert (s.record.opening ?? dec("0")) == dec("1000") && (s.record.closing ?? dec("0")) == dec("1346.5")
+    tell(mut app, "statement.save", "", "")
+    assert asked(app, "db.save") is .None
+    refuse(mut app, "statement.added", s.record.id, "Disk")
+    assert (app.banking.file is .Some(_)) && app.view().contains("december.csv")
+    tell(mut app, "statement.added", s.record.id, std.json.encode(s.record))
+    assert app.may_leave() && app.view().contains("2 lines aren't in your books")
+}
+
+test "each line says what it belongs to, or offers what it may be" {
+    let app = with_file(DECEMBER_FILE)?
+    let page = app.view()
+    // The bank has 1000 from before, and 396.50 that isn't in the books.
+    assert page.contains("At the bank on Dec 11, 2026") && page.contains("$$1,346.50") && page.contains("Before Dec 5, 2026") && page.contains("+$$1,000.00") && page.contains("+$$396.50")
+    assert page.contains("/books/adjustments/new?as=opening&amp;date=2026-12-05&amp;amount=1000")
+    assert page.contains("Paid ") && page.contains("Orbit</button>") && page.contains("Bank fee") && !page.contains("CLOUDY 0991")
+    tell(mut app, "statement.show", "", "all")
+    assert app.view().contains("CLOUDY 0991") && app.view().contains("/expenses/local/q")
+
+    // The invoice is paid on the bank's day, once.
+    let line = "local/new-id/0"
+    tell(mut app, "statement.pay", "$line invoice local/b", "")
+    let ask = asked(app, "db.event") ?? { return assert false }
+    let sent = std.json.decode<LocalEvent>(ask.value)?.add ?? { return assert false }
+    assert ask.key == INVOICES && sent.day == "2026-12-05" && sent.amount == .Some(dec("400"))
+    let tag = ask.tag.clone()
+    tell(mut app, "statement.pay", "$line invoice local/b", "")
+    assert asked(app, "db.event") is .None
+    let r = billed_on("b", "Orbit", "2026-12-01", "400")
+    r.events = [sent.clone()]
+    tell(mut app, "statement.paid", tag, std.json.encode(r))
+    assert app.view().contains("1 line isn't in your books") && app.banking.paying.is_empty()
+}
+
+test "a match that's wrong is taken apart, and chosen again" {
+    let app = with_file(DECEMBER_FILE)?
+    tell(mut app, "statement.part", "local/new-id/1", "")
+    let s = sent_statement(app)?
+    assert s.from == .Some("new-id") && s.record.lines[1].entry == invoice.NO_ENTRY
+    let page = app.view()
+    assert page.contains("CLOUDY 0991") && page.contains("Find it again") && page.contains("value=\"purchase:q/e\"") && page.contains("1 entry is on no statement")
+    tell(mut app, "statement.match", "local/new-id/1", "purchase:q/e")
+    assert sent_statement(app)?.record.lines[1].entry == "purchase:q/e" && !app.view().contains("CLOUDY 0991")
+    refuse(mut app, "statement.saved", "local/new-id", "Changed")
+    assert (asked(app, "db.lines") ?? { return assert false }).key == STATEMENTS
+    // What isn't there changes nothing.
+    for key in ["local/new-id/9", "local/none/0", "x", "local/new-id/x"] {
+        tell(mut app, "statement.part", key, "")
+        assert asked(app, "db.save") is .None
+    }
+}
+
+test "an expense and an adjustment start from a line, and lead back" {
+    let app = with_file(DECEMBER_FILE)?
+    tell(mut app, "go", "/expenses/new?date=2026-12-11&amount=-3.50&currency=USD&name=Bank+fee", "")
+    let form = app.buying.form.clone() ?? { return assert false }
+    assert form.purchase.vendor == "Bank fee" && form.purchase.date == "2026-12-11" && form.rows[0].amount == "3.50" && form.paid && !form.changed
+    assert app.path() == "/bank"
+    tell(mut app, "purchase.save", "", "")
+    let save = asked(app, "db.save") ?? { return assert false }
+    let p = std.json.decode<SentPurchase>(save.value)?.record
+    tell(mut app, "purchase.saved", save.tag, std.json.encode(p))
+    assert (asked(app, "go") ?? { return assert false }).key == "/bank"
+    tell(mut app, "go", "/bank", "")
+    assert app.view().contains("1 line isn't in your books")
+
+    tell(mut app, "go", "/books/adjustments/new?as=opening&date=2026-12-05&amount=1000&currency=USD", "")
+    let form = app.adjusting.form.clone() ?? { return assert false }
+    assert form.adjustment.date == "2026-12-05" && form.rows[0].account is .Bank && form.rows[0].debit == "1000"
+    tell(mut app, "adjustment.save", "", "")
+    let a = sent_adjustment(app)?.record
+    tell(mut app, "adjustment.saved", a.id, std.json.encode(a))
+    assert (asked(app, "go") ?? { return assert false }).key == "/bank"
+    tell(mut app, "go", "/bank", "")
+    assert !app.view().contains("Before Dec 5, 2026") && !app.view().contains("on no statement</h2>")
+
+    tell(mut app, "go", "/books/adjustments/new?as=other&date=2026-12-05&amount=7&name=Interest", "")
+    let form = app.adjusting.form.clone() ?? { return assert false }
+    assert form.adjustment.title == "Interest" && form.rows[0].account is .Income && form.rows[1].debit == "7"
+    // The next one starts from nothing.
+    tell(mut app, "go", "/expenses/new", "")
+    assert (app.buying.form.clone() ?? { return assert false }).rows[0].amount.is_empty() && app.path() == "/expenses"
+}
+
+test "the same file again adds nothing, and a statement can be deleted" {
+    let app = with_file(DECEMBER_FILE)?
+    app.handle(Event { name: "statement.file", key: "again.csv", value: DECEMBER_FILE, now: 1000, today: "2026-12-24", id: "second" })
+    assert app.view().contains("All of these lines are here already") && (app.banking.file is .Some(i) && i.account == "Main")
+    tell(mut app, "statement.save", "", "")
+    assert asked(app, "db.save") is .None
+    tell(mut app, "statement.cancel", "", "")
+    tell(mut app, "statement.delete", "local/new-id", "")
+    assert app.view().contains("Delete bank statement?")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "db.delete") ?? { return assert false }).key == STATEMENTS
+    tell(mut app, "statement.deleted", "local/new-id", "")
+    assert app.view().contains("Check your books against your bank")
+}
+
+test "statements go to the account, and what they say is never markup" {
+    let app = started("/bank", true)
+    let s = invoice.BankStatement { id: "s", storage: .Local, account: "<b>Main", currency: "USD", revision: "r", created_at: 1, lines: [invoice.BankLine { day: "2026-12-05", text: "<img src=x>", amount: dec("-5") }] }
+    tell(mut app, "statements", "local", std.json.encode(s))
+    let page = app.view()
+    assert page.contains("1 bank statement is only in this browser") && !page.contains("<img src=x") && !page.contains("<b>Main") && page.contains("add a statement again with the balance")
+    tell(mut app, "statement.move", "", "")
+    let ask = asked(app, "http") ?? { return assert false }
+    assert ask.key == "PUT /api/statements/s" && ask.value.starts_with("{\"statement\":")
+    tell(mut app, "statement.moved", "s", std.json.encode(invoice.BankStatement { storage: .Server, ..s.clone() }))
+    assert (asked(app, "db.delete") ?? { return assert false }).key == STATEMENTS
+}
+
+test "closing a month says which bank lines aren't in the books" {
+    let app = with_file("Date,Details,Amount\n2026-11-05,Bank fee,-3.50\n2026-11-20,Interest,1.20\n")?
+    tell(mut app, "go", "/books?period=2026-11", "")
+    tell(mut app, "books.close", "2026-11", "")
+    assert app.view().contains("2 bank lines aren't in your books") && !app.view().contains("Your bank statements end on")
+    let early = with_file("Date,Details,Amount\n2026-10-05,Bank fee,-3.50\n")?
+    tell(mut early, "books.close", "2026-11", "")
+    assert early.view().contains("1 bank line isn't in your books") && early.view().contains("Your bank statements end on Oct 5, 2026")
+}

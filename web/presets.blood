@@ -1,0 +1,347 @@
+/// Products, discounts and saved reports: things that are set up once and used again. Products fill in the lines of an
+/// invoice, and a saved report is one or more reports with their settings, for whichever month is chosen.
+namespace web
+
+/// One that's being written in a dialog.
+pub struct PresetDraft {
+    /// As it was, with the id it has or will have.
+    pub was: invoice.Preset
+    pub saved: bool = false
+    pub name: str = ""
+    pub description: str = ""
+    pub amount: str = ""
+    pub percent: bool = true
+    pub currency: str = ""
+    /// Saving was tried, so what's still to fill in counts as wrong.
+    pub tried: bool = false
+}
+
+/// Those of one kind, by name.
+fn Library.presets_of(lib: Library, kind: invoice.PresetKind) -> Vec<view invoice.Preset> {
+    let out: Vec<view invoice.Preset> = []
+    let all = lib.presets.all()
+    for i in 0..all.len() {
+        let one: view invoice.Preset = all[i]
+        if one.kind == kind { out.push(one) }
+    }
+    out.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    out
+}
+
+/// The product with this name and currency, as a line of an invoice.
+fn Library.product(lib: Library, name: str, currency: str) -> Option<invoice.Item> {
+    for p in lib.presets_of(.Product) { if p.name == name && p.currency == currency { return .Some(invoice.Item { name: p.name.clone(), description: p.description.clone(), unit_price: p.amount }) } }
+    .None
+}
+
+fn PresetDraft.of(p: invoice.Preset, saved: bool, point: str) -> PresetDraft {
+    PresetDraft { was: p.clone(), saved, name: p.name.clone(), description: p.description.clone(), amount: if p.amount.is_zero() && !saved { "" } else { invoice.write_number(p.amount, point) }, percent: p.percent, currency: p.currency.clone() }
+}
+
+/// It as it would be stored, and what's wrong with it.
+fn App.written_preset(app: App, d: PresetDraft) -> (invoice.Preset, Vec<invoice.Issue>) {
+    let amount = invoice.read_number(d.amount, app.point)
+    let p = (invoice.Preset { name: d.name.clone(), description: d.description.clone(), amount: amount ?? decimal.Decimal.ZERO, percent: d.percent, currency: d.currency.clone(), ..d.was.clone() }).clean()
+    let issues: Vec<invoice.Issue> = []
+    let kind = p.kind
+    if !(kind is .Report) && amount is .None {
+        issues.push(invoice.Issue { path: "amount", message: if !d.amount.trim().is_empty() { not_a_number(app.point) } else if kind is .Product { "Enter a price" } else { "Enter how much it takes off" }, missing: d.amount.trim().is_empty() })
+    }
+    for i in p.issues() { if !std.slice.any(issues, { x => x.path == i.path }) { issues.push(i.clone()) } }
+    // By its name is how one is found.
+    if std.slice.any(app.library.presets_of(kind), { x => x.id != p.id && x.currency == p.currency && std.text.lower(x.name) == std.text.lower(p.name) }) { issues.push(invoice.Issue { path: "name", message: "You have one with this name already" }) }
+    (move p, move issues)
+}
+
+fn preset_input(label: str, path: str, value: str, kind: str, placeholder: str, issues: [invoice.Issue]) -> str {
+    Input { label: label.clone(), path: path.clone(), value: value.clone(), kind: kind.clone(), placeholder: placeholder.clone(), event: "preset.field" }.view(issues)
+}
+
+fn App.preset_dialog(app: App, d: PresetDraft) -> str {
+    let (p, all) = app.written_preset(d)
+    let issues: Vec<invoice.Issue> = []
+    for i in all { if d.tried || !i.missing { issues.push(i.clone()) } }
+    let currencies = ""
+    for c in invoice.CURRENCIES { currencies.push(option(c.code, c.code, d.currency)) }
+    let money_in = "<label class=\"field\"><span>Currency</span>${picker("preset.field", "currency", "Currency", currencies)}</label>"
+    let (title, body): (str, str) = match p.kind {
+        .Product => (if d.saved { "Edit product" } else { "Add product" }, "${preset_input("Name", "name", d.name, "text", "Such as Day of work", issues)}<div class=\"pair\">${preset_input("Price", "amount", d.amount, "number", "0", issues)}$money_in</div>${Input { label: "Description", path: "description", value: d.description.clone(), kind: "area", event: "preset.field", optional: true }.view(issues)}")
+        .Discount => (if d.saved { "Edit discount" } else { "Add discount" }, "${preset_input("Name", "name", d.name, "text", "Such as Loyal client", issues)}<div class=\"pair\"><label class=\"field\"><span>Type</span>${picker("preset.field", "percent", "Type", "${option("yes", "Percentage", if d.percent { "yes" } else { "no" })}${option("no", "Fixed", if d.percent { "yes" } else { "no" })}")}</label>${preset_input("Takes off", "amount", d.amount, "number", "0", issues)}</div>${when(!d.percent, money_in)}")
+        .Report => ("Rename report", preset_input("Name", "name", d.name, "text", "", issues))
+    }
+    app.modal(title, "", body, app.actions("", "Save", true))
+}
+
+/// Naming the report that's open, or adding it to one that was saved before.
+fn App.keep_dialog(app: App, name: str, into: str) -> str {
+    let reports = app.library.presets_of(.Report)
+    let options = option("", "A new report", into)
+    for p in reports { if p.parts.len() < invoice.MAX_REPORT_PARTS { options.push(option(place_in(p).key(), p.name, into)) } }
+    let where_to = when(!reports.is_empty(), "<label class=\"field\"><span>Save it as</span>${picker("preset.into", "", "Save it as", options)}</label>")
+    let taken = into.is_empty() && std.slice.any(reports, { p => std.text.lower(p.name) == std.text.lower(name.trim()) })
+    let issues: Vec<invoice.Issue> = []
+    if taken { issues.push(invoice.Issue { path: "name", message: "You have one with this name already" }) }
+    let field = when(into.is_empty(), Input { label: "Name", path: "name", value: name.clone(), event: "preset.name" }.view(issues))
+    app.modal("Save report", "It keeps these settings, and shows whichever month you choose.", "$where_to$field", app.actions("", if into.is_empty() { "Save" } else { "Add to it" }, !into.is_empty() || !taken && !name.trim().is_empty()))
+}
+
+fn App.about_preset(app: App, place: Place) -> str {
+    let p = app.library.presets.find(place) ?? { return "" }
+    "<p class=\"about\"><strong>${esc(p.name)}</strong><span class=\"number\">${esc(preset_value(p, app.point))}</span></p>"
+}
+
+/// `$900.00`, or `10%`.
+fn preset_value(p: invoice.Preset, point: str) -> str { if p.kind is .Report { plural(p.parts.len(), "report", "reports") } else if p.percent { "${invoice.write_number(p.amount.normalize(), point)}%" } else { invoice.format_price(p.currency, p.amount) } }
+
+/// How many from the invoices are offered to be saved.
+const SUGGESTED: u64 = 8
+
+fn preset_row(p: invoice.Preset, text: str) -> str {
+    let key = place_in(p).key()
+    setting(esc(p.name), text, "<div class=\"row-actions\">${button("outline xs", "preset.edit", key, "Edit")}${icon_button("ghost", "preset.drop", key, "trash", "Delete ${p.name}")}</div>")
+}
+
+fn App.products_settings(app: App) -> str {
+    let lib = app.library.presets
+    if !lib.settled(app.library.user is .Some(_)) { return loading("Loading your products…") }
+    let out = when(lib.failed(), alert("bad", "Some of these couldn't be loaded", button("outline xs", "refresh", "", "Retry")))
+    if lib.unreadable() > 0 { out.push(alert("warn", "${plural(lib.unreadable(), "saved one can't", "saved ones can't")} be read", "")) }
+    if app.library.syncs() && !lib.local.is_empty() { out.push("<div class=\"nudge\"><span>${plural(lib.local.len(), lib.one, lib.many)} only in this browser</span>${busy_button("outline xs", "preset.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>") }
+    let products = ""
+    let sold: Vec<(str, invoice.SoldItems)> = []
+    if app.library.books_settled() {
+        let b = app.books(.Accrual)
+        let records = app.library.records()
+        for c in b.currencies { sold.push((c.clone(), b.items_sold(records, c, ""))) }
+    }
+    for p in app.library.presets_of(.Product) {
+        let parts: Vec<str> = [esc(preset_value(p, app.point))]
+        for (code, items) in sold {
+            if code != p.currency { continue }
+            for i in items.items { if invoice.same_item(i.name, p.name) && i.amount.is_positive() { parts.push("${esc(invoice.format_money(code, i.amount))} billed so far") } }
+        }
+        if !p.description.is_empty() { parts.push(esc(p.description)) }
+        products.push(preset_row(p, apart(parts)))
+    }
+    let discounts = ""
+    for p in app.library.presets_of(.Discount) { discounts.push(preset_row(p, "${esc(preset_value(p, app.point))} off")) }
+    out.push(group("Products", "Type a product's name on an invoice, and its price and description fill themselves in.", "$products<div>${button("outline", "preset.new", "product", "${icon("plus")}Add product")}</div>"))
+    out.push(group("Discounts", "Add one to an invoice with one click, under its taxes, discounts and fees.", "$discounts<div>${button("outline", "preset.new", "discount", "${icon("plus")}Add discount")}</div>"))
+    let billed = ""
+    let seen: Vec<str> = []
+    for r in app.library.latest() {
+        let code = r.invoice_fields.invoice_details.currency
+        for item in r.invoice_fields.items {
+            let key = "$code/${item.name}"
+            if seen.len() == SUGGESTED || item.name.trim().is_empty() || seen.contains(key) || std.slice.any(app.library.presets_of(.Product), { p => p.currency == code && invoice.same_item(p.name, item.name) }) { continue }
+            seen.push(key.clone())
+            billed.push(setting(esc(item.name), esc(invoice.format_price(code, item.unit_price)), button("outline xs", "preset.new", "item/$key", "Save as product")))
+        }
+    }
+    "$out${when(!billed.is_empty(), group("From your invoices", "You billed these before. They're offered while you type, at the price of the last invoice.", billed))}"
+}
+
+/// The saved discounts that fit an invoice and aren't on it yet, each a button that adds it.
+fn App.discount_offers(app: App, d: invoice.Details) -> str {
+    let out = ""
+    for p in app.library.presets_of(.Discount) { if p.fits(d.currency) && !std.slice.any(d.billing_details, { r => r.role is .Discount && r.label == p.name }) { out.push(button("outline xs", "preset.use", place_in(p).key(), "${icon("plus")}${esc(p.name)} ${esc(preset_value(p, app.point))}")) } }
+    when(!out.is_empty(), "<div class=\"presets\">$out</div>")
+}
+
+fn Form.add_discount(mut form: Form, p: invoice.Preset) {
+    form.invoice.invoice_details.billing_details.push(invoice.Rate { id: form.free_id(), role: .Discount, label: p.name.clone(), value: p.amount, kind: if p.percent { .Percentage } else { .Fixed } })
+    form.rates.push(invoice.write_number(p.amount, form.point))
+    form.changed()
+}
+
+// Saved reports
+
+fn App.saved_report(app: App) -> Option<view invoice.Preset> {
+    let place = place_of(app.reporting.saved) ?? { return .None }
+    app.library.presets.find(place)
+}
+
+fn App.saved_links(app: App, s: Shown) -> str {
+    let out = ""
+    for p in app.library.presets_of(.Report) {
+        let key = place_in(p).key()
+        let query: str = ""
+        push_part(mut query, "saved", key)
+        push_part(mut query, "period", if s.period.is_empty() { "all" } else { s.period })
+        push_part(mut query, "currency", s.currency)
+        out.push("<a class=\"button outline xs\" href=\"/reports${esc(query)}\"${when(app.reporting.saved == key, " aria-current=\"page\"")}>${icon("star")}${esc(p.name)}</a>")
+    }
+    when(!out.is_empty(), "<nav class=\"presets saved-reports\" aria-label=\"Saved reports\">$out</nav>")
+}
+
+/// One part of a saved report, over the same period and in the same currency as the others.
+fn App.shown_part(app: App, p: invoice.Preset, i: u64, whole: Shown) -> Shown {
+    let s = app.shown_books(Reporting.read(p.parts[i]))
+    Shown { part: "-$i", period: whole.period.clone(), currency: whole.currency.clone(), ..s }
+}
+
+fn App.saved_view(app: App, p: invoice.Preset, whole: Shown) -> str {
+    let key = place_in(p).key()
+    let out = "<header class=\"saved-head\"><div><h2>${esc(p.name)}</h2><p>${period_text(whole.period)}, in ${esc(whole.currency)}</p></div><div class=\"row-actions\">${button("outline xs", "preset.edit", key, "Rename")}${icon_button("ghost", "preset.drop", key, "trash", "Delete this report")}</div></header>"
+    for i in 0..p.parts.len() {
+        let s = app.shown_part(p, i, whole)
+        let open: str = "?${p.parts[i]}"
+        push_part(mut open, "period", if whole.period.is_empty() { "all" } else { whole.period })
+        push_part(mut open, "currency", whole.currency)
+        let up = when(i > 0, icon_button("ghost", "preset.up", "$key/$i", "arrow-up", "Move up"))
+        out.push("<div class=\"part\"><div class=\"part-actions\"><a class=\"button ghost xs\" href=\"/reports${esc(open)}\">Open by itself</a>$up${icon_button("ghost", "preset.cut", "$key/$i", "x", "Take out of this report")}</div>${app.report_view(s)}</div>")
+    }
+    out
+}
+
+/// Every part that has figures to export, each below its title.
+fn App.saved_csv(app: App, p: invoice.Preset) -> str {
+    let whole = app.shown_books(app.reporting.clone())
+    let out = ""
+    for i in 0..p.parts.len() {
+        let s = app.shown_part(p, i, whole)
+        let text = app.report_csv(s)
+        if text.is_empty() { continue }
+        out.push("${when(!out.is_empty(), "\r\n")}${invoice.cell("${report_title(s.how)}${when(!s.only.is_empty(), ". ${s.only_text()}")}")}\r\n$text")
+    }
+    out
+}
+
+fn report_title(r: Reporting) -> str {
+    if r.focus is .Some(f) { return f.name.clone() }
+    for (name, title) in TABS { if name == r.tab { return if r.by is .Some(d) && r.tab == "profit" { "$title by ${d.name()}" } else { title.clone() } } }
+    ""
+}
+
+/// Stores a saved report with other parts. It shows at once.
+fn App.change_parts(mut app: App, e: Event, act: |mut Vec<str>, u64| -> ()) {
+    let (place, i) = line_at(e.key) ?? { return }
+    if app.is_moving(place.key()) { return }
+    let p = (app.library.presets.find(place) ?? { return }).to_owned()
+    if i >= p.parts.len() { return }
+    act(mut p.parts, i)
+    if p.parts.is_empty() {
+        app.prompt.dialog = .DropPreset(move place)
+        return
+    }
+    let from = p.revision.clone()
+    p.revision = e.id.clone()
+    p.updated_at = e.now
+    app.library.presets.put(p, mut app.commands)
+    app.commands.push(save_kept(PRESETS, p, .Some(from)).then("preset.changed", place.key()))
+}
+
+/// The main button of the dialog in which one is written.
+fn App.save_preset(mut app: App, d: PresetDraft, e: Event) {
+    if d.saved && app.is_moving(place_in(d.was).key()) { return }
+    let (p, issues) = app.written_preset(d)
+    if !issues.is_empty() {
+        app.prompt.dialog = .EditPreset(PresetDraft { tried: true, ..d.clone() })
+        return
+    }
+    let from: Option<str> = if d.saved { .Some(p.revision.clone()) } else { .None }
+    p.revision = if d.saved { e.id.clone() } else { p.id.clone() }
+    if !d.saved { p.created_at = e.now }
+    p.updated_at = e.now
+    app.wait_for(save_kept(PRESETS, p, from).then("preset.saved", ""))
+}
+
+fn App.keep_report(mut app: App, name: str, into: str, e: Event) {
+    // An address without any settings means the first report.
+    let (_, query) = split_address(app.reporting.query())
+    let part: str = if query.is_empty() { "show=trends" } else { query }
+    if place_of(into) is .Some(place) {
+        if app.is_moving(into) { return }
+        let p = (app.library.presets.find(place) ?? { return }).to_owned()
+        let from = p.revision.clone()
+        p.parts.push(part)
+        p.revision = e.id.clone()
+        p.updated_at = e.now
+        return app.wait_for(save_kept(PRESETS, p, .Some(from)).then("preset.saved", "open"))
+    }
+    let clean = name.trim()
+    if clean.is_empty() || std.slice.any(app.library.presets_of(.Report), { p => std.text.lower(p.name) == std.text.lower(clean) }) { return }
+    let p = invoice.Preset { id: e.id.clone(), revision: e.id.clone(), storage: app.library.target(), kind: .Report, name: clean.clone(), parts: [part], created_at: e.now, updated_at: e.now }
+    app.wait_for(save_kept(PRESETS, p, .None).then("preset.saved", "open"))
+}
+
+fn App.on_presets(mut app: App, e: Event) {
+    match e.name {
+        "preset.new" => {
+            let p = invoice.Preset { id: e.id.clone(), storage: app.library.target(), currency: app.usual_currency(), percent: true }
+            if e.key == "discount" { p.kind = .Discount } else if after(e.key, "item/") is .Some(rest) {
+                let parts = rest.splitn("/", 2)
+                if parts.len() == 2 && app.library.item(parts[1], parts[0]) is .Some(item) { p = invoice.Preset { name: item.name.clone(), description: item.description.clone(), amount: item.unit_price, currency: parts[0].clone(), ..p } }
+            }
+            app.prompt.dialog = .EditPreset(PresetDraft.of(p, false, app.point))
+        }
+        "preset.edit" => {
+            let place = place_of(e.key) ?? { return }
+            if app.library.presets.find(place) is .Some(p) { app.prompt.dialog = .EditPreset(PresetDraft.of(p, true, app.point)) }
+        }
+        "preset.field" => {
+            if app.prompt.busy { return }
+            if app.prompt.dialog is .EditPreset(d) {
+                let now = d.clone()
+                match e.key {
+                    "name" => { now.name = e.value.clone() }
+                    "description" => { now.description = e.value.clone() }
+                    "amount" => { now.amount = e.value.clone() }
+                    "percent" => {
+                        now.percent = e.value == "yes"
+                        if now.currency.is_empty() { now.currency = app.usual_currency() }
+                    }
+                    "currency" => { now.currency = e.value.clone() }
+                    _ => {}
+                }
+                app.prompt.dialog = .EditPreset(move now)
+            }
+        }
+        "preset.keep" => { app.prompt.dialog = .KeepReport(report_title(app.reporting), "") }
+        "preset.name" => { if app.prompt.dialog is .KeepReport(_, into) { app.prompt.dialog = .KeepReport(e.value.clone(), into.clone()) } }
+        "preset.into" => { if app.prompt.dialog is .KeepReport(name, _) { app.prompt.dialog = .KeepReport(name.clone(), e.value.clone()) } }
+        "preset.saved" => {
+            app.on_dropped(e, "Saved", "", "Could not save it")
+            // Another device may have changed it.
+            if !e.ok { return app.library.load_presets(mut app.commands) }
+            if e.read<invoice.Preset>() is .Some(p) {
+                if p.storage is .Server && app.library.user is .None { return }
+                app.library.presets.put(p, mut app.commands)
+                if e.key == "open" {
+                    app.reporting = Reporting { saved: place_in(p).key() }
+                }
+            }
+        }
+        "preset.changed" => {
+            if e.ok { return }
+            app.bad("Could not change the report", e.value)
+            app.library.load_presets(mut app.commands)
+        }
+        "preset.up" => app.change_parts(e) { parts, i =>
+            if i > 0 {
+                let up = parts[i].clone()
+                parts[i] = parts[i - 1].clone()
+                parts[i - 1] = move up
+            }
+        }
+        "preset.cut" => app.change_parts(e) { parts, i => let _ = parts.try_remove(i) }
+        "preset.drop" => {
+            if app.is_moving(e.key) { return }
+            if place_of(e.key) is .Some(place) { app.prompt.dialog = .DropPreset(place.clone()) }
+        }
+        "preset.deleted" => {
+            app.on_dropped(e, "Deleted", "", "Could not delete it")
+            if !e.ok { return }
+            if place_of(e.key) is .Some(place) { app.library.presets.drop(place, mut app.commands) }
+            if app.reporting.saved == e.key { app.reporting.saved = "" }
+        }
+        "preset.use" => {
+            let place = place_of(e.key) ?? { return }
+            let p = (app.library.presets.find(place) ?? { return }).to_owned()
+            app.change_form("0") { form => form.add_discount(p) }
+        }
+        "preset.move" => { if app.library.syncs() { app.library.presets.move_all(mut app.commands) } }
+        "preset.moved" | "preset.cleared" => app.library.presets.on_moved(e, mut app.commands)
+        _ => {}
+    }
+}

@@ -1,0 +1,79 @@
+namespace invoice
+
+/// What a statement says in one period, in short: `Net sales 100, Net profit 100`.
+fn said(s: Statement, i: u64) -> str { std.text.join([("${r.name} ${r.amounts[i].normalize().to_str()}") for r in s.rows if !(r.weight is .Heading)], ", ") }
+
+fn figure(s: Statement, name: str, i: u64) -> decimal.Decimal { if s.row(name) is .Some(r) { r.amounts[i] } else { decimal.Decimal.ZERO } }
+
+fn wrote(id: str, day: str, lines: [(BookAccount, str, str)]) -> Adjustment {
+    Adjustment { id: id.clone(), date: day.clone(), title: id.clone(), currency: "USD", lines: [Line { account, label: label.clone(), amount: num(amount) } for (account, label, amount) in lines] }
+}
+
+/// A business with a bit of everything: opening balances, sales, stock, a laptop on a loan, wear and interest.
+fn business(basis: Basis) -> Books {
+    let sale = booked(.Invoice, [(.Tax, "VAT", "10")], [(.Paid, "2026-12-20", "60"), (.Paid, "2027-01-04", "")])
+    let back = booked(.Credit, [(.Tax, "VAT", "10")], [(.Refunded, "2027-02-03", "")])
+    back.id = "c"
+    back.invoice_fields.invoice_details.date = "2027-01-15"
+    let stock = Purchase { id: "p", vendor: "Mill", date: "2026-12-03", due_date: .Some("2026-12-31"), currency: "USD", lines: [Cost { category: "Cost of goods", amount: num("44"), tax: num("4") }] }
+    let rent = Purchase { id: "q", vendor: "Landlord", date: "2027-01-02", currency: "USD", lines: [Cost { category: "Rent", amount: num("30") }], events: [Event { id: "x", act: .Paid, day: "2027-01-02" }] }
+    Books.of([sale, back], [stock, rent], basis).adjusted([
+        wrote("open", "2026-11-01", [(.Bank, "", "500"), (.Assets, "Desk", "80"), (.Equity, "Opening balance", "-580")]),
+        wrote("laptop", "2026-12-05", [(.Assets, "Laptop", "200"), (.Debts, "Loan", "-150"), (.Bank, "", "-50")]),
+        wrote("van", "2026-12-06", [(.Assets, "Van", "900"), (.Debts, "Loan", "-900")]),
+        wrote("wear", "2026-12-31", [(.Expenses, "Depreciation", "20"), (.Assets, "Laptop", "-20")]),
+        wrote("interest", "2027-02-01", [(.Bank, "", "7"), (.Income, "Interest", "-7")]),
+    ])
+}
+
+test "the profit is what was sold less its cost, the expenses and the rest" {
+    let s = business(.Accrual).statement(.Profit, "USD", ["2026-12", "2027-01", "2027-02"], ["Cost of goods"])
+    assert said(s, 0) == "Sales 100, Net sales 100, Cost of goods 40, Total cost of sales 40, Gross profit 60, Depreciation 20, Rent 0, Total expenses 20, Interest 0, Total other income 0, Operating profit 40, Net profit 40"
+        || said(s, 0) == "Sales 100, Net sales 100, Cost of goods 40, Total cost of sales 40, Gross profit 60, Depreciation 20, Rent 0, Total expenses 20, Operating profit 40, Interest 0, Total other income 0, Net profit 40"
+    assert figure(s, "Net profit", 1).normalize().to_str() == "-130" && figure(s, "Net profit", 2).normalize().to_str() == "7"
+    assert (s.row("Net profit") ?? { return assert false }).total.normalize().to_str() == "-83"
+    // Without a cost of what was sold, that category is an expense like the others.
+    let plain = business(.Accrual).statement(.Profit, "USD", ["2026-12"], [])
+    assert plain.row("Gross profit") is .None && figure(plain, "Total expenses", 0).normalize().to_str() == "60"
+}
+
+test "every statement agrees with the books and with the others, in any period" {
+    let groups: [[str]] = [["2026-10", "2026-11", "2026-12", "2027-01", "2027-02"], ["2026", "2027"], [""]]
+    for basis in [Basis.Accrual, Basis.Cash] {
+        let b = business(basis)
+        for periods in groups {
+            let profit = b.statement(.Profit, "USD", periods, ["Cost of goods"])
+            let balance = b.statement(.Balance, "USD", periods, [])
+            let cash = b.statement(.Cash, "USD", periods, [])
+            for i in 0..periods.len() {
+                assert figure(balance, "Total assets", i) == figure(balance, "Liabilities and equity", i)
+                assert figure(profit, "Net profit", i) == figure(cash, "Net profit", i)
+                assert figure(cash, "Cash at the end", i) == figure(balance, "Bank", i)
+                assert sum(figure(cash, "Cash at the start", i), figure(cash, "Change in cash", i)) == figure(cash, "Cash at the end", i)
+                if i > 0 { assert figure(cash, "Cash at the start", i) == figure(cash, "Cash at the end", i - 1) }
+            }
+        }
+    }
+}
+
+test "profit of an earlier year moves to its own row, and nothing moves for what wasn't paid" {
+    let b = business(.Accrual)
+    let s = b.statement(.Balance, "USD", ["2026-12", "2027-01"], [])
+    assert figure(s, "Profit this year", 0).normalize().to_str() == "40" && figure(s, "Profit of earlier years", 0).is_zero()
+    assert figure(s, "Profit this year", 1).normalize().to_str() == "-130" && figure(s, "Profit of earlier years", 1).normalize().to_str() == "40"
+    // The van was bought with a loan that went straight to its seller, and wear is no payment.
+    let c = b.statement(.Cash, "USD", ["2026-12"], [])
+    assert c.row("Van") is .None && figure(c, "Laptop", 0).normalize().to_str() == "-200" && figure(c, "Loan", 0).normalize().to_str() == "150"
+    assert figure(c, "Costs without a payment, such as depreciation", 0).normalize().to_str() == "20"
+}
+
+test "periods side by side end with the one that's chosen" {
+    assert periods_ending("2027-01", 3) == ["2026-11", "2026-12", "2027-01"] && periods_ending("2027", 2) == ["2026", "2027"] && periods_ending("", 3) == [""]
+    assert months_of_year("2026").len() == 12 && months_of_year("2026")[0] == "2026-01"
+    assert Books.new().statement(.Balance, "USD", ["2026-12"], []).rows.is_empty()
+}
+
+test "a statement goes to a spreadsheet with its total" {
+    let b = Books.of([booked(.Invoice, [], [])], [], .Accrual)
+    assert b.statement(.Profit, "USD", ["2026-11", "2026-12"], []).csv() == "Account,2026-11,2026-12,Total,Currency\r\nSales,,,,USD\r\nSales,0.00,100.00,100.00,USD\r\nNet sales,0.00,100.00,100.00,USD\r\nNet profit,0.00,100.00,100.00,USD\r\n"
+}

@@ -1,0 +1,147 @@
+namespace web
+
+fn preset(id: str, kind: invoice.PresetKind, name: str, amount: str) -> invoice.Preset {
+    let p = invoice.Preset { id: id.clone(), storage: .Local, kind, name: name.clone(), created_at: 1, revision: "r" }
+    match kind {
+        .Product => {
+            p.amount = dec(amount)
+            p.currency = "USD"
+        }
+        .Discount => {
+            p.amount = dec(amount)
+            p.percent = true
+        }
+        .Report => { p.parts = [x.clone() for x in std.text.split(amount, " ")] }
+    }
+    p
+}
+
+fn keeping(path: str, rows: [invoice.Preset]) -> App {
+    let app = reporting("/dashboard")
+    tell(mut app, "presets", "local", std.text.join([std.json.encode(p) for p in rows], "\n"))
+    tell(mut app, "go", path, "")
+    app
+}
+
+@derive(std.Json)
+struct SentPreset { from: Option<str>, record: invoice.Preset }
+
+fn sent_preset(app: App) -> SentPreset fails { std.json.Bad } { std.json.decode<SentPreset>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
+
+test "a product is added, edited and deleted" {
+    let app = keeping("/settings/products", [])
+    tell(mut app, "preset.new", "product", "")
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "db.save") is .None && app.view().contains("Enter a name") && app.view().contains("Enter a price")
+    tell(mut app, "preset.field", "name", "Day of work")
+    tell(mut app, "preset.field", "amount", "1,250.50")
+    tell(mut app, "confirm", "", "")
+    let s = sent_preset(app)?
+    assert s.from is .None && s.record.name == "Day of work" && s.record.amount == dec("1250.5") && s.record.currency == "USD" && s.record.kind is .Product
+    tell(mut app, "preset.saved", "", std.json.encode(s.record))
+    assert app.view().contains("Day of work") && app.view().contains("1,250.50") && app.prompt.dialog is .None
+    // Another with its name would never be found.
+    app.handle(Event { name: "preset.new", key: "product", now: 1000, today: "2026-12-24", id: "other" })
+    tell(mut app, "preset.field", "name", "day of work")
+    assert app.view().contains("You have one with this name already")
+    tell(mut app, "close", "", "")
+    let key = "local/${s.record.id}"
+    tell(mut app, "preset.edit", key, "")
+    tell(mut app, "preset.field", "amount", "900")
+    tell(mut app, "confirm", "", "")
+    let again = sent_preset(app)?
+    assert again.from == .Some(s.record.revision) && again.record.id == s.record.id && again.record.amount == dec("900")
+    tell(mut app, "preset.saved", "", std.json.encode(again.record))
+    tell(mut app, "preset.drop", key, "")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "db.delete") ?? { return assert false }).key == "inv_presets"
+    tell(mut app, "preset.deleted", key, "")
+    assert app.library.presets.all().is_empty()
+}
+
+test "a product fills in a line, and a discount is added with one click" {
+    let app = keeping("/create/invoice", [preset("d", .Product, "Day of work", "900"), preset("l", .Discount, "Loyal client", "10")])
+    tell(mut app, "field", "invoiceDetails.currency", "USD")
+    tell(mut app, "field", "items.0.name", "Day of work")
+    let form = app.editor.form ?? { return assert false }
+    assert form.lines[0].price == "900" && form.invoice.items[0].unit_price == dec("900")
+    assert app.view().contains("Loyal client 10%") && app.view().contains("<option value=\"Day of work\">")
+    let before = form.invoice.invoice_details.billing_details.len()
+    tell(mut app, "preset.use", "local/l", "")
+    let form = app.editor.form ?? { return assert false }
+    let rates = form.invoice.invoice_details.billing_details
+    assert rates.len() == before + 1 && form.rates.len() == rates.len() && rates[before].role is .Discount && rates[before].label == "Loyal client" && (form.whole().total()?) == dec("810")
+    assert !app.view().contains("Loyal client 10%")
+    // A price in another currency isn't one.
+    tell(mut app, "field", "items.0.name", "")
+    tell(mut app, "field", "invoiceDetails.currency", "EUR")
+    tell(mut app, "field", "items.0.name", "Day of work")
+    assert (app.editor.form ?? { return assert false }).lines[0].price.is_empty()
+}
+
+test "a report is saved with its settings, joined by another, and shown for any month" {
+    let app = keeping("/reports?show=profit&period=2026-12&span=1", [])
+    tell(mut app, "preset.keep", "", "")
+    assert app.view().contains("value=\"Profit and loss\"")
+    tell(mut app, "preset.name", "", "Board pack")
+    tell(mut app, "confirm", "", "")
+    let s = sent_preset(app)?
+    assert s.record.kind is .Report && s.record.parts == ["show=profit&span=1"]
+    tell(mut app, "preset.saved", "open", std.json.encode(s.record))
+    let key = "local/${s.record.id}"
+    assert app.reporting.saved == key && app.view().contains("Board pack") && app.view().contains("id=\"statement-0\"") && app.address().contains("saved=")
+    tell(mut app, "reports.tab", "", "owed")
+    assert app.reporting.saved.is_empty()
+    tell(mut app, "preset.keep", "", "")
+    tell(mut app, "preset.into", "", key)
+    tell(mut app, "confirm", "", "")
+    let two = sent_preset(app)?
+    assert two.from == .Some(s.record.revision) && two.record.parts.len() == 2 && two.record.name == "Board pack"
+    tell(mut app, "preset.saved", "open", std.json.encode(two.record))
+    let page = app.view()
+    assert page.contains("id=\"statement-0\"") && page.contains("id=\"aging-1\"")
+    tell(mut app, "reports.export", "", "")
+    let file = asked(app, "text") ?? { return assert false }
+    assert file.tag.starts_with("board-pack-2026-12-usd") && file.value.starts_with("Profit and loss\r\n") && file.value.contains("\r\n\r\nOwed to you\r\n")
+    // The other month, with the same settings.
+    tell(mut app, "books.period", "", "2026-11")
+    assert app.view().contains("November 2026") && app.reporting.saved == key
+    tell(mut app, "preset.up", "$key/1", "")
+    let turned = sent_preset(app)?.record.parts.clone()
+    assert turned[0].contains("owed") && turned[1].contains("profit")
+    tell(mut app, "preset.cut", "$key/0", "")
+    assert sent_preset(app)?.record.parts.len() == 1
+    // Without its last part it's nothing.
+    tell(mut app, "preset.cut", "$key/0", "")
+    assert app.view().contains("Delete report?")
+}
+
+test "a saved report has the same figures as the report by itself" {
+    let parts: Vec<str> = ["show=profit&span=1", "show=balance&span=2", "show=cash&span=1", "show=items", "show=owing", "flow=spent&kind=Software", "show=trends"]
+    let whole = keeping("/reports?saved=local/b&period=2026-12", [preset("b", .Report, "All", std.text.join(parts, " "))])
+    let page = whole.view()
+    for i in 0..parts.len() {
+        let one = keeping("/reports?${parts[i]}&period=2026-12", [])
+        let table = one.report_view(one.shown_books(one.reporting.clone()))
+        let at = table.find("<tbody>") ?? { continue }
+        let end = table.find("</tbody>") ?? { return assert false }
+        assert page.contains(table[at..end])
+    }
+    assert !page.contains("reports.earned") && !page.contains("reports.page")
+    assert keeping("/reports?saved=local/none", []).view().contains("Report not found")
+}
+
+test "what's only in this browser moves to the account" {
+    let app = started("/settings/products", true)
+    tell(mut app, "presets", "local", std.json.encode(preset("d", .Product, "Day", "900")))
+    assert app.view().contains("only in this browser")
+    tell(mut app, "preset.move", "", "")
+    let ask = asked(app, "http") ?? { return assert false }
+    assert ask.key == "PUT /api/presets/d" && ask.value.starts_with("{\"preset\":{") && ask.then == "preset.moved"
+}
+
+test "who logs out leaves no client's name behind" {
+    let app = started("/reports?flow=earned&party=Orbit&period=2026-12", true)
+    tell(mut app, "signed-out", "", "")
+    assert app.reporting.focus is .None && app.address() != "/reports?flow=earned&party=Orbit&period=2026-12"
+}

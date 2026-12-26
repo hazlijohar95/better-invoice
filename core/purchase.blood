@@ -14,6 +14,8 @@ pub struct Cost {
     pub tax: decimal.Decimal = decimal.Decimal.ZERO
     /// Whether the category was worked out by `Sorter`, and nobody has chosen one.
     pub guessed: bool = false
+    pub department: str = ""
+    pub location: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -79,6 +81,8 @@ pub fn Purchase.clean(move p: Purchase) -> Purchase {
         l.category = same_category(one_line(l.category, MAX_NAME), EXPENSES)
         l.description = one_line(l.description, MAX_NAME)
         if l.category.is_empty() { l.guessed = false }
+        l.department = one_line(l.department, MAX_NAME)
+        l.location = one_line(l.location, MAX_NAME)
     }
     p
 }
@@ -145,7 +149,7 @@ pub fn Purchase.add_event(mut p: Purchase, e: Event) -> bool {
 
 /// Whether what's written on it has all of these words, as `search_words` gives them.
 pub fn Purchase.has_words(p: Purchase, words: [str]) -> bool {
-    let text = std.text.lower("${p.vendor} ${p.number} ${p.note} ${std.text.join(["${l.category} ${l.description}" for l in p.lines], " ")}")
+    let text = std.text.lower("${p.vendor} ${p.number} ${p.note} ${std.text.join(["${l.category} ${l.description} ${l.department} ${l.location}" for l in p.lines], " ")}")
     std.slice.all(words, { word => text.contains(word) })
 }
 

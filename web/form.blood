@@ -316,6 +316,8 @@ pub fn Form.set(mut form: Form, path: str, value: str) {
         "invoiceDetails.date" => { form.invoice.invoice_details.date = value.clone() }
         "invoiceDetails.dueDate" => { form.invoice.invoice_details.due_date = filled(value) }
         "invoiceDetails.pricesIncludeTax" => { form.invoice.invoice_details.prices_include_tax = value == "yes" }
+        "invoiceDetails.department" => { form.invoice.invoice_details.department = value.clone() }
+        "invoiceDetails.location" => { form.invoice.invoice_details.location = value.clone() }
         "invoiceDetails.paymentTerms" => { form.invoice.invoice_details.payment_terms = value.clone() }
         "invoiceDetails.theme.baseColor" => { form.invoice.invoice_details.theme.base_color = value.clone() }
         "invoiceDetails.theme.mode" => { form.invoice.invoice_details.theme.mode = if value == "dark" { .Dark } else { .Light } }

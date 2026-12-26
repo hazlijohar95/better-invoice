@@ -1,5 +1,5 @@
-/// The purchases, or the adjustments, that are kept in this browser and in the account: loading them, showing
-/// what changed, and moving this browser's to the account. Both work the same way.
+/// The purchases, the adjustments, the bank statements or the presets that are kept in this browser and in the account: loading them, showing
+/// what changed, and moving this browser's to the account. All work the same way.
 namespace web
 
 pub struct Kept<T> {
@@ -140,11 +140,11 @@ fn Kept.move_all<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut o
     k.move_next(mut out)
 }
 
-/// Whether a purchase or an adjustment, like `local/9f2c`, is on its way to the account, and says so. What's
+/// Whether one of these, like `local/9f2c`, is on its way to the account, and says so. What's
 /// changed here meanwhile would be lost.
 fn App.is_moving(mut app: App, key: str) -> bool {
     let place = place_of(key) ?? { return false }
-    let found = place.storage is .Local && (app.library.purchases.moving.contains(place.id) || app.library.adjustments.moving.contains(place.id))
+    let found = place.storage is .Local && (app.library.purchases.moving.contains(place.id) || app.library.adjustments.moving.contains(place.id) || app.library.statements.moving.contains(place.id) || app.library.presets.moving.contains(place.id))
     if found { app.bad("Moving to your account", "Try again in a moment.") }
     found
 }

@@ -85,11 +85,23 @@ fn Drifts.count(mut d: Drifts, about: Subject, lines: [Line], plus: bool) {
     }
     for l in lines {
         let amount = if plus { l.amount } else { l.amount.neg() }
-        match d.list[at].lines.find_index({ o => o.account == l.account && o.label == l.label }) {
+        match d.list[at].lines.find_index({ o => o.is_like(l) }) {
             .Some(i) => { d.list[at].lines[i].amount = sum(d.list[at].lines[i].amount, amount) }
-            .None => d.list[at].lines.push(Line { account: l.account, label: l.label.clone(), amount })
+            .None => d.list[at].lines.push(Line { amount, ..l.clone() })
         }
     }
+}
+
+/// Without what only went from one department or location to another. A closed month keeps the ones it had, since no
+/// figure of it is wrong.
+fn without_moves(lines: [Line]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in lines {
+        let net = decimal.Decimal.ZERO
+        for o in lines { if o.account == l.account && o.label == l.label { net = sum(net, o.amount) } }
+        if !net.is_zero() { out.push(l.clone()) }
+    }
+    out
 }
 
 /// These books with the closed months as they were, and what has changed in those since as corrections in
@@ -131,7 +143,7 @@ pub fn Books.keep(move b: Books, closings: [Closing], basis: Basis) -> Books {
         out.postings.push(p)
     }
     for d in drifts.list {
-        let lines = debits_first(d.lines)
+        let lines = debits_first(without_moves(d.lines))
         if lines.is_empty() { continue }
         let closed = if d.about.storage is .Local { here.clone() } else { account.clone() }
         out.postings.push(Posting { id: "${document_id(d.about)}/correction:$closed:${d.about.currency}", day: "${month_after(closed)}-01", cause: .Corrected, about: d.about.clone(), lines: move lines })

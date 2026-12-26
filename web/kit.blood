@@ -1,7 +1,7 @@
 /// The pieces every screen is made of. Text that people wrote goes through `esc`.
 ///
 /// The page turns these attributes into events: `data-on` on a click, `data-input` on typing or
-/// choosing, `data-commit` on leaving a field that changed, `data-file` and `data-files` on picking files,
+/// choosing, `data-commit` on leaving a field that changed, `data-file` and `data-files` on picking files, `data-text` on picking one to read as text,
 /// `data-submit` on a form.
 namespace web
 

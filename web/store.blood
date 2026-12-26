@@ -6,6 +6,8 @@ namespace web
 const INVOICES: str = "inv_invoices"
 const PURCHASES: str = "inv_purchases"
 const ADJUSTMENTS: str = "inv_adjustments"
+const STATEMENTS: str = "inv_statements"
+const PRESETS: str = "inv_presets"
 const CLOSINGS: str = "inv_closings"
 const IMAGES: str = "inv_images"
 const DEFAULTS: str = "inv_default_details"
@@ -118,7 +120,7 @@ fn copy_to_account(r: invoice.Record) -> Command {
     }))
 }
 
-/// Purchases and adjustments, whichever `store` has. `purchases`, and the word for one of them.
+/// Purchases, adjustments, bank statements and presets, whichever `store` has. `purchases`, and the word for one of them.
 fn name_of(store: str) -> str { store["inv_".len()..].clone() }
 
 fn noun_of(store: str) -> str { store["inv_".len()..store.len() - 1].clone() }

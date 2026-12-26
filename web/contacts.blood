@@ -1,0 +1,123 @@
+/// Everyone that invoices and expenses name, with what they come to. Nobody keeps this list: it follows from the
+/// books, so a name shows up with its first document.
+namespace web
+
+pub struct Contacts {
+    /// `clients` or `vendors`.
+    pub tab: str = "clients"
+    pub text: str = ""
+    pub page: u64 = 0
+}
+
+struct Contact {
+    name: str
+    /// What was billed to them or bought from them in the last twelve months, and in all.
+    year: decimal.Decimal
+    all: decimal.Decimal
+    owed: decimal.Decimal
+    count: u64
+    first: str
+    last: str
+    /// What most of it was for.
+    kinds: Vec<invoice.Share>
+}
+
+fn App.contacts_address(app: App) -> str {
+    let query: str = ""
+    if app.contacts.tab != "clients" { push_part(mut query, "show", app.contacts.tab) }
+    push_part(mut query, "text", app.contacts.text)
+    push_part(mut query, "currency", app.currency)
+    "/contacts$query"
+}
+
+fn App.read_contacts(mut app: App, query: str) {
+    app.contacts = Contacts { tab: if (std.url.query_param(query, "show") ?? "") == "vendors" { "vendors" } else { "clients" }, text: std.url.query_param(query, "text") ?? "" }
+    app.currency = std.url.query_param(query, "currency") ?? ""
+}
+
+fn App.on_contacts(mut app: App, e: Event) {
+    app.contacts.page = 0
+    match e.name {
+        "contacts.tab" => { app.contacts.tab = if e.value == "vendors" { "vendors" } else { "clients" } }
+        "contacts.text" => { app.contacts.text = e.value.clone() }
+        "contacts.page" => { app.contacts.page = std.num.parse_u64(e.key) ?? 0 }
+        _ => {}
+    }
+}
+
+/// Those in one currency, the one with the most in the last twelve months first.
+fn App.contacts_in(app: App, b: invoice.Books, currency: str, vendors: bool) -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    let window = invoice.months_ending(app.today, 12)
+    if window.is_empty() { return out }
+    for p in b.postings {
+        if p.about.currency != currency || p.about.kind is .Adjustment || (p.about.kind is .Purchase) != vendors { continue }
+        let i = out.find_index({ c => invoice.same_party(c.name, p.about.party) }) ?? out.len()
+        if i == out.len() { out.push(Contact { name: p.about.party.clone(), year: decimal.Decimal.ZERO, all: decimal.Decimal.ZERO, owed: decimal.Decimal.ZERO, count: 0, first: p.day.clone(), last: p.day.clone(), kinds: [] }) }
+        // They're oldest first.
+        out[i].last = p.day.clone()
+        if p.cause is .Issued { out[i].count += 1 }
+        let recent = !(std.text.cmp(p.day[0..7], window[0]) is .Less) && !(std.text.cmp(p.day, app.today) is .Greater)
+        for l in p.lines {
+            if l.account is .Receivable || l.account is .Payable {
+                out[i].owed = out[i].owed.saturating_add(if vendors { l.amount.neg() } else { l.amount })
+                continue
+            }
+            if !l.account.is_result() { continue }
+            let amount = if vendors { l.amount } else { l.amount.neg() }
+            out[i].all = out[i].all.saturating_add(amount)
+            if recent { out[i].year = out[i].year.saturating_add(amount) }
+            if vendors && l.account is .Expenses {
+                match out[i].kinds.find_index({ k => k.name == l.label }) {
+                    .Some(k) => { out[i].kinds[k].amount = out[i].kinds[k].amount.saturating_add(amount) }
+                    .None => out[i].kinds.push(invoice.Share { name: l.label.clone(), amount })
+                }
+            }
+        }
+    }
+    for c in mut out { c.kinds.sort_by { x, y => decimal.Decimal.cmp(y.amount, x.amount) } }
+    out.sort_by { x, y =>
+        let by_year = decimal.Decimal.cmp(y.year, x.year)
+        if by_year is .Equal { std.text.cmp(std.text.lower(x.name), std.text.lower(y.name)) } else { by_year }
+    }
+    out
+}
+
+fn App.contacts_view(app: App) -> str {
+    let out = "<div class=\"page-body contacts\">"
+    let trouble = app.books_trouble()
+    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
+    if !app.library.books_settled() { return "$out${bones("Loading your contacts…")}</div>" }
+    let b = app.books(.Accrual)
+    let currency = app.books_currency(b)
+    let vendors = app.contacts.tab == "vendors"
+    let currencies = ""
+    for c in b.currencies { currencies.push(option(c, c, currency)) }
+    out.push("<div class=\"dash-controls\">${segments("contacts.tab", "Who", [("clients", "Clients"), ("vendors", "Vendors")], app.contacts.tab)}<span></span><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\">${when(b.currencies.len() > 1, picker("currency", "", "Currency", currencies))}</div>")
+    let all = app.contacts_in(b, currency, vendors)
+    if all.is_empty() {
+        out.push(if vendors { blank(vault_art(), "No vendors yet", "Whoever you buy from shows up here with your first expense.", "<a class=\"button\" href=\"/expenses/new\">Add expense</a>") } else { blank(figures_art(), "No clients yet", "Whoever you bill shows up here with your first invoice.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>") })
+        return "$out</div>"
+    }
+    let (fresh, active, owed) = (0u64, 0u64, decimal.Decimal.ZERO)
+    let month = app.today[0..7].clone()
+    for c in all {
+        if c.first.starts_with(month) { fresh += 1 }
+        if !c.year.is_zero() { active += 1 }
+        owed = owed.saturating_add(c.owed)
+    }
+    out.push("<dl class=\"cards\"><div class=\"card\"><dt>Active in 12 months</dt><dd class=\"figure\">$active</dd><dd>of ${all.len()} in all</dd></div><div class=\"card\"><dt>New this month</dt><dd class=\"figure\">$fresh</dd></div><div class=\"card\"><dt>${if vendors { "You owe them" } else { "They owe you" }}</dt><dd class=\"figure\">${esc(invoice.format_money(currency, owed))}</dd><dd><a href=\"/reports?show=${if vendors { "owing" } else { "owed" }}&amp;period=all&amp;currency=${esc(currency)}\">See for how long</a></dd></div></dl>")
+    let words = invoice.search_words(app.contacts.text)
+    all.retain({ c => has_all(c.name, words) })
+    if all.is_empty() { return "$out${empty("Nobody matches “${esc(app.contacts.text)}”", "", "")}</div>" }
+    let (start, end) = page_of(all.len(), app.contacts.page)
+    let rows = ""
+    for i in start..end {
+        let c = all[i]
+        let what: str = if vendors { if c.kinds.is_empty() { "" } else { c.kinds[0].name.clone() } } else { plural(c.count, "document", "documents") }
+        let more = if vendors && c.kinds.len() > 1 { " and ${c.kinds.len() - 1} more" } else { "" }
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${focus_link(if vendors { .Spent } else { .Earned }, .Party, c.name, "", currency, "")}<small>${esc(what)}$more</small></th><td>${day_text(c.last)}</td><td class=\"number\">${esc(invoice.format_money(currency, c.year))}</td><td class=\"number\">${esc(invoice.format_money(currency, c.all))}</td><td class=\"number\">${statement_amount(currency, c.owed)}</td></tr>")
+    }
+    out.push("<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last activity</th><th scope=\"col\" class=\"number\">12 months</th><th scope=\"col\" class=\"number\">All time</th><th scope=\"col\" class=\"number\">${if vendors { "You owe" } else { "Owes you" }}</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, all.len())}<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div>")
+    out
+}

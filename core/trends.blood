@@ -1,0 +1,190 @@
+/// How things are going: what was earned and spent beside the month before and who that's from, and how long the
+/// money lasts. All of it is from the postings, like the statements.
+namespace invoice
+
+/// Which way money goes.
+@derive(Copy, Eq)
+pub enum Flow { Earned, Spent }
+
+/// What was earned or spent in one period, by what it was for and by who it was with. The largest first.
+@derive(Eq)
+pub struct Flows {
+    pub total: decimal.Decimal = decimal.Decimal.ZERO
+    pub kinds: Vec<Share> = []
+    pub parties: Vec<Share> = []
+}
+
+fn BookAccount.flow(a: BookAccount) -> Option<Flow> {
+    match a { .Sales | .Refunds | .Income => .Some(.Earned), .Expenses | .Returns => .Some(.Spent), _ => .None }
+}
+
+/// The name of what a line is for, as its owner knows it.
+fn Line.kind(l: Line) -> str { if l.label.is_empty() { l.account.name() } else { l.label.clone() } }
+
+pub fn Books.flows(b: Books, flow: Flow, currency: str, period: str) -> Flows {
+    let out = Flows {}
+    for p in b.postings {
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        for l in p.lines {
+            if l.account.flow() != .Some(flow) { continue }
+            let amount = if flow is .Earned { l.amount.neg() } else { l.amount }
+            out.total = sum(out.total, amount)
+            add_share(mut out.kinds, l.kind(), amount)
+            add_share(mut out.parties, p.about.party, amount)
+        }
+    }
+    largest_first(mut out.kinds)
+    largest_first(mut out.parties)
+    out
+}
+
+/// Who one kind of it was with, by the name that `flows` gives that kind.
+pub fn Books.parties_of(b: Books, flow: Flow, kind: str, currency: str, period: str) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for p in b.postings {
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        for l in p.lines { if l.account.flow() == .Some(flow) && l.kind() == kind { add_share(mut out, p.about.party, if flow is .Earned { l.amount.neg() } else { l.amount }) } }
+    }
+    largest_first(mut out)
+    out
+}
+
+/// What to look at more closely: one kind of thing, or whoever it was with.
+@derive(Copy, Eq)
+pub enum Side { Kind, Party }
+
+/// The same books with only what one kind or one party has to do with a flow. An entry keeps the lines that count, so
+/// what's left doesn't balance: it's for adding up with `flows`, `flow_by_month` and `moves`.
+pub fn Books.only(b: Books, flow: Flow, side: Side, name: str) -> Books {
+    let key = squeeze(name)
+    let out = Books.new()
+    for p in b.postings {
+        if side is .Party && squeeze(p.about.party) != key { continue }
+        let lines: Vec<Line> = [l.clone() for l in p.lines if l.account.flow() == .Some(flow) && (side is .Party || squeeze(l.kind()) == key)]
+        if !lines.is_empty() { out.postings.push(Posting { lines: move lines, ..p.clone() }) }
+    }
+    out
+}
+
+/// One entry, by its place in the books, and what it added to a flow.
+@derive(Copy, Eq)
+pub struct Moved { pub at: u64, pub amount: decimal.Decimal }
+
+/// Every entry that's part of a flow, newest first.
+pub fn Books.moves(b: Books, flow: Flow, currency: str, period: str) -> Vec<Moved> {
+    let out: Vec<Moved> = []
+    for n in 0..b.postings.len() {
+        let at = b.postings.len() - 1 - n
+        let p = b.postings[at]
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        let amount = decimal.Decimal.ZERO
+        for l in p.lines { if l.account.flow() == .Some(flow) { amount = sum(amount, if flow is .Earned { l.amount.neg() } else { l.amount }) } }
+        if !amount.is_zero() { out.push(Moved { at, amount }) }
+    }
+    out
+}
+
+/// What one party still owes, or is owed when the account is `Payable`.
+pub fn Books.open_with(b: Books, party: str, account: BookAccount, currency: str) -> decimal.Decimal {
+    let out = decimal.Decimal.ZERO
+    for p in b.postings {
+        if p.about.currency != currency || !same_party(p.about.party, party) { continue }
+        for l in p.lines { if l.account == account { out = sum(out, if account is .Payable { l.amount.neg() } else { l.amount }) } }
+    }
+    out
+}
+
+/// The same total for each of these months.
+pub fn Books.flow_by_month(b: Books, flow: Flow, currency: str, months: [str]) -> Vec<decimal.Decimal> {
+    let out = no_amounts(months.len())
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        let i = months.find_index({ m => p.is_in(m) }) ?? { continue }
+        for l in p.lines { if l.account.flow() == .Some(flow) { out[i] = sum(out[i], if flow is .Earned { l.amount.neg() } else { l.amount }) } }
+    }
+    out
+}
+
+/// What one thing came to, and what it did before.
+@derive(Eq)
+pub struct Shift { pub name: str, pub now: decimal.Decimal, pub before: decimal.Decimal }
+
+pub fn Shift.by(c: Shift) -> decimal.Decimal { c.now.saturating_sub(c.before) }
+
+/// What's different between two lists, the largest difference first whichever way it goes.
+pub fn shifts(now: [Share], before: [Share]) -> Vec<Shift> {
+    let out = [Shift { name: s.name.clone(), now: s.amount, before: decimal.Decimal.ZERO } for s in now]
+    for b in before {
+        match out.find_index({ c => squeeze(c.name) == squeeze(b.name) }) {
+            .Some(i) => { out[i].before = b.amount }
+            .None => out.push(Shift { name: b.name.clone(), now: decimal.Decimal.ZERO, before: b.amount })
+        }
+    }
+    out.retain({ c => !c.by().is_zero() })
+    out.sort_by { a, b =>
+        let by_size = decimal.Decimal.cmp(b.by().abs(), a.by().abs())
+        if by_size is .Equal { std.text.cmp(a.name, b.name) } else { by_size }
+    }
+    out
+}
+
+/// How much of a hundred it changed by, or None when there was nothing before to compare with.
+pub fn percent_change(now: decimal.Decimal, before: decimal.Decimal) -> Option<f64> {
+    if !before.is_positive() { return .None }
+    .Some((now.to_f64() - before.to_f64()) / before.to_f64() * 100.0)
+}
+
+/// The most months that the use of cash is averaged over.
+pub const BURN_MONTHS: u64 = 3
+
+/// What's in the bank, and how long it lasts.
+pub struct Cash {
+    pub held: decimal.Decimal
+    /// What running the business took from the bank in a month, on average over the last whole ones. Less than
+    /// zero when it brought money in.
+    pub burn: decimal.Decimal
+    /// How many months that's averaged over. Without a whole month there's nothing to go by.
+    pub months: u64
+    /// How many months the money lasts at that rate, or None when it isn't running out.
+    pub left: Option<f64>
+}
+
+/// Loans and what the owner puts in aren't counted in `burn`: they'd hide it.
+pub fn Books.cash(b: Books, currency: str, today: str) -> Cash {
+    let window = months_ending(today, BURN_MONTHS + 1)
+    let _ = window.pop() ?? ""
+    let first: str = ""
+    for p in b.postings {
+        if p.about.currency == currency {
+            first = p.month()
+            break
+        }
+    }
+    window.retain({ m => !first.is_empty() && !is_after(first, m) })
+    let held = decimal.Decimal.ZERO
+    for p in b.postings {
+        if p.about.currency != currency || std.text.cmp(p.day, today) is .Greater { continue }
+        for l in p.lines { if l.account is .Bank { held = sum(held, l.amount) } }
+    }
+    let used = decimal.Decimal.ZERO
+    if !window.is_empty() {
+        if b.statement(.Cash, currency, window, []).row(FROM_WORK) is .Some(r) { used = r.total.neg() }
+    }
+    let n = window.len()
+    let burn = if n == 0 { used } else { payable(used.checked_div(decimal.Decimal.from_i64_scale(n.to_i64(), 0) ?? used) ?? used, currency) ?? used }
+    let left: Option<f64> = if burn.is_positive() && !held.is_negative() { .Some(held.to_f64() / burn.to_f64()) } else { .None }
+    Cash { held, burn, months: n, left }
+}
+
+/// What the bank had at the end of each month.
+pub fn Books.cash_by_month(b: Books, currency: str, months: [str]) -> Vec<decimal.Decimal> {
+    let out = no_amounts(months.len())
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        for l in p.lines {
+            if !(l.account is .Bank) { continue }
+            for i in 0..months.len() { if !is_past(p.day, months[i]) { out[i] = sum(out[i], l.amount) } }
+        }
+    }
+    out
+}

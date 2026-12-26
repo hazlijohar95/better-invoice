@@ -122,11 +122,41 @@ fn App.close_dialog(app: App, month: str) -> str {
     let what = if months.is_empty() { month_text(month) } else { months_text(months) }
     let body = "<p>The figures of $what stay as they are now, in every currency and for both ways of counting. You can still change your invoices and expenses: the difference is posted in ${month_text(invoice.month_after(month))}, as a correction.</p>"
     if !b.findings.is_empty() { body.push(alert("warn", "${plural(b.findings.len(), "thing", "things")} to put right first", "Your books point ${if b.findings.len() == 1 { "it" } else { "them" }} out. What you put right after closing is a correction.")) }
+    body.push(app.bank_check(month))
     let elsewhere: u64 = 0
     let storage = app.library.target()
     for p in b.postings { if p.about.storage != storage && !(std.text.cmp(p.day[0..7], month) is .Greater) { elsewhere += 1 } }
     if storage is .Server && elsewhere > 0 { body.push(alert("warn", "Not everything is in your account", "${plural(elsewhere, "entry comes", "entries come")} from documents that are only in this browser, and won't be closed. Move those to your account first.")) }
     app.modal("Close ${month_text(month)}?", "", body, app.actions("", "Close ${month_text(month)}", true))
+}
+
+/// How many bank lines after one month and up to another aren't in the books, and the last day of each currency's
+/// statements that end before that other month does.
+fn App.bank_gaps(app: App, after: str, through: str) -> (u64, Vec<str>) {
+    let books = app.open_books(.Accrual)
+    let open: u64 = 0
+    let ends: Vec<str> = []
+    for code in app.bank_currencies() {
+        let statements = app.statements_in(code)
+        let r = invoice.reconcile(statements, books.movements(code))
+        for s in 0..statements.len() {
+            for i in 0..statements[s].lines.len() {
+                let m = statements[s].lines[i].day[0..7]
+                if r.ties[s][i] is .Nothing && std.text.cmp(m, after) is .Greater && !(std.text.cmp(m, through) is .Greater) { open += 1 }
+            }
+        }
+        if invoice.days_covered(statements) is .Some(days) && std.text.cmp(days.day[0..7], through) is .Less { ends.push(day_text(days.day)) }
+    }
+    (open, ends)
+}
+
+/// What the bank statements say is missing from the months up to this one, for those who keep them.
+fn App.bank_check(app: App, month: str) -> str {
+    let out = ""
+    let (open, ends) = app.bank_gaps(app.closed(), month)
+    if open > 0 { out.push(alert("warn", "${plural(open, "bank line isn't", "bank lines aren't")} in your books", "Sort ${if open == 1 { "it" } else { "them" }} out under Bank first, so that nothing is missing.")) }
+    if !ends.is_empty() { out.push(alert("", "Your bank statements end on ${ends[0]}", "Add the next one under Bank to check ${month_text(month)} too.")) }
+    out
 }
 
 fn App.reopen_dialog(app: App, month: str) -> str {

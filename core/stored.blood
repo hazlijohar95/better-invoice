@@ -1,4 +1,4 @@
-/// What's kept whole, in a browser or in an account: purchases and adjustments.
+/// What's kept whole, in a browser or in an account: purchases, adjustments, bank statements and presets.
 namespace invoice
 
 pub trait Stored {

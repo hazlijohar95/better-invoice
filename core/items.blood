@@ -1,0 +1,69 @@
+/// What was sold, by the lines of the invoices and credit notes.
+namespace invoice
+
+/// Everything sold under one name.
+@derive(Eq)
+pub struct SoldItem { pub name: str, pub quantity: decimal.Decimal, pub amount: decimal.Decimal }
+
+/// Whether two lines are for the same thing.
+pub fn same_item(a: str, b: str) -> bool { squeeze(a) == squeeze(b) }
+
+pub struct SoldItems {
+    /// The largest first.
+    pub items: Vec<SoldItem> = []
+    /// What the sales have that the lines don't: discounts, fees, tax that's in the prices, money that went back, and
+    /// what changed after a month was closed.
+    pub rest: decimal.Decimal = decimal.Decimal.ZERO
+    /// The same sales as in the profit and loss.
+    pub total: decimal.Decimal = decimal.Decimal.ZERO
+}
+
+/// `b` are the accrual books of these documents. An invoice counts on its date, and is taken off again when it's voided.
+pub fn Books.items_sold(b: Books, records: [view Record], currency: str, period: str) -> SoldItems {
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..records.len() { at.insert("${records[i].storage.name()}/${records[i].id}", i) }
+    let out = SoldItems {}
+    let places: std.Map<str, u64> = std.Map.new()
+    for p in b.postings {
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        for l in p.lines { if l.account is .Sales | .Refunds { out.total = sum(out.total, l.amount.neg()) } }
+        if !(p.about.kind is .Invoice | .Credit) || !(p.cause is .Issued | .Voided) { continue }
+        let r = records[at.get("${p.about.storage.name()}/${p.about.id}") ?? { continue }]
+        // Both of these take back what the other gives.
+        let less = (p.about.kind is .Credit) != (p.cause is .Voided)
+        for item in r.invoice_fields.items {
+            let full = (try item.total(currency)).ok() ?? { continue }
+            let (quantity, amount) = if less { (item.quantity.neg(), full.neg()) } else { (item.quantity, full) }
+            let key = squeeze(item.name)
+            match (try places.get(key)).ok() {
+                .Some(i) => {
+                    out.items[i].quantity = sum(out.items[i].quantity, quantity)
+                    out.items[i].amount = sum(out.items[i].amount, amount)
+                }
+                .None => {
+                    places.insert(key, out.items.len())
+                    out.items.push(SoldItem { name: item.name.trim(), quantity, amount })
+                }
+            }
+        }
+    }
+    let lines = decimal.Decimal.ZERO
+    for i in out.items { lines = sum(lines, i.amount) }
+    out.rest = out.total.saturating_sub(lines)
+    out.items.retain({ i => !(i.amount.is_zero() && i.quantity.is_zero()) })
+    out.items.sort_by { x, y =>
+        let by_amount = decimal.Decimal.cmp(y.amount, x.amount)
+        if by_amount is .Equal { std.text.cmp(x.name, y.name) } else { by_amount }
+    }
+    out
+}
+
+pub fn SoldItems.csv(s: SoldItems, currency: str) -> str {
+    let out = "Item,Quantity,Amount,Currency\r\n"
+    for i in s.items { out.push("${cell(i.name)},${i.quantity.normalize().to_str()},${plain_number(currency, i.amount)},${cell(currency)}\r\n") }
+    if !s.rest.is_zero() { out.push("$REST_OF_SALES,,${plain_number(currency, s.rest)},${cell(currency)}\r\n") }
+    out.push("Sales,,${plain_number(currency, s.total)},${cell(currency)}\r\n")
+    out
+}
+
+pub const REST_OF_SALES: str = "Discounts and other differences"

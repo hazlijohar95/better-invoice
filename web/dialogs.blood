@@ -40,6 +40,13 @@ pub enum Dialog {
     DropPurchase(Place)
     /// Deleting the adjustment at this place.
     DropAdjustment(Place)
+    /// Deleting the bank statement at this place.
+    DropStatement(Place)
+    /// Writing a product or a discount, or renaming a saved report.
+    EditPreset(PresetDraft)
+    /// Saving the open report: its name, and the saved one it's added to instead, or "".
+    KeepReport(str, str)
+    DropPreset(Place)
     /// Giving a category another name, and what's typed so far.
     Rename(str, str)
     /// Closing the books up to this month, and opening the last closed ones again.
@@ -272,6 +279,22 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .DropAdjustment(place) => {
             let ask = delete_kept(ADJUSTMENTS, place).then("adjustment.deleted", place.key())
+            app.wait_for(move ask)
+        }
+        .DropStatement(place) => {
+            let ask = delete_kept(STATEMENTS, place).then("statement.deleted", place.key())
+            app.wait_for(move ask)
+        }
+        .EditPreset(draft) => {
+            let draft = draft.clone()
+            app.save_preset(draft, e)
+        }
+        .KeepReport(name, into) => {
+            let (name, into) = (name.clone(), into.clone())
+            app.keep_report(name, into, e)
+        }
+        .DropPreset(place) => {
+            let ask = delete_kept(PRESETS, place).then("preset.deleted", place.key())
             app.wait_for(move ask)
         }
         .Rename(was, typed) => {

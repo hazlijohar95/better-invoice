@@ -1,5 +1,5 @@
 /// Clients and items from the saved invoices, so that nobody types the same address or price twice.
-/// There's no list of them to look after: what was billed last is what's offered.
+/// What was billed last is what's offered, unless it's a product with a price of its own (`presets.blood`).
 namespace web
 
 /// How many of each are offered while typing.
@@ -19,9 +19,10 @@ fn Library.client(lib: Library, name: str) -> Option<invoice.Client> {
     .None
 }
 
-/// What an item was the last time it was billed in this currency.
+/// What a product costs, or else what an item was the last time it was billed in this currency.
 fn Library.item(lib: Library, name: str, currency: str) -> Option<invoice.Item> {
     if name.is_empty() { return .None }
+    if lib.product(name, currency) is .Some(item) { return .Some(item.clone()) }
     for r in lib.latest() {
         if r.invoice_fields.invoice_details.currency != currency { continue }
         for item in r.invoice_fields.items { if item.name == name { return .Some(item.clone()) } }
@@ -101,6 +102,9 @@ fn App.known_names(app: App, currency: str) -> str {
     let items = ""
     let seen: Set<str> = Set.new()
     let seen_items: Set<str> = Set.new()
+    for p in app.library.presets_of(.Product) {
+        if p.currency == currency && seen_items.len() < OFFERED && seen_items.insert(p.name.clone()) { items.push("<option value=\"${esc(p.name)}\">${esc(invoice.format_price(currency, p.amount))}</option>") }
+    }
     for r in app.library.latest() {
         let c = r.invoice_fields.client_details
         if seen.len() < OFFERED && !c.name.is_empty() && seen.insert(c.name.clone()) {

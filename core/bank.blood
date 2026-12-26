@@ -1,0 +1,349 @@
+/// What the bank says, next to the books. A statement is kept as it was brought in. Which entry each of its lines
+/// belongs to is worked out each time, like the books themselves, so it can't be out of date. Only what
+/// someone chose is stored.
+namespace invoice
+
+@derive(Eq, std.Json)
+pub struct BankLine {
+    pub day: str
+    pub text: str = ""
+    /// More than zero for money that came in.
+    pub amount: decimal.Decimal
+    /// The entry that someone chose for it, `NO_ENTRY` when they said it has none, or "" to find it.
+    pub entry: str = ""
+}
+
+/// No entry has this id: a document's can't hold a slash.
+pub const NO_ENTRY: str = "/"
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct BankStatement {
+    pub id: str = ""
+    @std.Json(rename: "type")
+    pub storage: Storage = .Server
+    /// What its owner calls the account, such as `Current account`.
+    pub account: str = ""
+    pub currency: str = ""
+    /// What was in the account before the first line and after the last one, when that's known.
+    pub opening: Option<decimal.Decimal> = .None
+    pub closing: Option<decimal.Decimal> = .None
+    /// Oldest first.
+    pub lines: Vec<BankLine> = []
+    pub created_at: i64 = 0
+    pub updated_at: i64 = 0
+    /// Names the last edit. Saving from an older copy is refused.
+    pub revision: str = ""
+}
+
+/// A statement to be saved, new or changed.
+@derive(std.Json)
+pub struct SaveStatement {
+    pub statement: BankStatement
+    /// The revision it was changed from, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+}
+
+pub const MAX_BANK_LINES: u64 = 2_000
+
+/// The same statement as it's stored.
+pub fn BankStatement.clean(move s: BankStatement) -> BankStatement {
+    s.account = one_line(s.account, MAX_NAME)
+    s.currency = std.text.upper(s.currency.trim())
+    for l in mut s.lines { l.text = one_line(l.text, MAX_NAME) }
+    s.lines.sort_by { a, b => std.text.cmp(a.day, b.day) }
+    s
+}
+
+pub fn BankStatement.issues(s: BankStatement) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    need(mut out, s.account, "account", "Enter which account it's from")
+    check_currency(mut out, s.currency, "currency")
+    if s.lines.is_empty() { out.push(Issue { path: "lines", message: "There are no lines in it", missing: true }) }
+    if s.lines.len() > MAX_BANK_LINES {
+        out.push(Issue { path: "lines", message: "A statement can have $MAX_BANK_LINES lines at most. Split it into shorter periods" })
+        return out
+    }
+    require(mut out, s.opening.is_some() == s.closing.is_some(), "closing", "Give the balance at the start and at the end, or neither")
+    for i in 0..s.lines.len() {
+        let l = s.lines[i]
+        require(mut out, is_day(l.day), "lines.$i.day", "Write the day as YYYY-MM-DD")
+        let exact = payable(l.amount, s.currency) ?? decimal.Decimal.ZERO
+        require(mut out, !exact.is_zero() && exact == l.amount, "lines.$i.amount", "This isn't an amount in this currency")
+        require(mut out, l.entry.len() <= MAX_NAME, "lines.$i.entry", "This is too long")
+    }
+    out
+}
+
+pub fn BankStatement.first_day(s: BankStatement) -> str { if s.lines.is_empty() { "" } else { s.lines[0].day.clone() } }
+
+pub fn BankStatement.last_day(s: BankStatement) -> str { if s.lines.is_empty() { "" } else { s.lines[s.lines.len() - 1].day.clone() } }
+
+pub fn same_account(a: str, b: str) -> bool { std.text.lower(a.trim()) == std.text.lower(b.trim()) }
+
+impl Stored for BankStatement {
+    fn key(x: BankStatement) -> str { x.id.clone() }
+    fn kept_in(x: BankStatement) -> Storage { x.storage }
+    fn written(x: BankStatement) -> (str, i64) { (x.last_day(), x.created_at) }
+    fn moved_to(move x: BankStatement, storage: Storage) -> BankStatement { BankStatement { storage, ..x } }
+}
+
+// Which entry a line belongs to
+
+/// Money that moved in the books.
+pub struct Movement {
+    pub id: str
+    pub day: str
+    pub amount: decimal.Decimal
+    pub title: str
+    pub about: Subject
+    /// Whether it says what there was to start with, or what the owner put in or took out.
+    pub own: bool
+}
+
+/// What goes through the bank in one currency, oldest first.
+pub fn Books.movements(b: Books, currency: str) -> Vec<Movement> {
+    let out: Vec<Movement> = []
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        let amount = decimal.Decimal.ZERO
+        for l in p.lines { if l.account is .Bank { amount = sum(amount, l.amount) } }
+        if amount.is_zero() { continue }
+        out.push(Movement { id: p.id.clone(), day: p.day.clone(), amount, title: p.title(), about: p.about.clone(), own: p.about.kind is .Adjustment && std.slice.any(p.lines, { l => l.account is .Equity }) })
+    }
+    out
+}
+
+/// What a line of a statement belongs to.
+@derive(Copy, Eq)
+pub enum Tie {
+    Nothing
+    /// The movement at this place.
+    Entry(u64)
+    /// Money moved between two of the owner's accounts, which changes nothing in the books: the statement and
+    /// the line on the other side.
+    Between(u64, u64)
+}
+
+pub struct Reconciled {
+    pub movements: Vec<Movement>
+    /// For each line of each statement.
+    pub ties: Vec<Vec<Tie>>
+    /// Which of the movements are on a statement.
+    pub found: Vec<bool>
+}
+
+/// How many days a payment may be noted before or after the bank has it: more when the line names who it's with.
+const NEAR: i64 = 5
+const NEAR_NAMED: i64 = 14
+
+/// Days since some day long ago, to tell how far two are apart.
+pub fn day_number(day: str) -> i64 {
+    let at = (try std.time.parse_date(day)).ok() ?? { return 0 }
+    std.time.days_from_civil(at)
+}
+
+pub fn days_apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// Whether a line of a statement names this client or vendor. Banks cut names short and add numbers to them.
+pub fn names_party(text: str, party: str) -> bool {
+    let line = std.text.lower(text)
+    let words = vendor_key(party).split(" ")
+    std.slice.any(words, { w => !says_nothing(w) && line.contains(w) })
+}
+
+struct Pair { statement: u64, line: u64, movement: u64, named: bool, apart: i64 }
+
+fn amount_key(x: decimal.Decimal) -> str { x.normalize().to_str() }
+
+/// Finds the entry for each line. `statements` are all in the currency of `movements`. What someone chose goes first, then the
+/// nearest entry of the same amount, and after that money between two accounts.
+pub fn reconcile(statements: [view BankStatement], move movements: Vec<Movement>) -> Reconciled {
+    let ties: Vec<Vec<Tie>> = [[Tie.Nothing for _ in s.lines] for s in statements]
+    let found = [false for _ in movements]
+    let places: std.Map<str, Vec<u64>> = std.Map.new()
+    let days = [day_number(m.day) for m in movements]
+    for i in 0..movements.len() {
+        let key = amount_key(movements[i].amount)
+        let list = places.remove(key) ?? []
+        list.push(i)
+        places.insert(move key, move list)
+    }
+    for s in 0..statements.len() {
+        for i in 0..statements[s].lines.len() {
+            let l = statements[s].lines[i]
+            if l.entry.is_empty() || l.entry == NO_ENTRY { continue }
+            for at in places.lookup(amount_key(l.amount)) ?? [] {
+                if movements[at].id == l.entry && !found[at] {
+                    ties[s][i] = .Entry(at)
+                    found[at] = true
+                }
+            }
+        }
+    }
+    let pairs: Vec<Pair> = []
+    for s in 0..statements.len() {
+        for i in 0..statements[s].lines.len() {
+            let l = statements[s].lines[i]
+            if !(ties[s][i] is .Nothing) || l.entry == NO_ENTRY { continue }
+            let day = day_number(l.day)
+            for at in places.lookup(amount_key(l.amount)) ?? [] {
+                if found[at] { continue }
+                let apart = days_apart(days[at], day)
+                if apart > NEAR_NAMED { continue }
+                let named = names_party(l.text, movements[at].about.party)
+                if named || apart <= NEAR { pairs.push(Pair { statement: s, line: i, movement: at, named, apart }) }
+            }
+        }
+    }
+    pairs.sort_by { a, b => if a.named != b.named { if a.named { .Less } else { .Greater } } else if a.apart < b.apart { .Less } else if a.apart > b.apart { .Greater } else { .Equal } }
+    for p in pairs {
+        if found[p.movement] || !(ties[p.statement][p.line] is .Nothing) { continue }
+        ties[p.statement][p.line] = .Entry(p.movement)
+        found[p.movement] = true
+    }
+    tie_accounts(statements, mut ties)
+    Reconciled { movements: move movements, ties: move ties, found: move found }
+}
+
+/// Ties what left one account to what arrived in another.
+fn tie_accounts(statements: [view BankStatement], mut ties: Vec<Vec<Tie>>) {
+    // What came in and has nothing yet, by its amount.
+    let open: std.Map<str, Vec<(u64, u64)>> = std.Map.new()
+    for s in 0..statements.len() {
+        for i in 0..statements[s].lines.len() {
+            let l = statements[s].lines[i]
+            if !(ties[s][i] is .Nothing) || l.entry == NO_ENTRY || !l.amount.is_positive() { continue }
+            let key = amount_key(l.amount)
+            let list = open.remove(key) ?? []
+            list.push((s, i))
+            open.insert(move key, move list)
+        }
+    }
+    for s in 0..statements.len() {
+        for i in 0..statements[s].lines.len() {
+            let l = statements[s].lines[i]
+            if !(ties[s][i] is .Nothing) || l.entry == NO_ENTRY || !l.amount.is_negative() { continue }
+            let day = day_number(l.day)
+            let best: Option<(u64, u64)> = .None
+            let least = NEAR + 1
+            for (t, j) in open.lookup(amount_key(l.amount.neg())) ?? [] {
+                if !(ties[t][j] is .Nothing) || same_account(statements[t].account, statements[s].account) { continue }
+                let apart = days_apart(day_number(statements[t].lines[j].day), day)
+                if apart < least {
+                    least = apart
+                    best = .Some((t, j))
+                }
+            }
+            if best is .Some((t, j)) {
+                ties[s][i] = .Between(t, j)
+                ties[t][j] = .Between(s, i)
+            }
+        }
+    }
+}
+
+/// How many lines have nothing in the books.
+pub fn Reconciled.open_in(r: Reconciled, statement: u64) -> u64 {
+    let n: u64 = 0
+    for t in r.ties[statement] { if t is .Nothing { n += 1 } }
+    n
+}
+
+// Whether the two agree
+
+/// Why there's more or less at the bank than in the books on the last day that every account has a statement for.
+/// `bank` less `books` is what the five after it add up to.
+pub struct Comparison {
+    /// The first day on any statement, and the day that's compared.
+    pub from: str
+    pub day: str
+    pub bank: decimal.Decimal
+    pub books: decimal.Decimal
+    /// What the two were apart before the first line.
+    pub before: decimal.Decimal
+    /// Lines that aren't in the books, and entries that are on no statement, taken off.
+    pub lines: decimal.Decimal
+    pub entries: decimal.Decimal
+    /// What's in both, but on another side of the day.
+    pub timing: decimal.Decimal
+    /// What an account changed by between two of its statements.
+    pub gaps: decimal.Decimal
+}
+
+pub fn Comparison.difference(c: Comparison) -> decimal.Decimal { c.bank.saturating_sub(c.books) }
+
+/// Whether an entry should be on a statement and is on none. What someone started with is compared as a balance instead, so
+/// that isn't expected on the first day.
+pub fn Reconciled.is_missing(r: Reconciled, at: u64, days: Stretched) -> bool {
+    let m = r.movements[at]
+    !r.found[at] && !m.starts(days.from) && !(std.text.cmp(m.day, days.from) is .Less) && !(std.text.cmp(m.day, days.day) is .Greater)
+}
+
+fn Movement.starts(m: Movement, from: str) -> bool { m.own && m.day == from }
+
+struct BankAccount { name: str, statements: Vec<u64> }
+
+fn accounts_of(statements: [view BankStatement]) -> Vec<BankAccount> {
+    let out: Vec<BankAccount> = []
+    for s in 0..statements.len() {
+        if statements[s].lines.is_empty() { continue }
+        match out.find_index({ a => same_account(a.name, statements[s].account) }) {
+            .Some(i) => out[i].statements.push(s)
+            .None => out.push(BankAccount { name: statements[s].account.clone(), statements: [s] })
+        }
+    }
+    out
+}
+
+/// The first day on any statement, and the last one that every account has a statement for.
+pub struct Stretched { pub from: str, pub day: str }
+
+/// None when there's no day that all accounts have.
+pub fn days_covered(statements: [view BankStatement]) -> Option<Stretched> {
+    let (from, day) = ("", "")
+    for a in accounts_of(statements) {
+        let last = ""
+        for s in a.statements {
+            let first = statements[s].first_day()
+            if from.is_empty() || std.text.cmp(first, from) is .Less { from = move first }
+            if last.is_empty() || std.text.cmp(statements[s].last_day(), last) is .Greater { last = statements[s].last_day() }
+        }
+        if day.is_empty() || std.text.cmp(last, day) is .Less { day = move last }
+    }
+    if from.is_empty() || std.text.cmp(day, from) is .Less { .None } else { .Some(Stretched { from, day }) }
+}
+
+/// None when an account's balance isn't known.
+pub fn Reconciled.compare(r: Reconciled, statements: [view BankStatement]) -> Option<Comparison> {
+    let accounts = accounts_of(statements)
+    let Stretched { from, day } = days_covered(statements)?
+    let zero = decimal.Decimal.ZERO
+    let out = Comparison { from: move from, day: move day, bank: zero, books: zero, before: zero, lines: zero, entries: zero, timing: zero, gaps: zero }
+    for a in accounts {
+        let (first, last) = (a.statements[0], a.statements[0])
+        let all = zero
+        let later = zero
+        for s in a.statements {
+            let it = statements[s]
+            if std.text.cmp(it.first_day(), statements[first].first_day()) is .Less { first = s }
+            if std.text.cmp(it.last_day(), statements[last].last_day()) is .Greater { last = s }
+            for i in 0..it.lines.len() {
+                let l = it.lines[i]
+                all = sum(all, l.amount)
+                if std.text.cmp(l.day, out.day) is .Greater { later = sum(later, l.amount) } else if r.ties[s][i] is .Nothing { out.lines = sum(out.lines, l.amount) } else { out.timing = sum(out.timing, l.amount) }
+            }
+        }
+        let (opening, closing) = (statements[first].opening?, statements[last].closing?)
+        out.before = sum(out.before, opening)
+        out.gaps = sum(out.gaps, closing.saturating_sub(opening).saturating_sub(all))
+        out.bank = sum(out.bank, closing.saturating_sub(later))
+    }
+    for i in 0..r.movements.len() {
+        let m = r.movements[i]
+        if std.text.cmp(m.day, out.day) is .Greater { continue }
+        out.books = sum(out.books, m.amount)
+        if std.text.cmp(m.day, out.from) is .Less || (m.starts(out.from) && !r.found[i]) { out.before = out.before.saturating_sub(m.amount) } else if r.found[i] { out.timing = out.timing.saturating_sub(m.amount) } else { out.entries = out.entries.saturating_sub(m.amount) }
+    }
+    .Some(out)
+}

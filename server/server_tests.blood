@@ -24,6 +24,8 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0015_closings.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0016_adjustments.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0017_categories.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0018_statements.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0019_presets.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY); CREATE TABLE told (id TEXT)")?
 }
 

@@ -119,10 +119,10 @@ test "a spreadsheet gets plain numbers, and no formulas" {
     r.invoice_fields.items[0].unit_price = num("1234.5")
     r.invoice_fields.client_details.name = "=HYPERLINK(\"x\"), Ltd"
     let rows = [l.clone() for l in std.text.split(Books.of([r], [], .Accrual).csv("USD", "2026-12"), "\r\n")]
-    assert rows.len() == 6 && rows[0] == "Date,Entry,Description,Name,Number,Account,Debit,Credit,Currency"
+    assert rows.len() == 6 && rows[0] == "Date,Entry,Description,Name,Number,Account,Debit,Credit,Currency,Department,Location"
     let number = r.invoice_fields.short_number()
-    assert rows[1] == "2026-12-01,r,Invoice $number,\"'=HYPERLINK(\"\"x\"\"), Ltd\",$number,Accounts receivable,1234.50,,USD"
-    assert rows[2].ends_with(",Sales,,1234.50,USD") && rows[3].starts_with("2026-12-05,r/e0,Payment of $number,")
+    assert rows[1] == "2026-12-01,r,Invoice $number,\"'=HYPERLINK(\"\"x\"\"), Ltd\",$number,Accounts receivable,1234.50,,USD,,"
+    assert rows[2].ends_with(",Sales,,1234.50,USD,,") && rows[3].starts_with("2026-12-05,r/e0,Payment of $number,")
     // In a spreadsheet that splits at `;`, or at a line break.
     r.invoice_fields.client_details.name = "Acme;=1+1; \"@x\nA; B"
     assert Books.of([r], [], .Accrual).csv("USD", "").contains(",\"Acme;'=1+1; \"\"'@x A; B\",")

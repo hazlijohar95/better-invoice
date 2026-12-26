@@ -9,8 +9,13 @@ pub enum Route {
     /// What is still to be paid.
     Bills
     Expenses
+    /// What the bank says, next to the books.
+    Bank
     NewPurchase
     Purchase(Place)
+    /// The people and companies that invoices and expenses name.
+    Contacts
+    Reports
     Books
     NewAdjustment
     Adjustment(Place)
@@ -68,6 +73,9 @@ pub struct App {
     buying: Buying = Buying {}
     adjusting: Adjusting = Adjusting {}
     ledger: Ledger = Ledger {}
+    reporting: Reporting = Reporting {}
+    contacts: Contacts = Contacts {}
+    banking: Banking = Banking {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
     webhooks: Webhooks = Webhooks {}
@@ -105,6 +113,9 @@ fn route_of(address: str) -> Route {
         "/bills" => .Bills
         "/expenses" => .Expenses
         "/expenses/new" => .NewPurchase
+        "/bank" => .Bank
+        "/contacts" => .Contacts
+        "/reports" => .Reports
         "/books" => .Books
         "/books/adjustments/new" => .NewAdjustment
         "/vault" => .Vault
@@ -140,7 +151,7 @@ fn record_place(r: invoice.Record) -> Place { Place { storage: r.storage, id: r.
 fn App.go(mut app: App, path: str) { app.commands.push(Command { name: "go", key: path.clone() }) }
 
 /// Whether what's being written can be left: it's saved, or its draft can be kept.
-fn App.may_leave(app: App) -> bool { !app.buying.unsaved() && !app.adjusting.unsaved() && (!app.loose() || (!app.library.drafts_failed && app.draft_owner() is .Some(_))) }
+fn App.may_leave(app: App) -> bool { !app.buying.unsaved() && !app.adjusting.unsaved() && app.banking.file is .None && (!app.loose() || (!app.library.drafts_failed && app.draft_owner() is .Some(_))) }
 
 /// Goes to an address. What isn't saved stays behind as a draft, or it asks first where that can't be.
 fn App.visit(mut app: App, address: str, e: Event) {
@@ -173,6 +184,8 @@ fn App.load_local(mut app: App) {
     app.commands.push(list_invoices(.Local).then("local", ""))
     app.library.purchases.load(.Local, mut app.commands)
     app.library.adjustments.load(.Local, mut app.commands)
+    app.library.statements.load(.Local, mut app.commands)
+    app.library.presets.load(.Local, mut app.commands)
     app.library.closings.load(.Local, mut app.commands)
 }
 
@@ -231,6 +244,8 @@ fn App.handle(mut app: App, e: Event) {
             if app.library.user is .Some(_) {
                 app.library.purchases.load(.Server, mut app.commands)
                 app.library.adjustments.load(.Server, mut app.commands)
+                app.library.statements.load(.Server, mut app.commands)
+                app.library.presets.load(.Server, mut app.commands)
                 app.library.closings.load(.Server, mut app.commands)
             }
             app.load_papers()
@@ -287,6 +302,12 @@ fn App.handle(mut app: App, e: Event) {
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ if e.name.starts_with("purchase.") => app.on_purchases(e)
         _ if e.name.starts_with("adjustment.") => app.on_adjustments(e)
+        _ if e.name.starts_with("statement.") => app.on_statements(e)
+        _ if e.name.starts_with("preset.") => app.on_presets(e)
+        // A month in the dashboard's chart shows where its money came from and went.
+        "money.month" => app.visit("/reports?show=cash&period=${e.key}", e)
+        _ if e.name.starts_with("reports.") => app.on_reports(e)
+        _ if e.name.starts_with("contacts.") => app.on_contacts(e)
         _ if e.name.starts_with("books.") => app.on_books(e)
         _ if e.name.starts_with("search") => app.on_search(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_categories(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
@@ -318,7 +339,7 @@ fn App.handle(mut app: App, e: Event) {
 
 /// Keeps what's chosen on a screen in its address, so that a reload or going back shows the same.
 fn App.show_address(mut app: App) {
-    if !(app.route is .Dashboard | .Invoices | .Expenses | .Books) { return }
+    if !(app.route is .Dashboard | .Invoices | .Expenses | .Bank | .Contacts | .Reports | .Books) { return }
     let now = app.address()
     if now == app.at { return }
     app.commands.push(Command { name: "replace", key: now.clone() })
@@ -363,6 +384,10 @@ fn App.forget(mut app: App, storage: invoice.Storage) {
 fn App.forget_account(mut app: App) {
     app.library.forget(.Server)
     app.forget_sorting()
+    // These can name a client, or hold a statement that isn't saved.
+    app.reporting = Reporting {}
+    app.contacts = Contacts {}
+    app.banking = Banking {}
     app.keys = Keys {}
     app.webhooks = Webhooks {}
     app.apps = Apps {}
@@ -384,6 +409,9 @@ fn App.arrive(mut app: App, address: str) {
                 app.page = 0
             }
             .Expenses => app.read_expenses(query)
+            .Bank => { app.currency = std.url.query_param(query, "currency") ?? "" }
+            .Contacts => app.read_contacts(query)
+            .Reports => app.read_reports(query)
             .Books => app.read_ledger(query)
             _ => {}
         }
@@ -404,6 +432,7 @@ fn App.arrive(mut app: App, address: str) {
     if route is .NewAdjustment {
         app.adjusting.starter = std.url.query_param(query, "as") ?? ""
         app.adjusting.copy = std.url.query_param(query, "copy") ?? ""
+        app.adjusting.given = Given.read(query)
     }
     app.open(route)
 }

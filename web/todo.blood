@@ -1,0 +1,48 @@
+/// What needs its owner, from everywhere in the app. Nobody keeps this list: something's on it for as long as it's
+/// true, so doing it is what takes it off.
+namespace web
+
+struct Task { late: bool = false, title: str, text: str, to: str }
+
+fn App.tasks(app: App) -> Vec<Task> {
+    let out: Vec<Task> = []
+    let (late, soon, unsorted) = (0u64, 0u64, 0u64)
+    for p in app.library.purchases.all() {
+        if !app.is_closed(p) { for l in p.lines { if l.category.trim().is_empty() { unsorted += 1 } } }
+        if !app.is_owed(p) { continue }
+        match p.due(app.today) {
+            .Late => { late += 1 }
+            .Soon => { soon += 1 }
+            _ => {}
+        }
+    }
+    if late > 0 { out.push(Task { late: true, title: "${plural(late, "bill is", "bills are")} late", text: "Pay ${if late == 1 { "it" } else { "them" }}, or note the payment if you already have.", to: "/bills" }) }
+    let overdue: u64 = 0
+    for f in invoice.dashboard(app.library.records(), app.today, app.months, 5) { overdue += f.overdue_count }
+    if overdue > 0 { out.push(Task { late: true, title: "${plural(overdue, "invoice is", "invoices are")} overdue", text: "Remind the ${if overdue == 1 { "client" } else { "clients" }}, or note the payment.", to: "/invoices?status=overdue" }) }
+    if soon > 0 { out.push(Task { title: "${plural(soon, "bill is", "bills are")} due within ${invoice.SOON} days", text: "Bills shows what each comes to.", to: "/bills" }) }
+    if unsorted > 0 { out.push(Task { title: "${plural(unsorted, "cost has", "costs have")} no category", text: "Until then your reports can't say what the money was for.", to: "/expenses" }) }
+    if !app.library.books_settled() { return out }
+    let b = app.books(.Accrual)
+    if !b.findings.is_empty() { out.push(Task { title: "${plural(b.findings.len(), "thing", "things")} to put right in your books", text: "Books says what each one is and how to correct it.", to: "/books" }) }
+    if app.bank_settled() {
+        let before = month_before(app.today[0..7])
+        let (open, _) = app.bank_gaps(app.closed(), app.today[0..7])
+        let (_, ends) = app.bank_gaps(app.closed(), before)
+        if open > 0 { out.push(Task { title: "${plural(open, "bank line isn't", "bank lines aren't")} in your books", text: "Match ${if open == 1 { "it" } else { "each" }} to a payment, or add what's missing.", to: "/bank" }) }
+        if !ends.is_empty() { out.push(Task { title: "Your bank statements end on ${ends[0]}", text: "Add the next one to check ${month_text(before)}.", to: "/bank" }) }
+    }
+    // Only for those who close their books: nobody has to.
+    let month = app.closable(b, "")
+    if !app.closed().is_empty() && !month.is_empty() { out.push(Task { title: "${month_text(month)} can be closed", text: "Its figures then stay the same, whatever you change later.", to: "/books?period=$month" }) }
+    out
+}
+
+/// The list on the dashboard, or "" when there's nothing to do.
+fn App.todo_view(app: App) -> str {
+    let all = app.tasks()
+    if all.is_empty() { return "" }
+    let rows = ""
+    for t in all { rows.push("<li${when(t.late, " class=\"late\"")}><a href=\"${esc(t.to)}\"><span><strong>${t.title}</strong><small>${t.text}</small></span>${icon("arrow-right")}</a></li>") }
+    "<section class=\"todo\" aria-labelledby=\"todo\"><h2 id=\"todo\">To do <span>${all.len()}</span></h2><ul>$rows</ul></section>"
+}

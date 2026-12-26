@@ -78,12 +78,12 @@ fn App.adjustment_view(app: App) -> str {
         out.push(Input { label: "Credit", path: "lines.$i.credit", value: row.credit.clone(), kind: "number", placeholder: move credit, event: "adjustment.field" }.view(issues))
         out.push("${when(several, icon_button("ghost", "adjustment.remove", "$i", "x", "Remove this line"))}<datalist id=\"labels-$i\">")
         for l in app.labels(row.account) { out.push("<option value=\"${esc(l)}\"></option>") }
-        out.push("</datalist></div>")
+        out.push("</datalist>${when(row.account.is_result(), tag_fields("adjustment.field", "lines.$i", row.tags))}</div>")
     }
     let size = w.adjustment.size()
     let total: str = if w.rest is .Some(r) { "The rest goes to ${form.rows[r.row].account.name()}" } else if !size.is_positive() { "" } else if issue_at(w.issues, "lines").is_empty() { "Balanced at ${esc(invoice.format_money(a.currency, size))}" } else { "Empty a line to give it the rest" }
     out.push("</div><footer>${button("outline xs", "adjustment.add", "", "${icon("plus")}Add a line")}<span class=\"note\">$total</span></footer>${below(issue_at(issues, "lines"))}</section>")
     out.push(Input { label: "Note", path: "note", value: a.note.clone(), kind: "area", event: "adjustment.field", optional: true }.view(issues))
-    out.push("</div></div>")
+    out.push("${app.tag_lists()}</div></div>")
     out
 }

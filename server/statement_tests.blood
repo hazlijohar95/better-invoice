@@ -1,0 +1,92 @@
+namespace server
+
+const DECEMBER: str = r#"{"account":" Main ","currency":"usd","opening":"100","closing":"85","lines":[{"day":"2026-12-02","text":"Orbit","amount":"5"},{"day":"2026-12-01","text":"Mill","amount":"-20.00"}]}"#
+
+fn banking(statement: str, more: str, from: str) -> str {
+    let inner = if more.is_empty() { statement.clone() } else { "{$more,${statement[1..]}" }
+    "{\"statement\":$inner${if from.is_empty() { "" } else { ",\"from\":\"$from\"" }}}"
+}
+
+test "a bank statement is saved once, read, edited from its latest revision and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let at = "/api/statements/a"
+        let new = banking(DECEMBER, "\"revision\":\"r1\"", "")
+        assert http.call(.Put, at, who, new).status == 201 && http.call(.Put, at, who, new).status == 200
+        let s = std.json.decode<invoice.BankStatement>(body_text(http.call(.Get, at, who)))?
+        assert s.account == "Main" && s.currency == "USD" && s.lines[0].text == "Mill" && s.revision == "r1" && s.created_at > 0
+
+        let edited = DECEMBER.replace("\"text\":\"Orbit\"", "\"text\":\"Orbit\",\"entry\":\"/\"")
+        assert std.json.decode<invoice.BankStatement>(body_text(http.call(.Put, at, who, banking(edited, "\"revision\":\"r2\"", "r1"))))?.lines[1].entry == invoice.NO_ENTRY
+        assert http.call(.Put, at, who, banking(DECEMBER, "\"revision\":\"r3\"", "r1")).status == 409
+        for (body, field) in [(DECEMBER.replace(" Main ", ""), "account: "), (DECEMBER.replace("2026-12-02", "soon"), "lines."), (DECEMBER.replace("\"closing\":\"85\",", ""), "closing: ")] {
+            let wrong = http.call(.Put, "/api/statements/b", who, banking(body, "", ""))
+            assert wrong.status == 422 && body_text(wrong).contains(field)
+        }
+        assert http.call(.Get, "/api/statements").status == 401 && http.call(.Get, at, eve).status == 404 && http.call(.Delete, at, eve).status == 404
+        assert body_text(http.call(.Get, "/api/statements", eve)) == "[]" && http.call(.Put, at, key_for(who, "read")?, new).status == 403
+
+        let _ = sql"INSERT INTO statements(user_id, id, document) SELECT id, 'odd', '{\"id\":1}' FROM users WHERE id <> 'none' LIMIT 1".exec()?
+        let copies = [std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", x)))? for x in [who.clone(), eve.clone()]]
+        assert copies[0].statements.len() == 1 && copies[1].statements.is_empty() && copies[0].unreadable_statements.len() + copies[1].unreadable_statements.len() == 1
+        assert http.call(.Delete, at, who).status == 204 && http.call(.Delete, at, who).status == 404
+        let all = changes_in(http.call(.Get, "/api/changes", who))?
+        assert std.text.join([c.kind.clone() for c in all], " ") == "statement.created statement.edited statement.deleted"
+        assert all[0].data.statement_id == .Some("a") && all[0].data.invoice_id is .None
+        assert http.call(.Put, at, who, new).status == 201 && http.call(.Delete, "/api/me", who).status == 204 && http.call(.Delete, "/api/me", eve).status == 204
+        assert sql"SELECT count(*) FROM statements".scalar<i64>()? == 0
+    }
+}
+
+test "a program and an AI get the reports that the app shows" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let bill = r#"{"purchase":{"vendor":"Mill","date":"2026-11-05","dueDate":"2026-11-10","currency":"USD","lines":[{"category":"Rent","amount":"40"}]}}"#
+        assert http.call(.Put, "/api/purchases/p", who, bill).status == 201
+        let found = std.json.decode<ShownStatements>(body_text(http.call(.Get, "/api/reports/profit?period=2026-12&span=3", who)))?
+        // October has nothing before it.
+        let s = found.statements[0].clone()
+        assert s.periods == ["2026-11", "2026-12"] && s.currency == "USD"
+        let net = s.row("Net profit") ?? { return assert false }
+        assert net.amounts[0].normalize().to_str() == "-40" && net.amounts[1].is_zero()
+        let owing = std.json.decode<ShownAging>(body_text(http.call(.Get, "/api/reports/owing?today=2026-12-24", who)))?
+        assert owing.currencies[0].aging.total.normalize().to_str() == "40" && owing.currencies[0].aging.parties[0].owing[0].due == "2026-11-10" && owing.currencies[0].aging.parties[0].owing[0].age == 2
+        let key = key_for(who, "read")?
+        let told = std.json.decode<ShownStatements>(tool(key, "read_report", r#"{"report":"balance","period":"2026"}"#)?)?
+        assert (told.statements[0].row("Total liabilities") ?? { return assert false }).total.normalize().to_str() == "40"
+        assert tool_problem(key, "read_report", r#"{"report":"owed","basis":"cash"}"#)?.starts_with("basis: ")
+        for (at, status) in [("/api/reports/all", 404u16), ("/api/reports/profit?span=0", 422), ("/api/reports/profit?span=x", 422), ("/api/reports/profit?span=13", 422), ("/api/reports/profit?period=soon", 422)] { assert http.call(.Get, at, who).status == status }
+        assert http.call(.Get, "/api/reports/profit").status == 401
+        assert std.json.decode<ShownStatements>(body_text(http.call(.Get, "/api/reports/profit", signed_in(true, "eve")?)))?.statements.is_empty()
+    }
+}
+
+test "a preset is saved once, changed from its latest revision, and read by an AI" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let at = "/api/presets/a"
+        let new = r#"{"preset":{"kind":"product","name":" Day ","amount":"900","currency":"usd","revision":"r1"}}"#
+        assert http.call(.Put, at, who, new).status == 201 && http.call(.Put, at, who, new).status == 200
+        let p = std.json.decode<invoice.Preset>(body_text(http.call(.Get, at, who)))?
+        assert p.name == "Day" && p.currency == "USD" && p.revision == "r1" && p.created_at > 0
+        assert http.call(.Put, at, who, r#"{"from":"r1","preset":{"kind":"product","name":"Day","amount":"950","currency":"USD","revision":"r2"}}"#).status == 200
+        assert http.call(.Put, at, who, r#"{"from":"r1","preset":{"kind":"product","name":"Day","amount":"1","currency":"USD","revision":"r3"}}"#).status == 409
+        assert http.call(.Put, "/api/presets/b", who, r#"{"preset":{"kind":"discount","name":"Loyal","percent":true,"amount":"101"}}"#).status == 422
+        assert http.call(.Put, "/api/presets/b", who, r#"{"preset":{"kind":"report","name":"Board","parts":["show=profit"]}}"#).status == 201
+        assert http.call(.Get, at, eve).status == 404 && http.call(.Delete, at, eve).status == 404 && http.call(.Get, "/api/presets").status == 401
+        let told = std.json.decode<Products>(tool(key_for(who, "read")?, "list_products", "{}")?)?
+        assert told.products.len() == 1 && told.products[0].amount.normalize().to_str() == "950" && told.unreadable == 0
+        assert std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", who)))?.presets.len() == 2
+        let split = http.call(.Get, "/api/reports/profit?by=department", who)
+        assert split.status == 200 && http.call(.Get, "/api/reports/balance?by=department", who).status == 422 && http.call(.Get, "/api/reports/profit?by=team", who).status == 422
+        assert http.call(.Delete, at, who).status == 204
+        let kinds = [c.kind.clone() for c in changes_in(http.call(.Get, "/api/changes", who))?]
+        assert std.text.join(kinds, " ") == "preset.created preset.edited preset.created preset.deleted"
+        assert http.call(.Delete, "/api/me", who).status == 204 && sql"SELECT count(*) FROM presets".scalar<i64>()? == 0
+    }
+}

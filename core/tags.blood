@@ -1,0 +1,88 @@
+/// The department and the location that an amount belongs to, for whoever wants to see results for each. Both are
+/// names that their owner writes; nobody keeps a list of them.
+namespace invoice
+
+@derive(Eq)
+pub struct Tags {
+    pub department: str = ""
+    pub location: str = ""
+}
+
+pub fn Line.tags(l: Line) -> Tags { Tags { department: l.department.clone(), location: l.location.clone() } }
+
+pub fn Cost.tags(c: Cost) -> Tags { Tags { department: c.department.clone(), location: c.location.clone() } }
+
+pub fn Details.tags(d: Details) -> Tags { Tags { department: d.department.clone(), location: d.location.clone() } }
+
+/// The same line for these.
+fn Line.for_tags(move l: Line, t: Tags) -> Line { Line { department: t.department.clone(), location: t.location.clone(), ..l } }
+
+@derive(Copy, Eq)
+pub enum Dimension { Department, Location }
+
+pub const DIMENSIONS: [Dimension; 2] = [.Department, .Location]
+
+pub fn Dimension.name(d: Dimension) -> str { match d { .Department => "department", .Location => "location" } }
+
+pub fn Dimension.parse(name: str) -> Option<Dimension> {
+    for d in DIMENSIONS { if d.name() == name { return .Some(d) } }
+    .None
+}
+
+/// What amounts without one are listed under.
+pub fn Dimension.nothing(d: Dimension) -> str { "No ${d.name()}" }
+
+pub fn Tags.of(t: Tags, d: Dimension) -> str { match d { .Department => t.department.clone(), .Location => t.location.clone() } }
+
+pub fn Tags.is_empty(t: Tags) -> bool { t.department.is_empty() && t.location.is_empty() }
+
+fn Tags.clean(t: Tags) -> Tags { Tags { department: one_line(t.department, MAX_NAME), location: one_line(t.location, MAX_NAME) } }
+
+/// The names in use in these books, in the order of the alphabet. However they were written, `sales` and `Sales` are one.
+pub fn Books.tag_names(b: Books, d: Dimension, currency: str, period: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in b.postings {
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        for l in p.lines {
+            let name = l.tags().of(d)
+            if !name.is_empty() && !std.slice.any(out, { o => squeeze(o) == squeeze(name) }) { out.push(name) }
+        }
+    }
+    out.sort_by { x, y => std.text.cmp(std.text.lower(x), std.text.lower(y)) }
+    out
+}
+
+/// The same books with only what's earned and spent under one name, or under none when it's "". What's left of an entry
+/// doesn't balance, so this is for results and not for what there is.
+pub fn Books.tagged(b: Books, d: Dimension, name: str) -> Books {
+    let key = squeeze(name)
+    let out = Books.new()
+    for p in b.postings {
+        let lines: Vec<Line> = [l.clone() for l in p.lines if l.account.is_result() && squeeze(l.tags().of(d)) == key]
+        if !lines.is_empty() { out.postings.push(Posting { lines: move lines, ..p.clone() }) }
+    }
+    out
+}
+
+/// The profit and loss of one period with a column for each name, and one for what has none. Together they're the
+/// whole profit and loss.
+pub fn Books.profit_by(b: Books, d: Dimension, currency: str, period: str, direct: [str]) -> Statement {
+    let names = b.tag_names(d, currency, period)
+    let parts: Vec<Books> = [b.tagged(d, name) for name in names]
+    let rest = b.tagged(d, "")
+    if std.slice.any(rest.postings, { p => p.about.currency == currency && p.is_in(period) }) {
+        names.push(d.nothing())
+        parts.push(move rest)
+    }
+    let slots: Vec<Slot> = []
+    for i in 0..parts.len() {
+        for s in parts[i].slots(currency, [period.clone()]) {
+            let at = slots.find_index({ x => x.account == s.account && x.label == s.label }) ?? slots.len()
+            if at == slots.len() { slots.push(Slot { account: s.account, label: s.label.clone(), moved: no_amounts(parts.len()), held: [], earlier: [] }) }
+            slots[at].moved[i] = s.moved[0]
+        }
+    }
+    let sheet = Sheet.new(parts.len(), false)
+    if !slots.is_empty() { sheet.profit(sorted_slots(slots), direct) }
+    Statement { report: .Profit, currency: currency.clone(), periods: move names, rows: sheet.rows.clone() }
+}

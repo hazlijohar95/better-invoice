@@ -1,0 +1,278 @@
+/// The screen where the bank and the books are compared.
+namespace web
+
+/// How far an entry may be from a line to be offered for it, and how many are.
+const OFFERED_DAYS: i64 = 60
+const OFFERED_ENTRIES: u64 = 8
+/// The most invoices or bills that a line is offered as a payment of.
+const OFFERED_PAYMENTS: u64 = 3
+
+fn bank_file_button(label: str, look: str) -> str {
+    "<label class=\"button $look\">${icon("upload")}<span>$label</span><input type=\"file\" accept=\".csv,.txt,.tsv,text/csv,text/plain\" data-text=\"statement.file\" aria-label=\"$label\"></label>"
+}
+
+fn App.bank_actions(app: App) -> str {
+    if app.banking.file is .Some(i) {
+        return "${button("outline", "statement.cancel", "", "Cancel")}<button type=\"button\" class=\"button\" data-on=\"statement.save\" data-key=\"\" data-save${when(i.saving, " disabled")}>${icon(if i.saving { "loader-circle" } else { "tick" })}<span>Save</span></button>"
+    }
+    let some = !app.library.statements.all().is_empty()
+    "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(some && app.bank_settled(), bank_file_button("Add statement", ""))}"
+}
+
+fn App.about_statement(app: App, place: Place) -> str {
+    let .Some(s) = app.library.statements.find(place) else { return "" }
+    "<p class=\"about\"><strong>${esc(s.account)}</strong><span>${day_text(s.first_day())} to ${day_text(s.last_day())}</span><span>${plural(s.lines.len(), "line", "lines")}</span></p>"
+}
+
+fn App.bank_view(app: App) -> str {
+    let out = "<div class=\"page-body bank\">"
+    let trouble = app.books_trouble()
+    let lib = app.library.statements
+    if lib.failed() { trouble.push("Some bank statements couldn't be loaded. ") }
+    if lib.unreadable() > 0 { trouble.push("${plural(lib.unreadable(), "bank statement", "bank statements")} can't be read. ") }
+    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
+    if !app.bank_settled() { return "$out${bones("Loading your bank statements…")}</div>" }
+    if app.banking.file is .Some(i) { return "$out${app.import_view(i)}</div>" }
+    if app.library.syncs() && !lib.local.is_empty() {
+        let n = lib.local.len()
+        out.push("<div class=\"nudge\"><span>${plural(n, "bank statement is", "bank statements are")} only in this browser</span>${busy_button("outline xs", "statement.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>")
+    }
+    if lib.all().is_empty() {
+        return "$out${blank(figures_art(), "Check your books against your bank", "Add a statement that you downloaded from your bank as CSV. Each line is matched to your invoices and expenses, and you see what's missing on either side.", "<div class=\"blank-actions\">${bank_file_button("Choose a file", "")}</div>")}</div>"
+    }
+    let currency = app.bank_currency()
+    let codes = app.bank_currencies()
+    let currencies = ""
+    for c in codes { currencies.push(option(c, c, currency)) }
+    if codes.len() > 1 { out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>") }
+    let statements = app.statements_in(currency)
+    // Corrections of closed months are no money that moved, so these are the books as the documents say.
+    let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(currency))
+    out.push(app.agreement_view(r, statements, currency))
+    out.push(app.bank_lines(r, statements, currency))
+    out.push(app.missing_view(r, statements, currency))
+    out.push(statements_view(r, statements))
+    out.push("</div>")
+    out
+}
+
+/// What the two sides come to, and what's between them.
+fn App.agreement_view(app: App, r: invoice.Reconciled, statements: [view invoice.BankStatement], currency: str) -> str {
+    let .Some(c) = r.compare(statements) else {
+        let why = if invoice.days_covered(statements) is .None { "Your accounts have no day in common. Add a statement of each for the same time." } else { "To compare balances too, add a statement again with the balance at its end." }
+        return "<p class=\"note\">$why</p>"
+    }
+    let gap = c.difference()
+    let day = day_text(c.day)
+    let out = "<section class=\"panel agreement\" aria-labelledby=\"agreement\"><header><h2 id=\"agreement\">${if gap.is_zero() { "Your books agree with your bank" } else { "Your books and your bank are ${esc(invoice.format_money(currency, gap.abs()))} apart" }}</h2></header>"
+    out.push("<dl class=\"cards two\"><div class=\"card\"><dt>At the bank on $day</dt><dd class=\"figure\">${esc(invoice.format_money(currency, c.bank))}</dd></div><div class=\"card\"><dt>In your books</dt><dd class=\"figure\">${esc(invoice.format_money(currency, c.books))}</dd></div></dl>")
+    let start = Given { day: c.from.clone(), amount: c.before, currency: currency.clone() }
+    let opening = "/books/adjustments/new?as=opening"
+    let more: str = ""
+    start.push(mut more)
+    opening.push("&${after(more, "?") ?? ""}")
+    let parts: [(str, decimal.Decimal, str)] = [
+        ("Before ${day_text(c.from)}", c.before, "<a href=\"${esc(opening)}\">Enter opening balances</a>"),
+        ("At the bank, not in your books", c.lines, ""),
+        ("In your books, on no statement", c.entries, ""),
+        ("In both, but on another side of $day", c.timing, ""),
+        ("Between two statements of one account", c.gaps, "Add the statement that's missing"),
+    ]
+    let rows = ""
+    for (name, amount, hint) in parts {
+        if amount.is_zero() { continue }
+        rows.push("<li><span>$name${when(!hint.is_empty(), "<small>$hint</small>")}</span><b class=\"number\">${when(amount.is_positive(), "+")}${esc(invoice.format_money(currency, amount))}</b></li>")
+    }
+    if !rows.is_empty() { out.push("<ul class=\"apart-by\" aria-label=\"What the difference is made of\">$rows</ul>") }
+    out.push("</section>")
+    out
+}
+
+/// What an entry is called next to a line: `Paid Acme`, or `Payment of INV-0012, Zoë`.
+fn movement_name(m: invoice.Movement) -> str {
+    let party = m.about.party
+    if party.is_empty() || m.title == party { m.title.clone() } else if m.title == "Paid" { "Paid $party" } else { "${m.title}, $party" }
+}
+
+/// One line with where it is: the statement, and the row in that.
+struct BankSpot { statement: u64, row: u64 }
+
+fn App.bank_lines(app: App, r: invoice.Reconciled, statements: [view invoice.BankStatement], currency: str) -> str {
+    let spots: Vec<BankSpot> = []
+    let open: u64 = 0
+    for s in 0..statements.len() {
+        open += r.open_in(s)
+        for i in 0..statements[s].lines.len() { if app.banking.all || r.ties[s][i] is .Nothing { spots.push(BankSpot { statement: s, row: i }) } }
+    }
+    spots.sort_by { a, b => std.text.cmp(statements[b.statement].lines[b.row].day, statements[a.statement].lines[a.row].day) }
+    let start = std.num.min(app.banking.page * PAGE, if spots.is_empty() { 0 } else { (spots.len() - 1) / PAGE * PAGE })
+    let end = std.num.min(start + PAGE, spots.len())
+    let several = false
+    for s in statements { several = several || !invoice.same_account(s.account, statements[0].account) }
+    let rows = ""
+    for spot in spots[start..end] {
+        let s = statements[spot.statement]
+        let l = s.lines[spot.row]
+        let key = "${place_in(s).key()}/${spot.row}"
+        let about = match r.ties[spot.statement][spot.row] {
+            .Nothing => app.open_line(r, l, key, currency)
+            .Entry(at) => {
+                let m = r.movements[at]
+                "<span class=\"tied\">${icon("tick")}<a href=\"${esc(address_of(m.about))}\">${esc(movement_name(m))}</a>${when(m.day != l.day, " <small>${day_text(m.day)}</small>")}</span>${button("ghost xs", "statement.part", key, "Not this one")}"
+            }
+            .Between(t, _) => "<span class=\"tied\">${icon("arrow-up-down")}${if l.amount.is_negative() { "To" } else { "From" }} ${esc(statements[t].account)}</span>${button("ghost xs", "statement.part", key, "Not this one")}"
+        }
+        rows.push("<li data-id=\"${esc(key)}\"><div class=\"bank-line\"><span><strong dir=\"auto\">${if l.text.is_empty() { "No description" } else { esc(l.text) }}</strong><small>${day_text(l.day)}${when(several, ", ${esc(s.account)}")}</small></span><b class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(currency, l.amount))}</b></div><div class=\"bank-choices\">$about</div></li>")
+    }
+    let title = if open == 0 { "Every line is in your books" } else { "${plural(open, "line isn't", "lines aren't")} in your books" }
+    let shown = if app.banking.all { "all" } else { "open" }
+    "<section class=\"panel\" aria-labelledby=\"lines\"><header><h2 id=\"lines\">$title</h2>${segments("statement.show", "Which lines", [("open", "To sort out"), ("all", "All lines")], shown)}</header>${when(!rows.is_empty(), "<ul class=\"bank-lines\">$rows</ul>")}${pager("statement.page", start, end, spots.len())}</section>"
+}
+
+/// What can be done with a line that's in no books.
+fn App.open_line(app: App, r: invoice.Reconciled, l: invoice.BankLine, key: str, currency: str) -> str {
+    let out = ""
+    let waits = app.banking.paying.contains(key)
+    let amount = l.amount.abs()
+    // Those it names go first.
+    let named: Vec<str> = []
+    let others: Vec<str> = []
+    if l.amount.is_positive() {
+        for v in app.library.records() {
+            let d = v.invoice_fields.invoice_details
+            if !(d.kind is .Invoice) || std.text.upper(d.currency) != currency { continue }
+            let s = (try v.standing(app.today)).ok() ?? { continue }
+            if s.left != amount { continue }
+            let client = v.invoice_fields.client_details.name.clone()
+            let b = busy_button("outline xs", "statement.pay", "$key invoice ${record_place(v).key()}", waits, "tick", "Paid ${esc(v.invoice_fields.short_number())}${when(!client.is_empty(), ", ${esc(client)}")}")
+            if invoice.names_party(l.text, client) { named.push(b) } else { others.push(b) }
+        }
+    } else {
+        for p in app.library.purchases.all() {
+            if p.currency != currency { continue }
+            let s = (try p.standing(app.today)).ok() ?? { continue }
+            if s.left != amount { continue }
+            let b = busy_button("outline xs", "statement.pay", "$key purchase ${place_in(p).key()}", waits, "tick", "Paid ${esc(purchase_name(p))}")
+            if invoice.names_party(l.text, p.vendor) { named.push(b) } else { others.push(b) }
+        }
+    }
+    for b in others { named.push(b.clone()) }
+    for i in 0..std.num.min(named.len(), OFFERED_PAYMENTS) { out.push(named[i]) }
+    let entries = app.entries_for(r, l)
+    if !entries.is_empty() { out.push(picker("statement.match", esc(key), "Match to an entry", "${option("", "Match to…", "")}$entries")) }
+    let given = Given { day: l.day.clone(), amount: l.amount, currency: currency.clone(), name: l.text.clone() }
+    if l.amount.is_negative() {
+        let vendor = app.vendor_on(l.text)
+        if !vendor.is_empty() { given.name = move vendor }
+        out.push("<a class=\"button outline xs\" href=\"${esc(Buying { given: .Some(Given { ..given.clone() }) }.address())}\">${icon("plus")}Add expense</a>")
+        given.name = l.text.clone()
+    }
+    out.push("<a class=\"button ghost xs\" href=\"${esc(Adjusting { starter: "other", given: .Some(move given) }.address())}\">Something else</a>")
+    if l.entry == invoice.NO_ENTRY { out.push(button("ghost xs", "statement.find", key, "Find it again")) }
+    out
+}
+
+/// Entries of the same amount that no line has, the nearest first.
+fn App.entries_for(app: App, r: invoice.Reconciled, l: invoice.BankLine) -> str {
+    let near: Vec<(i64, u64)> = []
+    for i in 0..r.movements.len() {
+        let m = r.movements[i]
+        if r.found[i] || m.amount != l.amount { continue }
+        let apart = invoice.days_apart(invoice.day_number(m.day), invoice.day_number(l.day))
+        if apart <= OFFERED_DAYS { near.push((apart, i)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let out = ""
+    for n in 0..std.num.min(near.len(), OFFERED_ENTRIES) {
+        let m = r.movements[near[n].1]
+        out.push(option(m.id, "${movement_name(m)}, ${day_text(m.day)}", ""))
+    }
+    out
+}
+
+/// The vendor that a line names, if something was bought there before.
+fn App.vendor_on(app: App, text: str) -> str {
+    for p in app.library.purchases.all() { if invoice.names_party(text, p.vendor) { return p.vendor.clone() } }
+    ""
+}
+
+/// Entries that should be on a statement and aren't.
+fn App.missing_view(app: App, r: invoice.Reconciled, statements: [view invoice.BankStatement], currency: str) -> str {
+    let .Some(days) = invoice.days_covered(statements) else { return "" }
+    let rows = ""
+    let count: u64 = 0
+    for n in 0..r.movements.len() {
+        let i = r.movements.len() - 1 - n
+        if !r.is_missing(i, days) { continue }
+        count += 1
+        if count > PAGE { continue }
+        let m = r.movements[i]
+        rows.push("<li><div class=\"bank-line\"><span><strong><a href=\"${esc(address_of(m.about))}\">${esc(movement_name(m))}</a></strong><small>${day_text(m.day)}</small></span><b class=\"number\">${when(m.amount.is_positive(), "+")}${esc(invoice.format_money(currency, m.amount))}</b></div></li>")
+    }
+    if count == 0 { return "" }
+    "<section class=\"panel\" aria-labelledby=\"missing\"><header><h2 id=\"missing\">${plural(count, "entry is", "entries are")} on no statement</h2></header><ul class=\"bank-lines\">$rows</ul>${when(count > PAGE, "<p class=\"note\">${count - std.num.min(count, PAGE)} more before these.</p>")}</section>"
+}
+
+fn statements_view(r: invoice.Reconciled, statements: [view invoice.BankStatement]) -> str {
+    let rows = ""
+    for i in 0..statements.len() {
+        let s = statements[i]
+        let open = r.open_in(i)
+        let state = if open == 0 { "<span class=\"state\">Matched</span>" } else { badge("yellow", "$open to sort out") }
+        let balance = if s.closing is .Some(x) { esc(invoice.format_money(s.currency, x)) } else { "–" }
+        rows.push("<tr><th scope=\"row\">${esc(s.account)}<small>${plural(s.lines.len(), "line", "lines")}</small></th><td>${day_text(s.first_day())} to ${day_text(s.last_day())}</td><td>$state</td><td class=\"number\">$balance</td><td class=\"number\">${icon_button("ghost", "statement.delete", place_in(s).key(), "trash", "Delete this statement")}</td></tr>")
+    }
+    "<section class=\"panel\" aria-labelledby=\"statements\"><header><h2 id=\"statements\">Statements</h2></header><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Account</th><th scope=\"col\">Period</th><th scope=\"col\">State</th><th scope=\"col\" class=\"number\">Balance at the end</th><th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div></section>"
+}
+
+/// How many lines of a file are shown before it's saved.
+const PREVIEWED: u64 = 8
+
+fn App.import_view(app: App, i: BankImport) -> str {
+    let r = app.read_import(i)
+    let s = r.statement
+    let issues: Vec<invoice.Issue> = []
+    for x in r.issues { if i.tried || !x.missing { issues.push(x.clone()) } }
+    let out = "<div class=\"bank-import\"><h2>${esc(i.name)}</h2><div class=\"pair\">"
+    out.push(Input { label: "Account", path: "account", value: i.account.clone(), placeholder: "Such as Current account", event: "statement.field", list: "accounts" }.view(issues))
+    let currencies = ""
+    if !std.slice.any(invoice.CURRENCIES, { c => c.code == i.currency }) { currencies.push(option(i.currency, i.currency, i.currency)) }
+    for c in invoice.CURRENCIES { currencies.push(option(c.code, c.code, i.currency)) }
+    out.push("<label class=\"field\"><span>Currency</span>${picker("statement.field", "currency", "Currency", currencies)}</label></div><datalist id=\"accounts\">")
+    let names: Vec<str> = []
+    for each in app.library.statements.all() { if !std.slice.any(names, { n => invoice.same_account(n, each.account) }) { names.push(each.account.clone()) } }
+    for n in names { out.push("<option value=\"${esc(n)}\"></option>") }
+    out.push("</datalist><fieldset class=\"bank-columns\"><legend>Which column is which</legend>")
+    let c = i.columns
+    for (path, label, chosen) in [("day", "Date", c.day), ("text", "Description", c.text), ("amount", "Amount", c.amount), ("in", "Money in", c.paid_in), ("out", "Money out", c.paid_out), ("balance", "Balance", c.balance)] {
+        out.push("<label class=\"field\"><span>$label</span>${picker("statement.field", path, label, column_options(i.file.heads, chosen))}</label>")
+    }
+    out.push("</fieldset>")
+    if i.file.unsure_days(c) { out.push("<div class=\"bank-order\"><span>These dates can be read in two ways.</span>${segments("statement.order", "Order of the date", [("day", "Day first"), ("month", "Month first")], if c.month_first { "month" } else { "day" })}</div>") }
+    out.push("<label class=\"check\"><input type=\"checkbox\" data-input=\"statement.field\" data-key=\"turned\"${when(c.turned, " checked")}><span>Swap money in and money out</span></label>")
+    if !r.adds_up { out.push(alert("warn", "The balances don't follow from the amounts", "Check which column is which, and that money in and money out are the right way round.")) }
+    let read = i.file.read(c)
+    let closing: str = if i.closing is .Some(typed) { typed.clone() } else if read.last_balance() is .Some(x) { invoice.write_number(x, app.point) } else { "" }
+    out.push(Input { label: "Balance after the last line", path: "closing", value: move closing, kind: "number", event: "statement.field", optional: true }.view(issues))
+    if s.lines.is_empty() {
+        out.push(alert("warn", if r.twice > 0 { "All of these lines are here already" } else { "No lines found" }, if r.twice > 0 { "" } else { "Choose the columns with the date and the amount." }))
+    } else {
+        let (paid_in, paid_out) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
+        for l in s.lines { if l.amount.is_positive() { paid_in = paid_in.saturating_add(l.amount) } else { paid_out = paid_out.saturating_add(l.amount.neg()) } }
+        let rows = ""
+        for n in 0..std.num.min(s.lines.len(), PREVIEWED) {
+            let l = s.lines[n]
+            rows.push("<tr><td>${day_text(l.day)}</td><td dir=\"auto\">${esc(l.text)}</td><td class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(i.currency, l.amount))}</td></tr>")
+        }
+        out.push("<section class=\"panel\"><header><h2>${plural(s.lines.len(), "line", "lines")}, ${day_text(s.first_day())} to ${day_text(s.last_day())}</h2></header><p class=\"note\">${esc(invoice.format_money(i.currency, paid_in))} in and ${esc(invoice.format_money(i.currency, paid_out))} out.${when(r.twice > 0, " ${plural(r.twice, "line is", "lines are")} here already and left out.")}${when(r.left_out > 0, " ${plural(r.left_out, "row has", "rows have")} no date or no amount and ${if r.left_out == 1 { "is" } else { "are" }} left out.")}</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Description</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${when(s.lines.len() > PREVIEWED, "<p class=\"note\">And ${s.lines.len() - std.num.min(s.lines.len(), PREVIEWED)} more.</p>")}</section>")
+    }
+    out.push("</div>")
+    out
+}
+
+fn column_options(heads: [str], chosen: Option<u64>) -> str {
+    let now: str = if chosen is .Some(i) { "$i" } else { "" }
+    let out = option("", "None", now)
+    for i in 0..heads.len() { out.push(option("$i", heads[i], now)) }
+    out
+}

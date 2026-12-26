@@ -5,6 +5,11 @@
 - Bills and receipts are kept too, with what's due, what was spent on what, and the document each came from.
 - Expenses get their category by themselves, from what their owner chose before and a list of known vendors, without sending anything to another service. Expenses also shows the last twelve months side by side.
 - There are books: each invoice, expense and payment as a double entry, by month, to download as CSV. They follow from those, and an adjustment adds what doesn't, such as opening balances, payroll and depreciation. A month can be closed, after which its figures stay the same and later changes are corrections in the next one.
+- There are reports: profit and loss, balance sheet and cash flow side by side for several months or years, who owes what for how long, what was sold, and what changed since the month before and because of whom. Each category, client and vendor there has a page of its own, with its twelve months and every entry behind it. The dashboard shows what's in the bank, how long it lasts, and what's left to do.
+- Costs, invoices and adjustments can name a department and a location, and the profit and loss is shown for each, side by side or alone. A report can be saved with its settings, several of them as one, to open and print for any month.
+- Products and discounts are kept in a list under Settings, and fill in an invoice.
+- Clients and vendors have a screen each, with what they came to and what's still open.
+- Bank statements come in as the CSV file of any bank. Each line is matched to the books, and what's missing on either side can be put right from there. There's no live connection to a bank.
 - Quotes and credit notes are written on the same form, each with numbers of its own. A quote can be turned into an invoice, which then refers to it.
 - A tax can be left off a line, or be in the prices already. A line can be free or take money off.
 - Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.

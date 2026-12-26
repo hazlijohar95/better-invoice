@@ -64,6 +64,8 @@ pub struct Library {
 
     pub purchases: Kept<invoice.Purchase> = Kept { store: PURCHASES, one: "expense", many: "expenses" }
     pub adjustments: Kept<invoice.Adjustment> = Kept { store: ADJUSTMENTS, one: "adjustment", many: "adjustments" }
+    pub statements: Kept<invoice.BankStatement> = Kept { store: STATEMENTS, one: "bank statement", many: "bank statements" }
+    pub presets: Kept<invoice.Preset> = Kept { store: PRESETS, one: "product, discount or report", many: "products, discounts and reports" }
     pub closings: Closings = Closings {}
     pub papers: Papers = Papers {}
     pub pictures: Vec<Picture> = []
@@ -133,13 +135,15 @@ fn Library.purchases_settled(lib: Library) -> bool {
 /// How much is saved in one place, without numbers while they aren't known.
 fn Library.holds(lib: Library, storage: invoice.Storage) -> str {
     let here = storage is .Local
-    let known = if here { lib.local.state is .Ready && lib.purchases.local_state is .Ready && lib.adjustments.local_state is .Ready && lib.papers.local_state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready && lib.purchases.server_state is .Ready && lib.adjustments.server_state is .Ready && lib.papers.server_state is .Ready }
+    let known = if here { lib.local.state is .Ready && lib.purchases.local_state is .Ready && lib.adjustments.local_state is .Ready && lib.statements.local_state is .Ready && lib.presets.local_state is .Ready && lib.papers.local_state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready && lib.purchases.server_state is .Ready && lib.adjustments.server_state is .Ready && lib.statements.server_state is .Ready && lib.presets.server_state is .Ready && lib.papers.server_state is .Ready }
     if !known { return "your invoices, expenses, images and documents" }
     let invoices = if here { lib.local.rows.len() + lib.local.unreadable } else { lib.server.rows.len() + lib.server.unreadable }
     let images: u64 = 0
     for p in lib.pictures { if p.storage == storage { images += 1 } }
     let adjustments = lib.adjustments.count(storage)
-    "${plural(invoices, "invoice", "invoices")}, ${plural(lib.purchases.count(storage), "expense", "expenses")}, ${when(adjustments > 0, "${plural(adjustments, "adjustment", "adjustments")}, ")}${plural(images, "image", "images")} and ${plural(lib.papers.rows(storage).len(), "document", "documents")}"
+    let statements = lib.statements.count(storage)
+    let presets = lib.presets.count(storage)
+    "${plural(invoices, "invoice", "invoices")}, ${plural(lib.purchases.count(storage), "expense", "expenses")}, ${when(adjustments > 0, "${plural(adjustments, "adjustment", "adjustments")}, ")}${when(statements > 0, "${plural(statements, "bank statement", "bank statements")}, ")}${when(presets > 0, "${plural(presets, "product or saved report", "products and saved reports")}, ")}${plural(images, "image", "images")} and ${plural(lib.papers.rows(storage).len(), "document", "documents")}"
 }
 
 /// Asks for the account's invoices, when someone is logged in.
@@ -148,6 +152,12 @@ fn Library.load_server(mut lib: Library, mut out: Vec<Command>) {
     lib.turn += 1
     lib.asked = true
     out.push(list_invoices(.Server).then("server", "${lib.turn}"))
+}
+
+/// Asks for the products, discounts and saved reports in both places.
+fn Library.load_presets(mut lib: Library, mut out: Vec<Command>) {
+    lib.presets.load(.Local, mut out)
+    if lib.user is .Some(_) { lib.presets.load(.Server, mut out) }
 }
 
 /// Asks for the pictures in both places.
@@ -185,6 +195,8 @@ fn Library.forget(mut lib: Library, storage: invoice.Storage) {
     lib.papers.forget(storage)
     lib.purchases.forget(storage)
     lib.adjustments.forget(storage)
+    lib.statements.forget(storage)
+    lib.presets.forget(storage)
     lib.closings.forget(storage)
     if storage is .Local {
         lib.local = Shelf { state: lib.local.state }
@@ -218,12 +230,16 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
                 lib.papers.load(.Server, mut out)
                 lib.purchases.load(.Server, mut out)
                 lib.adjustments.load(.Server, mut out)
+                lib.statements.load(.Server, mut out)
+                lib.presets.load(.Server, mut out)
                 lib.closings.load(.Server, mut out)
             }
         }
         "papers" => lib.papers.fill(e)
         "purchases" => lib.purchases.fill(e)
         "adjustments" => lib.adjustments.fill(e)
+        "statements" => lib.statements.fill(e)
+        "presets" => lib.presets.fill(e)
         "closings" => lib.closings.fill(e)
         "local" => lib.local.fill(e)
         "server" => {

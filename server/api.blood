@@ -54,6 +54,15 @@ enum Route {
     Adjustment
     SaveAdjustment
     DeleteAdjustment
+    Statements
+    Statement
+    SaveStatement
+    DeleteStatement
+    Presets
+    Preset
+    SavePreset
+    DeletePreset
+    Report
     Entries
     Closings
     Close
@@ -94,7 +103,7 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 69] = [
+const ROUTES: [Entry; 78] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -133,6 +142,15 @@ const ROUTES: [Entry; 69] = [
     Entry { method: .Get, path: "/api/adjustments/{id}", route: .Adjustment, keys: true },
     Entry { method: .Put, path: "/api/adjustments/{id}", route: .SaveAdjustment, keys: true },
     Entry { method: .Delete, path: "/api/adjustments/{id}", route: .DeleteAdjustment, keys: true },
+    Entry { method: .Get, path: "/api/statements", route: .Statements, keys: true },
+    Entry { method: .Get, path: "/api/statements/{id}", route: .Statement, keys: true },
+    Entry { method: .Put, path: "/api/statements/{id}", route: .SaveStatement, keys: true },
+    Entry { method: .Delete, path: "/api/statements/{id}", route: .DeleteStatement, keys: true },
+    Entry { method: .Get, path: "/api/presets", route: .Presets, keys: true },
+    Entry { method: .Get, path: "/api/presets/{id}", route: .Preset, keys: true },
+    Entry { method: .Put, path: "/api/presets/{id}", route: .SavePreset, keys: true },
+    Entry { method: .Delete, path: "/api/presets/{id}", route: .DeletePreset, keys: true },
+    Entry { method: .Get, path: "/api/reports/{id}", route: .Report, keys: true },
     Entry { method: .Get, path: "/api/entries", route: .Entries, keys: true },
     Entry { method: .Get, path: "/api/closings", route: .Closings, keys: true },
     Entry { method: .Put, path: "/api/closings/{id}", route: .Close, keys: true },
@@ -327,6 +345,25 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         }
         .SaveAdjustment => save_adjustment(caller(req)?, id, req.json<invoice.SaveAdjustment>()?)?
         .DeleteAdjustment => deleted(delete_row(caller(req)?, ADJUSTMENTS, id)?.known()?, NO_ADJUSTMENT)
+        .Statements => json(200, list_statements(caller(req)?)?.known()?)
+        .Statement => {
+            let row = find_row(caller(req)?, STATEMENTS, id)?.known()? ?? { return refuse(404, NO_STATEMENT) }
+            if row.statement() is .Some(s) { json(200, s.clone()) } else { refuse(500, UNREADABLE_STATEMENT) }
+        }
+        .SaveStatement => save_statement(caller(req)?, id, req.json<invoice.SaveStatement>()?)?
+        .DeleteStatement => deleted(delete_row(caller(req)?, STATEMENTS, id)?.known()?, NO_STATEMENT)
+        .Presets => json(200, list_presets(caller(req)?)?.known()?)
+        .Preset => {
+            let row = find_row(caller(req)?, PRESETS, id)?.known()? ?? { return refuse(404, NO_PRESET) }
+            if row.preset() is .Some(p) { json(200, p.clone()) } else { refuse(500, UNREADABLE_PRESET) }
+        }
+        .SavePreset => save_preset(caller(req)?, id, req.json<invoice.SavePreset>()?)?
+        .DeletePreset => deleted(delete_row(caller(req)?, PRESETS, id)?.known()?, NO_PRESET)
+        .Report => {
+            let span = query_value(req, "span")
+            let count: u64 = if span.is_empty() { 1 } else { std.num.parse_u64(span) ?? 0 }
+            show_report(caller(req)?, ReportWanted { report: id.clone(), period: query_value(req, "period"), basis: query_value(req, "basis"), currency: query_value(req, "currency"), span: count, by: query_value(req, "by") }, today)?
+        }
         .Entries => list_entries(caller(req)?, query_value(req, "basis"), query_value(req, "after"), query_value(req, "period"))?
         .Closings => json(200, list_closings(caller(req)?)?.known()?)
         .Close => close_months(caller(req)?, id, today)?

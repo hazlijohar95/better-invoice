@@ -1,0 +1,23 @@
+namespace invoice
+
+test "a preset keeps only what its kind has" {
+    let p = (Preset { name: "  Day\nof work ", kind: .Product, description: " On site ", amount: num("900"), percent: true, currency: "usd", parts: ["x"] }).clean()
+    assert p.name == "Day of work" && p.description == "On site" && !p.percent && p.currency == "USD" && p.parts.is_empty() && p.issues().is_empty()
+    assert p.fits("USD") && !p.fits("EUR")
+    let off = (Preset { name: "Loyal", kind: .Discount, amount: num("10"), percent: true, currency: "USD" }).clean()
+    assert off.currency.is_empty() && off.issues().is_empty() && off.fits("EUR")
+    let report = (Preset { name: "Board", kind: .Report, amount: num("5"), currency: "USD", parts: ["show=profit"] }).clean()
+    assert report.amount.is_zero() && report.currency.is_empty() && report.issues().is_empty() && !report.fits("")
+}
+
+test "a preset that can't be used is refused" {
+    let wrong = [
+        (Preset { currency: "USD" }, "name"),
+        (Preset { name: "A" }, "currency"),
+        (Preset { name: "A", currency: "USD", amount: num("-1") }, "amount"),
+        (Preset { name: "A", kind: .Discount, currency: "USD" }, "amount"),
+        (Preset { name: "A", kind: .Discount, percent: true, amount: num("101") }, "amount"),
+        (Preset { name: "A", kind: .Report }, "parts"),
+    ]
+    for (p, path) in wrong { assert p.issues().len() == 1 && p.issues()[0].path == path }
+}
