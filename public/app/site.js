@@ -1,4 +1,4 @@
-// The blog: marks the heading being read in the list beside the post.
+// The guide for developers: marks the heading being read in the list beside it.
 
 const links = new Map([...document.querySelectorAll("[data-toc] a")].map((a) => [decodeURIComponent(a.hash.slice(1)), a]))
 if (links.size) {

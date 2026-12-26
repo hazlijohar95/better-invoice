@@ -12,7 +12,6 @@ build/
 /public/app/pdf/
 /public/app/office/
 /public/*.html
-/public/blog/
 /public/samples/
 /public/_redirects
 /public/auth.md

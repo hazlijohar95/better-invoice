@@ -44,7 +44,7 @@ pnpm test               # the built Worker, against a real Postgres
 | `server` | The API: accounts, invoices, documents, keys, webhooks, MCP |
 | `edge`, `worker` | `edge` builds `server` to wasm. `worker` is the TypeScript that runs it on Cloudflare |
 | `migrations` | The Postgres tables |
-| `site`, `content` | The landing page, blog and API guide, written into `public/` by the build |
+| `site`, `content` | The landing page and API guide, written into `public/` by the build |
 | `bill`, `liquid` | Two small wasm modules: the landing page's sums, and the liquid on `/blood` |
 | `office` | Bundles the viewers for Word, Excel and PowerPoint files |
 | `tests` | Tests of the Worker, and of the browser's storage |

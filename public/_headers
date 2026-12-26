@@ -1,7 +1,7 @@
-# Only our own scripts run, and Cloudflare's, which counts visits. Post pictures come from Pexels.
+# Only our own scripts run, and Cloudflare's, which counts visits.
 /*
   Strict-Transport-Security: max-age=31536000
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.pexels.com; connect-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
@@ -26,9 +26,6 @@
 
 /samples/*
   Cache-Control: public, max-age=3600
-
-/blogs/*
-  Cache-Control: public, max-age=604800
 
 # Named after what's in them, so they never change.
 /app/office/assets/*
