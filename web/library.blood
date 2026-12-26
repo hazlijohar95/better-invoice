@@ -1,5 +1,5 @@
 /// Everything that's saved, as far as this page knows it: who is logged in, and the invoices,
-/// pictures and default details in this browser and in their account.
+/// purchases, pictures and default details in this browser and in their account.
 namespace web
 
 /// Something fetched: from this browser or from the server.
@@ -60,6 +60,7 @@ pub struct Library {
     pub turn: u64 = 0
     pub asked: bool = false
 
+    pub purchases: Purchases = Purchases {}
     pub papers: Papers = Papers {}
     pub pictures: Vec<Picture> = []
     pub server_pictures: Load = .Waiting
@@ -120,15 +121,21 @@ fn Library.unreadable(lib: Library) -> str {
     "${plural(n, "saved invoice", "saved invoices")} can't be read, so ${if n == 1 { "it isn't" } else { "they aren't" }} listed or counted."
 }
 
+/// Whether the purchases in both places are in, or won't be coming.
+fn Library.purchases_settled(lib: Library) -> bool {
+    if lib.me is .Waiting || lib.purchases.local_state is .Waiting { return false }
+    lib.user is .None || !(lib.purchases.server_state is .Waiting)
+}
+
 /// How much is saved in one place, without numbers while they aren't known.
 fn Library.holds(lib: Library, storage: invoice.Storage) -> str {
     let here = storage is .Local
-    let known = if here { lib.local.state is .Ready && lib.papers.local_state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready && lib.papers.server_state is .Ready }
-    if !known { return "your invoices, images and documents" }
+    let known = if here { lib.local.state is .Ready && lib.purchases.local_state is .Ready && lib.papers.local_state is .Ready } else { lib.server.state is .Ready && lib.server_pictures is .Ready && lib.purchases.server_state is .Ready && lib.papers.server_state is .Ready }
+    if !known { return "your invoices, expenses, images and documents" }
     let invoices = if here { lib.local.rows.len() + lib.local.unreadable } else { lib.server.rows.len() + lib.server.unreadable }
     let images: u64 = 0
     for p in lib.pictures { if p.storage == storage { images += 1 } }
-    "${plural(invoices, "invoice", "invoices")}, ${plural(images, "image", "images")} and ${plural(lib.papers.rows(storage).len(), "document", "documents")}"
+    "${plural(invoices, "invoice", "invoices")}, ${plural(lib.purchases.count(storage), "expense", "expenses")}, ${plural(images, "image", "images")} and ${plural(lib.papers.rows(storage).len(), "document", "documents")}"
 }
 
 /// Asks for the account's invoices, when someone is logged in.
@@ -172,6 +179,7 @@ fn Library.show_deleted(mut lib: Library, place: Place, mut out: Vec<Command>) {
 fn Library.forget(mut lib: Library, storage: invoice.Storage) {
     lib.pictures.retain({ p => p.storage != storage })
     lib.papers.forget(storage)
+    lib.purchases.forget(storage)
     if storage is .Local {
         lib.local = Shelf { state: lib.local.state }
         lib.defaults = Defaults {}
@@ -202,9 +210,11 @@ fn Library.on(mut lib: Library, e: Event, mut out: Vec<Command>) -> bool {
             if lib.user is .Some(_) {
                 out.push(list_pictures(.Server).then("images.server", ""))
                 lib.papers.load(.Server, mut out)
+                lib.purchases.load(.Server, mut out)
             }
         }
         "papers" => lib.papers.fill(e)
+        "purchases" => lib.purchases.fill(e)
         "local" => lib.local.fill(e)
         "server" => {
             // Logging out, or a later request, makes an answer worthless.

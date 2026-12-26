@@ -254,6 +254,8 @@ pub struct Vault {
     pub opened: Opened = Opened {}
     /// Files are being fetched to be saved.
     pub saving: bool = false
+    /// The file on its way in that a purchase is to be made from.
+    pub bringing: str = ""
     /// Whether the panel beside a document is folded away.
     pub folded: bool = false
 }
@@ -415,6 +417,9 @@ fn App.add_files(mut app: App, e: Event) {
     let twins: Vec<(str, str)> = []
     let before: i64 = 0
     let target = app.open_invoice()
+    // One file is a purchase to be written now. Of more, each is offered afterwards.
+    let brings = files.len() == 1 && app.route is .Bills | .Expenses | .NewPurchase | .Purchase(_)
+    let kind: str = match app.route { .Bills => "bill", .Expenses => "receipt", _ => "" }
     for f in files {
         let name = invoice.clean_file_name(f.name)
         if f.folder {
@@ -428,6 +433,7 @@ fn App.add_files(mut app: App, e: Event) {
         if app.twin(f.hash) is .Some((key, has)) {
             twins.push((move name, has))
             app.go_with(key, target)
+            if brings && !key.is_empty() { app.bring_paper(key) }
             app.commands.push(Command { name: "docs.forget", key: f.id.clone() })
             continue
         }
@@ -436,7 +442,7 @@ fn App.add_files(mut app: App, e: Event) {
         let paper = invoice.Document {
             id: f.id.clone()
             storage: app.library.target()
-            category: invoice.guess_category(name)
+            category: if invoice.guess_category(name).is_empty() { kind.clone() } else { invoice.guess_category(name) }
             format: invoice.Format.of(name, head)
             file_name: move name
             size: f.size
@@ -447,6 +453,7 @@ fn App.add_files(mut app: App, e: Event) {
             invoice: target.clone()
         }
         before += 1
+        if brings { app.vault.bringing = f.id.clone() }
         app.commands.push(send_document(paper))
         app.vault.sending.push(Sending { paper: move paper })
     }
@@ -480,7 +487,10 @@ fn App.on_sent(mut app: App, e: Event) {
         if d.storage is .Server && app.library.user is .None { return }
         app.library.papers.put(d, mut app.commands)
         app.go_with(paper_place(d).key(), target)
-        if !(app.route is .Vault) { app.vault.arrived += 1 }
+        if e.key == app.vault.bringing && !e.key.is_empty() {
+            app.vault.bringing = ""
+            app.bring_paper(paper_place(d).key())
+        } else if !(app.route is .Vault) { app.vault.arrived += 1 }
     }
     // The vault shows them itself.
     if app.vault.arrived > 0 && !app.vault.busy() {
@@ -555,7 +565,13 @@ fn App.change_papers(mut app: App, keys: [str], edit: invoice.DocumentEdit) {
 }
 
 /// The open document, like `server/9f2c`, or "".
-fn App.open_paper(app: App) -> str { if app.route is .Paper(place) { place.key() } else { "" } }
+fn App.open_paper(app: App) -> str {
+    match app.route {
+        .Paper(place) => place.key()
+        .NewPurchase | .Purchase(_) => app.purchase_paper()
+        _ => ""
+    }
+}
 
 /// Writes something about the open document.
 fn App.edit_paper(mut app: App, e: Event) {
@@ -607,10 +623,12 @@ fn App.interpret(mut app: App) {
     let names: Set<str> = Set.new<str>()
     for r in app.library.records() { names.insert(r.invoice_fields.client_details.name.clone()) }
     for d in app.library.papers.all() { names.insert(d.party.clone()) }
+    for p in app.library.purchases.all() { names.insert(p.vendor.clone()) }
     // The client that new invoices used to start with isn't anybody.
     names.remove("John Doe")
     app.vault.opened.says = invoice.Reading.of(text, app.library.defaults.company_details.name, names.items_view())
     app.vault.opened.mentions = .Some(invoice.Mentions.of(text))
+    app.guess_purchase()
 }
 
 /// Takes the answer to `docs.read`, and gives the text, which is stored now.

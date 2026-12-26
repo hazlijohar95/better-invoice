@@ -36,9 +36,11 @@ pub enum Dialog {
     Link
     /// Deleting everything in one place, and what's typed so far to confirm it.
     Erase(invoice.Storage, str)
-    /// The open invoice was changed somewhere else since it was opened here.
+    /// Deleting the purchase at this place.
+    DropPurchase(Place)
+    /// The open invoice or purchase was changed somewhere else since it was opened here.
     Conflict
-    /// Leaving the open invoice for this address, with changes that can be neither saved nor kept.
+    /// Leaving what's being written for this address, with changes that can be neither saved nor kept.
     Leave(str)
 }
 
@@ -95,7 +97,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         "events" | "transfer" | "delete" | "picture" => {
             let place = place_of(e.key) ?? { return }
             match e.name {
-                "events" => app.open_events(place)
+                "events" => app.open_events(INVOICES, place)
                 "transfer" => { app.prompt.dialog = .Move(place.clone()) }
                 "delete" => { app.prompt.dialog = .Delete(place.clone()) }
                 _ => { app.prompt.dialog = .DropPicture(place.clone()) }
@@ -131,6 +133,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         }
         "reopen" => {
             app.prompt.dialog = .None
+            if app.buying.form is .Some(_) { return app.reopen_purchase() }
             let form = std.mem.take(mut app.editor.form) ?? { return }
             // What was typed goes, or it would come back as a draft.
             app.library.drop_draft(form.draft_id(), mut app.commands)
@@ -246,12 +249,17 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .Conflict => {
             app.prompt.dialog = .None
+            if app.buying.form is .Some(_) { return app.replace_purchase(e) }
             let form = std.mem.take(mut app.editor.form) ?? { return }
             form.from = .None
             // A new one is stored already, so now it's an edit of that.
             if form.saved is .None { form.saved = .Some(Place { storage: app.library.target(), id: form.key.clone() }) }
             app.editor.form = .Some(move form)
             app.save(e)
+        }
+        .DropPurchase(place) => {
+            let ask = delete_purchase(place).then("purchase.deleted", place.key())
+            app.wait_for(move ask)
         }
         .DropDraft(id) => {
             let gone = id.clone()
@@ -300,7 +308,7 @@ fn App.on_confirmed(mut app: App, e: Event) {
                 app.library.show(r, mut app.commands)
                 app.good(if parts[0] == "unevent" { "Taken back" } else { "Added" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
             }
-            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(place) }
+            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(INVOICES, place) }
         }
         "share" | "unshare" => {
             if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }

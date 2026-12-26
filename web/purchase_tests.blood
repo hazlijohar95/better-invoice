@@ -1,0 +1,219 @@
+namespace web
+
+/// A purchase as a list has it.
+fn purchase(id: str, vendor: str, date: str, amount: str) -> invoice.Purchase {
+    invoice.Purchase { id: id.clone(), storage: .Local, vendor: vendor.clone(), date: date.clone(), currency: "USD", lines: [invoice.Cost { category: "Travel", amount: dec(amount) }], created_at: 1, revision: "r" }
+}
+
+fn bought(path: str, account: bool, rows: [invoice.Purchase]) -> App {
+    let app = started(path, account)
+    tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in rows], "\n"))
+    app
+}
+
+fn receipt(id: str, more: str) -> str { "{\"id\":\"$id\",\"storage\":\"local\",\"fileName\":\"$id.pdf\",\"format\":\"pdf\",\"size\":10,\"createdAt\":1$more}" }
+
+fn sent_purchase(app: App) -> LocalPurchase fails { std.json.Bad } { std.json.decode<LocalPurchase>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
+
+test "a receipt is saved paid, and a bill isn't" {
+    let app = started("/expenses/new", false)
+    tell(mut app, "purchase.save", "", "")
+    assert asked(app, "db.save") is .None && app.view().contains("Enter who you bought it from") && app.view().contains("Enter what it cost")
+    tell(mut app, "purchase.field", "vendor", "Acme")
+    tell(mut app, "purchase.field", "lines.0.amount", "1,250.50")
+    tell(mut app, "purchase.field", "lines.0.category", "travel")
+    assert app.buying.unsaved()
+    tell(mut app, "purchase.save", "", "")
+    let s = sent_purchase(app)?
+    let p = s.record.clone()
+    assert s.from is .None && p.vendor == "Acme" && p.date == "2026-12-24" && p.lines[0].category == "Travel" && p.lines[0].amount == dec("1250.5")
+    assert p.events.len() == 1 && p.events[0].day == "2026-12-24" && p.events[0].amount is .None && p.created_at == 1000
+    // It isn't sent twice, and its answer leads back to the list.
+    tell(mut app, "purchase.save", "", "")
+    assert asked(app, "db.save") is .None
+    tell(mut app, "purchase.saved", "new-id ", std.json.encode(p))
+    assert (asked(app, "go") ?? { return assert false }).key == "/expenses" && !app.buying.unsaved()
+    tell(mut app, "go", "/expenses", "")
+    assert app.view().contains("Acme") && app.view().contains("$1,250.50")
+
+    tell(mut app, "go", "/expenses/new?as=bill", "")
+    tell(mut app, "purchase.field", "vendor", "acme")
+    // What was bought last from the same vendor fills in the rest.
+    assert app.view().contains("value=\"Travel\"")
+    tell(mut app, "purchase.field", "lines.0.amount", "20")
+    tell(mut app, "purchase.field", "dueDate", "2026-12-28")
+    tell(mut app, "purchase.save", "", "")
+    let bill = sent_purchase(app)?.record
+    assert bill.events.is_empty() && bill.due_date == .Some("2026-12-28")
+    tell(mut app, "purchase.saved", "new-id ", std.json.encode(invoice.Purchase { id: "b", ..bill.clone() }))
+    assert (asked(app, "go") ?? { return assert false }).key == "/bills"
+}
+
+test "bills are grouped by when they're due, and paid with one click" {
+    let rows: Vec<invoice.Purchase> = []
+    for (id, due) in [("late", "2026-12-20"), ("soon", "2026-12-25"), ("later", "2027-03-01"), ("open", "")] {
+        rows.push(invoice.Purchase { due_date: if due.is_empty() { .None } else { .Some(due.clone()) }, ..purchase(id, "V-$id", "2026-12-01", "10") })
+    }
+    rows.push(invoice.Purchase { events: [invoice.Event { id: "e", act: .Paid, day: "2026-12-02" }], ..purchase("paid", "V-paid", "2026-12-01", "10") })
+    let app = bought("/bills", false, rows)
+    let page = app.view()
+    for text in ["4 days late", "tomorrow", "in 67 days", "No due date", "V-open", "<span class=\"count\""] { assert page.contains(text) }
+    assert !page.contains("V-paid")
+    tell(mut app, "purchase.pay", "local/late", "")
+    let ask = asked(app, "db.event") ?? { return assert false }
+    let event = std.json.decode<LocalEvent>(ask.value)?.add ?? { return assert false }
+    assert ask.key == PURCHASES && event.act is .Paid && event.day == "2026-12-24" && event.amount is .None
+    // Not again while it's on its way.
+    tell(mut app, "purchase.pay", "local/late", "")
+    assert asked(app, "db.event") is .None
+    tell(mut app, "purchase.noted", "pay local/late", std.json.encode(invoice.Purchase { events: [event.clone()], ..rows[0].clone() }))
+    assert !app.view().contains("V-late<") && app.buying.paying.is_empty()
+    tell(mut app, "go", "/dashboard", "")
+    assert app.view().contains("1 bill is due within 7 days")
+}
+
+test "part of a bill is paid in the same dialog as an invoice" {
+    let app = bought("/bills", false, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut app, "purchase.events", "local/a", "")
+    let page = app.view()
+    assert page.contains("Money back") && !page.contains("Voided") && page.contains("value=\"100\"")
+    tell(mut app, "event", "amount", "30")
+    tell(mut app, "confirm", "", "")
+    let ask = asked(app, "db.event") ?? { return assert false }
+    assert ask.then == "purchase.noted" && ask.key == PURCHASES
+    let paid = invoice.Event { id: "e", act: .Paid, day: "2026-12-24", amount: .Some(dec("30")) }
+    tell(mut app, "purchase.noted", "event", std.json.encode(invoice.Purchase { events: [paid], ..purchase("a", "Acme", "2026-12-01", "100") }))
+    assert app.prompt.dialog is .None && app.view().contains("$70.00") && app.view().contains("of $100.00")
+}
+
+test "expenses show where the money went, for a month and a category" {
+    let rent = purchase("r", "Landlord", "2026-12-03", "900")
+    rent.lines[0].category = "Rent"
+    let app = bought("/expenses", false, [purchase("a", "Acme", "2026-12-01", "100"), rent, purchase("old", "Past Ltd", "2026-11-05", "60")])
+    let page = app.view()
+    assert page.contains("$1,000.00") && page.contains("$60.00 in November 2026") && page.contains("3 bills") && page.contains("2 expenses") && !page.contains("Past Ltd</a>")
+    tell(mut app, "purchase.category", "Rent", "")
+    assert app.view().contains("Landlord</a>") && !app.view().contains("Acme</a>")
+    tell(mut app, "purchase.category", "Rent", "")
+    tell(mut app, "books.period", "", "2026-11")
+    assert app.view().contains("Past Ltd</a>")
+    // The books have them too, and lead to them.
+    tell(mut app, "go", "/books", "")
+    assert app.view().contains("Accounts payable") && app.view().contains("href=\"/expenses/local/old\"")
+}
+
+test "a document in the vault becomes an expense that it stays with" {
+    let app = started("/expenses", false)
+    tell(mut app, "papers", "local", "[${receipt("d", ",\"category\":\"receipt\",\"day\":\"2026-12-05\",\"party\":\"Cafe\",\"amount\":\"12.50\",\"currency\":\"EUR\"")}]")
+    assert app.view().contains("not in your expenses yet") && app.view().contains("/expenses/new?document=local/d")
+    tell(mut app, "go", "/expenses/new?document=local/d", "")
+    assert asked(app, "docs.read") is .Some(_) && app.view().contains("data-viewer=\"local/d\"")
+    let form = app.buying.form.clone() ?? { return assert false }
+    assert form.purchase.vendor == "Cafe" && form.purchase.date == "2026-12-05" && form.purchase.currency == "EUR" && form.rows[0].amount == "12.50" && form.paid
+    assert !app.buying.unsaved()
+    // What's typed stays when the document's text arrives later.
+    tell(mut app, "purchase.field", "vendor", "Kopi")
+    tell(mut app, "vault.opened", "local/d", "\"Total EUR 99.00\"")
+    assert (app.buying.form.clone() ?? { return assert false }).purchase.vendor == "Kopi"
+    tell(mut app, "purchase.save", "", "")
+    let ask = asked(app, "db.save") ?? { return assert false }
+    tell(mut app, ask.then, ask.tag, std.json.encode(sent_purchase(app)?.record))
+    assert app.library.papers.local[0].invoice == "new-id" && (asked(app, "docs.edit") ?? { return assert false }).key == "local/d"
+    tell(mut app, "go", "/expenses", "")
+    assert !app.view().contains("not in your expenses yet")
+    tell(mut app, "go", "/vault/file/local/d", "")
+    assert app.view().contains("href=\"/expenses/local/new-id\"")
+}
+
+test "a file dropped on Bills opens as a bill, and several are offered" {
+    let app = started("/bills", false)
+    tell(mut app, "vault.add", "", "[{\"id\":\"f\",\"name\":\"scan.pdf\",\"size\":10,\"hash\":\"h\"}]")
+    let sent = std.json.decode<invoice.Document>((asked(app, "docs.send") ?? { return assert false }).value)?
+    assert sent.category == "bill"
+    tell(mut app, "vault.sent", "f", std.json.encode(sent))
+    assert (asked(app, "go") ?? { return assert false }).key == "/expenses/new?document=local%2Ff&as=bill"
+    tell(mut app, "go", "/expenses/new?document=local%2Ff&as=bill", "")
+    assert app.view().contains("data-viewer=\"local/f\"") && app.view().contains("value=\"no\" checked")
+    tell(mut app, "go", "/bills", "")
+    tell(mut app, "vault.add", "", "[{\"id\":\"g\",\"name\":\"a.pdf\",\"size\":10,\"hash\":\"i\"},{\"id\":\"k\",\"name\":\"b.pdf\",\"size\":10,\"hash\":\"j\"}]")
+    tell(mut app, "vault.sent", "g", std.json.encode(invoice.Document { id: "g", storage: .Local, file_name: "a.pdf", category: "bill" }))
+    assert asked(app, "go") is .None && app.view().contains("a.pdf")
+}
+
+test "an expense that's there already is pointed out" {
+    let app = bought("/expenses/new", false, [invoice.Purchase { number: "A-7", ..purchase("a", "Acme", "2026-12-01", "100") }])
+    tell(mut app, "purchase.field", "vendor", "ACME")
+    tell(mut app, "purchase.field", "number", "a-7")
+    assert app.view().contains("You may have this one already") && app.view().contains("/expenses/local/a")
+    tell(mut app, "purchase.field", "number", "a-8")
+    assert !app.view().contains("You may have this one already")
+}
+
+test "an edit is made to its own revision, and asks before it replaces another" {
+    let app = started("/expenses/server/a", true)
+    let old = invoice.Purchase { storage: .Server, ..purchase("a", "Acme", "2026-12-01", "100") }
+    assert app.view().contains("Expense not found")
+    tell(mut app, "refresh", "", "")
+    tell(mut app, "purchases", "server/2", "[${std.json.encode(old)},null]")
+    assert app.library.purchases.unreadable() == 1
+    tell(mut app, "purchase.field", "lines.0.amount", "5x")
+    assert app.view().contains("Enter a number")
+    tell(mut app, "purchase.save", "", "")
+    assert asked(app, "http") is .None
+    tell(mut app, "purchase.field", "lines.0.amount", "50")
+    // Leaving would lose it.
+    tell(mut app, "visit", "/bills", "")
+    assert app.prompt.dialog is .Leave(_)
+    tell(mut app, "close", "", "")
+    tell(mut app, "purchase.save", "", "")
+    let ask = asked(app, "http") ?? { return assert false }
+    assert ask.key == "PUT /api/purchases/a" && std.json.decode<invoice.SavePurchase>(ask.value)?.from == .Some("r")
+    app.handle(Event { name: "purchase.saved", key: "a ", value: "Changed", ok: false, code: invoice.CHANGED, today: "2026-12-24", id: "n" })
+    assert app.prompt.dialog is .Conflict && app.buying.unsaved()
+    tell(mut app, "confirm", "", "")
+    assert std.json.decode<invoice.SavePurchase>((asked(app, "http") ?? { return assert false }).value)?.from is .None
+    app.handle(Event { name: "purchase.saved", key: "a ", value: "Changed", ok: false, code: invoice.CHANGED, today: "2026-12-24", id: "n" })
+    tell(mut app, "reopen", "", "")
+    tell(mut app, "purchases", "server/3", "[${std.json.encode(invoice.Purchase { revision: "r9", ..old.clone() })}]")
+    assert (app.buying.form.clone() ?? { return assert false }).from == .Some("r9")
+}
+
+test "this browser's expenses move to the account one by one, each once" {
+    let app = bought("/expenses", true, [purchase("a", "Acme", "2026-12-01", "100"), purchase("b", "Best", "2026-12-02", "20")])
+    tell(mut app, "purchases", "server/1", "[]")
+    app.library.purchases.server = [invoice.Purchase { storage: .Server, ..purchase("b", "Best", "2026-12-02", "20") }]
+    assert app.view().contains("2 expenses are only in this browser")
+    tell(mut app, "purchase.move", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "PUT /api/purchases/a"
+    tell(mut app, "purchase.moved", "a", std.json.encode(invoice.Purchase { storage: .Server, ..purchase("a", "Acme", "2026-12-01", "100") }))
+    assert (asked(app, "db.delete") ?? { return assert false }).value == "a"
+    tell(mut app, "purchase.cleared", "a", "")
+    // The account has this one, so only the copy here goes.
+    assert asked(app, "http") is .None && (asked(app, "db.delete") ?? { return assert false }).value == "b"
+    tell(mut app, "purchase.cleared", "b", "")
+    assert app.library.purchases.local.is_empty() && app.library.purchases.server.len() == 2 && app.library.purchases.moving.is_empty()
+
+    let stuck = bought("/expenses", true, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut stuck, "purchase.move", "", "")
+    refuse(mut stuck, "purchase.moved", "a", "Full")
+    assert stuck.library.purchases.local.len() == 1 && stuck.library.purchases.moving.is_empty()
+}
+
+test "a deleted expense lets go of its document" {
+    let app = bought("/expenses/local/a", false, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut app, "papers", "local", "[${receipt("d", ",\"invoice\":\"a\"")}]")
+    assert app.view().contains("data-viewer=\"local/d\"")
+    tell(mut app, "purchase.delete", "local/a", "")
+    tell(mut app, "confirm", "", "")
+    assert asked(app, "db.delete") is .Some(_)
+    tell(mut app, "purchase.deleted", "local/a", "")
+    assert app.library.purchases.local.is_empty() && app.library.papers.local[0].invoice.is_empty() && (asked(app, "go") ?? { return assert false }).key == "/expenses"
+}
+
+test "an expense's words can't become markup" {
+    let app = bought("/expenses", false, [purchase("a", "<img src=x>", "2026-12-01", "100")])
+    for path in ["/expenses", "/bills", "/expenses/local/a", "/books"] {
+        tell(mut app, "go", path, "")
+        assert !app.view().contains("<img src=x")
+    }
+}

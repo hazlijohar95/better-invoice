@@ -4,6 +4,7 @@
 namespace web
 
 const INVOICES: str = "inv_invoices"
+const PURCHASES: str = "inv_purchases"
 const IMAGES: str = "inv_images"
 const DEFAULTS: str = "inv_default_details"
 
@@ -81,22 +82,25 @@ fn save_edit(place: Place, move old: Option<invoice.Record>, form: Form, now: i6
     }
 }
 
-/// Adds or takes back one event. The rest of the invoice isn't sent, so this can't undo an edit made
+/// Where the account has what this browser keeps in `store`.
+fn api_of(store: str) -> str { "/api/${store["inv_".len()..]}" }
+
+/// Adds or takes back one event of an invoice or a purchase, whichever `store` has. The rest of it isn't sent, so this can't undo an edit made
 /// somewhere else, nor another event.
 @derive(std.Json)
 struct LocalEvent { id: str, add: Option<invoice.Event> = .None, remove: str = "" }
 
-fn save_event(place: Place, event: invoice.Event) -> Command {
+fn save_event(store: str, place: Place, event: invoice.Event) -> Command {
     match place.storage {
-        .Local => Command { name: "db.event", key: INVOICES, value: std.json.encode(LocalEvent { id: place.id.clone(), add: .Some(event.clone()) }) }
-        .Server => http("POST /api/invoices/${place.id}/events", std.json.encode(event))
+        .Local => Command { name: "db.event", key: store.clone(), value: std.json.encode(LocalEvent { id: place.id.clone(), add: .Some(event.clone()) }) }
+        .Server => http("POST ${api_of(store)}/${place.id}/events", std.json.encode(event))
     }
 }
 
-fn delete_event(place: Place, id: str) -> Command {
+fn delete_event(store: str, place: Place, id: str) -> Command {
     match place.storage {
-        .Local => Command { name: "db.event", key: INVOICES, value: std.json.encode(LocalEvent { id: place.id.clone(), remove: id.clone() }) }
-        .Server => http("DELETE /api/invoices/${place.id}/events/$id", "")
+        .Local => Command { name: "db.event", key: store.clone(), value: std.json.encode(LocalEvent { id: place.id.clone(), remove: id.clone() }) }
+        .Server => http("DELETE ${api_of(store)}/${place.id}/events/$id", "")
     }
 }
 
@@ -110,6 +114,32 @@ fn copy_to_account(r: invoice.Record) -> Command {
         created_at: .Some(r.created_at)
         events: .Some(r.events.clone())
     }))
+}
+
+/// A purchase for this browser to keep. It's refused when the one it replaces isn't `from`.
+@derive(std.Json)
+struct LocalPurchase { from: Option<str>, record: invoice.Purchase }
+
+fn list_purchases(storage: invoice.Storage) -> Command {
+    match storage {
+        .Local => Command { name: "db.lines", key: PURCHASES }
+        .Server => http("GET /api/purchases", "")
+    }
+}
+
+/// Stores a purchase where it says it's kept, over revision `from` or over whatever is there.
+fn save_purchase(p: invoice.Purchase, from: Option<str>) -> Command {
+    match p.storage {
+        .Local => Command { name: "db.save", key: PURCHASES, value: std.json.encode(LocalPurchase { from: from.clone(), record: p.clone() }) }
+        .Server => http("PUT /api/purchases/${p.id}", std.json.encode(invoice.SavePurchase { purchase: p.clone(), from: from.clone() }))
+    }
+}
+
+fn delete_purchase(place: Place) -> Command {
+    match place.storage {
+        .Local => drop_from(PURCHASES, place.id)
+        .Server => http("DELETE /api/purchases/${place.id}", "")
+    }
 }
 
 fn delete_invoice(place: Place) -> Command {

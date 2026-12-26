@@ -172,16 +172,24 @@ fn in_day_order(events: [Event]) -> Vec<view Event> {
     out
 }
 
+/// What payments are counted against, whether someone owes us or we owe them.
+struct Terms { kind: Kind, currency: str, due_date: Option<str>, total: decimal.Decimal }
+
+fn Invoice.terms(inv: Invoice, total: decimal.Decimal) -> Terms {
+    let d = inv.invoice_details
+    Terms { kind: d.kind, currency: d.currency.clone(), due_date: d.due_date.clone(), total }
+}
+
 /// The payments and refunds in the order they happened, with the amount of those that say "all of it"
 /// worked out, and what they leave of the money. What was paid is rounded to what the currency can pay.
-fn Invoice.count_money(inv: Invoice, events: [Event], total: decimal.Decimal) -> (Vec<Move>, Purse) {
+fn Terms.count_money(terms: Terms, events: [Event]) -> (Vec<Move>, Purse) {
     let out: Vec<Move> = []
-    let kind = inv.invoice_details.kind
+    let (kind, total) = (terms.kind, terms.total)
     let purse = Purse {}
     let refunded = decimal.Decimal.ZERO
     for e in in_day_order(events) {
         if !e.act.moves(kind) { continue }
-        let given: Option<decimal.Decimal> = if e.amount is .Some(a) { .Some(payable(a, inv.invoice_details.currency) ?? a) } else { .None }
+        let given: Option<decimal.Decimal> = if e.amount is .Some(a) { .Some(payable(a, terms.currency) ?? a) } else { .None }
         if e.act is .Paid {
             let amount = given ?? above_zero(total.saturating_sub(purse.has()))
             purse.pay(amount)
@@ -198,19 +206,20 @@ fn Invoice.count_money(inv: Invoice, events: [Event], total: decimal.Decimal) ->
 }
 
 pub fn Invoice.moves(inv: Invoice, events: [Event], total: decimal.Decimal) -> Vec<Move> {
-    let (moves, _) = inv.count_money(events, total)
+    let (moves, _) = inv.terms(total).count_money(events)
     moves
 }
 
 fn above_zero(x: decimal.Decimal) -> decimal.Decimal { decimal.Decimal.max(x, decimal.Decimal.ZERO) }
 
 /// Where it stands on the day `today`. Fails when its total is too large to calculate.
-pub fn Invoice.standing(inv: Invoice, events: [Event], today: str) -> Standing fails { std.Overflow } {
-    let d = inv.invoice_details
-    let total = inv.total()?
+pub fn Invoice.standing(inv: Invoice, events: [Event], today: str) -> Standing fails { std.Overflow } { inv.terms(inv.total()?).standing(events, today) }
+
+fn Terms.standing(d: Terms, events: [Event], today: str) -> Standing {
+    let total = d.total
     let out = Standing { state: .Open, total, paid: decimal.Decimal.ZERO, refunded: decimal.Decimal.ZERO, left: decimal.Decimal.ZERO, day: "" }
     let credit = d.kind is .Credit
-    let (moves, purse) = inv.count_money(events, total)
+    let (moves, purse) = d.count_money(events)
     let paid_day: str = ""
     let refund_day: str = ""
     for m in moves {
@@ -268,7 +277,7 @@ pub fn Invoice.standing(inv: Invoice, events: [Event], today: str) -> Standing f
 pub fn Record.excess(r: Record) -> decimal.Decimal fails { std.Overflow } {
     if !(r.invoice_fields.invoice_details.kind is .Invoice) { return decimal.Decimal.ZERO }
     let total = r.invoice_fields.total()?
-    let (_, purse) = r.invoice_fields.count_money(r.events, total)
+    let (_, purse) = r.invoice_fields.terms(total).count_money(r.events)
     if std.slice.any(r.events, { e => e.act is .Voided }) { purse.has() } else { above_zero(purse.owed(total).neg()) }
 }
 

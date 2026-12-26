@@ -1,0 +1,177 @@
+/// What someone bought: a receipt that's paid already, or a bill that's still to be paid. They're one
+/// record, so that nothing is written down twice. Which of the two it is follows from its payments.
+namespace invoice
+
+/// One thing on a purchase.
+@derive(Eq, std.Json)
+pub struct Cost {
+    /// What kind of expense it is, in the owner's words, or "".
+    pub category: str = ""
+    pub description: str = ""
+    /// What it cost, with every tax. Less than zero for something taken off.
+    pub amount: decimal.Decimal = decimal.Decimal.ZERO
+    /// The part of `amount` that's tax its owner can claim back. Whether they can isn't known here.
+    pub tax: decimal.Decimal = decimal.Decimal.ZERO
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Purchase {
+    pub id: str = ""
+    @std.Json(rename: "type")
+    pub storage: Storage = .Server
+    pub vendor: str = ""
+    /// The number that the vendor gave it, or "".
+    pub number: str = ""
+    /// `YYYY-MM-DD`, like the day it's due.
+    pub date: str = ""
+    pub due_date: Option<str> = .None
+    pub currency: str = ""
+    pub lines: Vec<Cost> = []
+    pub note: str = ""
+    /// What was paid, and what came back.
+    pub events: Vec<Event> = []
+    pub created_at: i64 = 0
+    pub updated_at: i64 = 0
+    /// Names the last edit. Saving from an older copy is refused.
+    pub revision: str = ""
+}
+
+/// A purchase to be saved, new or changed.
+@derive(std.Json)
+pub struct SavePurchase {
+    pub purchase: Purchase
+    /// The revision it was changed from, or none to replace whatever is stored.
+    pub from: Option<str> = .None
+}
+
+/// The kinds of expense that are offered to start with. Anybody can use their own.
+pub const EXPENSES: [str; 16] = [
+    "Advertising", "Bank fees", "Contractors", "Cost of goods", "Equipment", "Insurance", "Meals", "Office supplies",
+    "Phone and internet", "Professional fees", "Rent", "Repairs", "Software", "Training", "Travel", "Utilities",
+]
+
+/// What a line without a category is listed under.
+pub const UNSORTED: str = "Uncategorized"
+
+pub const MAX_COSTS: u64 = 100
+const MAX_NAME: u64 = 200
+
+/// The spelling in `known` of a category that's in there, or else the text itself. `meals` and `Meals` are
+/// one category.
+pub fn same_category(text: str, known: [str]) -> str {
+    let low = std.text.lower(text)
+    for each in known { if std.text.lower(each) == low { return each.clone() } }
+    text.clone()
+}
+
+/// The same purchase as it's stored.
+pub fn Purchase.clean(move p: Purchase) -> Purchase {
+    p.vendor = one_line(p.vendor, MAX_NAME)
+    p.number = one_line(p.number, MAX_NAME)
+    p.currency = std.text.upper(p.currency.trim())
+    p.note = clean_summary(p.note)
+    if p.due_date is .Some(day) && day.is_empty() { p.due_date = .None }
+    for l in mut p.lines {
+        l.category = same_category(one_line(l.category, MAX_NAME), EXPENSES)
+        l.description = one_line(l.description, MAX_NAME)
+    }
+    p
+}
+
+pub fn Purchase.total(p: Purchase) -> decimal.Decimal fails { std.Overflow } {
+    let out = decimal.Decimal.ZERO
+    for l in p.lines { out = out.checked_add(payable(l.amount, p.currency)?)? }
+    out
+}
+
+pub fn Purchase.issues(p: Purchase) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    need(mut out, p.vendor, "vendor", "Enter who you bought it from")
+    need(mut out, p.currency, "currency", "Choose a currency")
+    require(mut out, p.currency.len() <= 10, "currency", "Write the currency as a code, such as USD")
+    require(mut out, is_day(p.date), "date", "Choose the date on it")
+    if p.due_date is .Some(day) {
+        require(mut out, is_day(day), "dueDate", "Choose the day it's due")
+        require(mut out, !(is_day(day) && is_day(p.date) && std.text.cmp(day, p.date) is .Less), "dueDate", "It's due before its own date")
+    }
+    if p.lines.is_empty() { out.push(Issue { path: "lines", message: "Add what you bought", missing: true }) }
+    if p.lines.len() > MAX_COSTS {
+        out.push(Issue { path: "lines", message: "A purchase can have $MAX_COSTS lines at most" })
+        return out
+    }
+    for i in 0..p.lines.len() {
+        let l = p.lines[i]
+        let paid = payable(l.amount, p.currency) ?? l.amount
+        let tax = payable(l.tax, p.currency) ?? l.tax
+        if paid.is_zero() { out.push(Issue { path: "lines.$i.amount", message: "Enter what it cost", missing: true }) }
+        let fits = tax.is_zero() || (tax.is_negative() == paid.is_negative() && !decimal.Decimal.lt(paid.abs(), tax.abs()))
+        require(mut out, fits, "lines.$i.tax", "The tax is part of the amount, so it can't be more")
+    }
+    match try p.total() {
+        .Err(_) => out.push(Issue { path: "lines", message: "The total is too large to calculate" })
+        .Ok(total) => require(mut out, !total.is_negative(), "lines", "The total is below zero. Add money you got back as a refund on the purchase it's for")
+    }
+    if p.events.len() > MAX_EVENTS { out.push(Issue { path: "events", message: "A purchase can have $MAX_EVENTS payments at most" }) }
+    for e in p.events {
+        let wrong = payment_problem(e)
+        if !wrong.is_empty() { out.push(Issue { path: "events", message: move wrong }) }
+    }
+    out
+}
+
+/// What's wrong with a payment or a refund, or "". Nothing else happens to a purchase: one that's wrong is
+/// changed or deleted, since its number isn't ours.
+pub fn payment_problem(e: Event) -> str {
+    if e.act.has_amount() { e.problem(.Invoice) } else { "A purchase can only be paid or refunded." }
+}
+
+/// Adds an event, or replaces the one with its id. `false` when there's no room for another.
+pub fn Purchase.add_event(mut p: Purchase, e: Event) -> bool {
+    match p.events.find_index({ x => x.id == e.id }) {
+        .Some(i) => { p.events[i] = e.clone() }
+        .None => {
+            if p.events.len() >= MAX_EVENTS { return false }
+            p.events.push(e.clone())
+        }
+    }
+    true
+}
+
+/// Whether what's written on it has all of these words, as `search_words` gives them.
+pub fn Purchase.has_words(p: Purchase, words: [str]) -> bool {
+    let text = std.text.lower("${p.vendor} ${p.number} ${p.note} ${std.text.join(["${l.category} ${l.description}" for l in p.lines], " ")}")
+    std.slice.all(words, { word => text.contains(word) })
+}
+
+/// It's an invoice from the other side, so payments count the same way.
+fn Purchase.terms(p: Purchase, total: decimal.Decimal) -> Terms { Terms { kind: .Invoice, currency: p.currency.clone(), due_date: p.due_date.clone(), total } }
+
+pub fn Purchase.standing(p: Purchase, today: str) -> Standing fails { std.Overflow } { p.terms(p.total()?).standing(p.events, today) }
+
+/// What was paid that isn't owed, and hasn't come back.
+pub fn Purchase.excess(p: Purchase) -> decimal.Decimal fails { std.Overflow } {
+    let total = p.total()?
+    let (_, purse) = p.terms(total).count_money(p.events)
+    above_zero(purse.owed(total).neg())
+}
+
+/// The purchases in both places, newest first. One in both is the account's.
+pub fn merge_purchases(local: [Purchase], server: [Purchase]) -> Vec<view Purchase> {
+    let out: Vec<view Purchase> = []
+    let synced: Set<str> = Set.new<str>()
+    for p in server {
+        let one: view Purchase = p
+        out.push(one)
+        synced.insert(p.id.clone())
+    }
+    for p in local {
+        let one: view Purchase = p
+        if !synced.contains(p.id) { out.push(one) }
+    }
+    out.sort_by { a, b =>
+        let by_day = std.text.cmp(b.date, a.date)
+        if !(by_day is .Equal) { by_day } else if a.created_at == b.created_at { std.text.cmp(a.id, b.id) } else if a.created_at > b.created_at { .Less } else { .Greater }
+    }
+    out
+}

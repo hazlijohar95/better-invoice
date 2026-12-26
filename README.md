@@ -1,6 +1,6 @@
 # Invoice by Better-Accountant
 
-Write an invoice in the browser, see it as you type, and download it as PDF or PNG. It's saved in the browser, or in your account if you sign in. A vault keeps the receipts and contracts that go with it.
+Write an invoice in the browser, see it as you type, and download it as PDF or PNG. Add what you spend, and see which bills are due and where the money goes. It's saved in the browser, or in your account if you sign in. A vault keeps the receipts and contracts that go with it.
 
 It's [Invoicely](https://github.com/legions-developer/invoicely) rewritten in [Blood](https://github.com/anomalyco/blood), which compiles to wasm for both the browser and the server. It runs on a Cloudflare Worker, with [Neon](https://neon.com) Postgres and R2.
 

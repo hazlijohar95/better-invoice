@@ -1,5 +1,5 @@
 /// The search over everything, which opens with ⌘K on any screen: the app's own screens, the saved
-/// invoices and the vault's documents. All of it is in memory already, so each key answers at once.
+/// invoices, expenses and the vault's documents. All of it is in memory already, so each key answers at once.
 namespace web
 
 /// Something that was found, and the address it opens.
@@ -33,6 +33,13 @@ fn App.hits(app: App) -> Vec<Hit> {
         out.push(Hit { group: "Invoices", picture: "receipt", name: r.invoice_fields.number(), detail: move client, address: "/edit/${record_place(r).key()}" })
         count += 1
     }
+    count = 0
+    for p in app.library.purchases.all() {
+        if count == HITS || words.is_empty() { break }
+        if !p.has_words(words) { continue }
+        out.push(Hit { group: "Expenses", picture: "wallet", name: purchase_name(p), detail: "${day_text(p.date)} · ${money(p.currency, try p.total())}", address: "/expenses/${purchase_place(p).key()}" })
+        count += 1
+    }
     // The vault has a search of its own, so its documents only show up once they're looked for.
     if words.is_empty() { return out }
     count = 0
@@ -59,7 +66,7 @@ fn App.search_view(app: App) -> str {
         list.push("<li id=\"hit-$i\" class=\"hit\" role=\"option\" aria-selected=\"${if i == at { "true" } else { "false" }}\" data-on=\"search.open\" data-key=\"${esc(h.address)}\">${icon(h.picture)}<span>${esc(h.name)}</span><small>${esc(h.detail)}</small></li>")
     }
     if hits.is_empty() { list.push("<li class=\"hit-none\" role=\"presentation\">Nothing matches “${esc(app.prompt.find)}”</li>") }
-    "<dialog class=\"modal palette\" data-modal data-id=\"search\" aria-label=\"Search\"><label class=\"palette-field\">${icon("search")}<input type=\"search\" autofocus autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"true\" aria-controls=\"hits\" aria-autocomplete=\"list\"${when(!hits.is_empty(), " aria-activedescendant=\"hit-$at\"")} aria-label=\"Search invoices, documents and screens\" placeholder=\"Search invoices, documents and screens\" data-input=\"search.text\" data-moves=\"search\" value=\"${esc(app.prompt.find)}\"></label><ul id=\"hits\" role=\"listbox\" aria-label=\"Results\">$list</ul><footer class=\"palette-foot\"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span><span><kbd>esc</kbd> to close</span></footer></dialog>"
+    "<dialog class=\"modal palette\" data-modal data-id=\"search\" aria-label=\"Search\"><label class=\"palette-field\">${icon("search")}<input type=\"search\" autofocus autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"true\" aria-controls=\"hits\" aria-autocomplete=\"list\"${when(!hits.is_empty(), " aria-activedescendant=\"hit-$at\"")} aria-label=\"Search invoices, expenses and documents\" placeholder=\"Search invoices, expenses and documents\" data-input=\"search.text\" data-moves=\"search\" value=\"${esc(app.prompt.find)}\"></label><ul id=\"hits\" role=\"listbox\" aria-label=\"Results\">$list</ul><footer class=\"palette-foot\"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span><span><kbd>esc</kbd> to close</span></footer></dialog>"
 }
 
 fn App.on_search(mut app: App, e: Event) {

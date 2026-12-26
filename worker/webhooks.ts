@@ -23,7 +23,7 @@ const KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 const SEND_SIZE = 100;
 
 type Hook = { id: string; url: string; secret: string; received: number; failingSince: number | null; lease: number };
-type Change = { number: number; kind: string; invoiceId: string; eventId: string | null; createdAt: number };
+type Change = { number: number; kind: string; documentId: string; eventId: string | null; createdAt: number };
 
 const encoder = new TextEncoder();
 
@@ -76,18 +76,19 @@ async function take(id: string): Promise<{ hook: Hook; changes: Change[] } | und
 	return {
 		hook: { id, url: row.url, secret: row.secret, received: Number(row.received), failingSince: row.failing_since === null ? null : Number(row.failing_since), lease },
 		// Postgres's large integers come as text.
-		changes: rows.map((c) => ({ number: Number(c.number), kind: c.kind, invoiceId: c.invoice_id, eventId: c.event_id, createdAt: Number(c.created_at) })),
+		changes: rows.map((c) => ({ number: Number(c.number), kind: c.kind, documentId: c.invoice_id, eventId: c.event_id, createdAt: Number(c.created_at) })),
 	};
 }
 
 /** Sends one change, signed as https://www.standardwebhooks.com says. Gives what went wrong, or "". */
 async function post(hook: Hook, change: Change): Promise<string> {
-	const { number, kind, invoiceId, eventId, createdAt } = change;
+	const { number, kind, documentId, eventId, createdAt } = change;
+	const bought = kind.startsWith("purchase.");
 	// The same as `GET /api/changes` gives.
 	const body = JSON.stringify({
 		type: kind,
 		timestamp: new Date(createdAt).toISOString().replace(/\.\d+Z$/, "Z"),
-		data: { number, invoiceId, eventId },
+		data: { number, invoiceId: bought ? null : documentId, purchaseId: bought ? documentId : null, eventId },
 	});
 	// It stays the same when a change is sent again.
 	const id = `${hook.id}-${number}`;

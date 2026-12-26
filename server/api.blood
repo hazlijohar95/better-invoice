@@ -43,6 +43,12 @@ enum Route {
     Share
     Unshare
     Shared
+    Purchases
+    Purchase
+    SavePurchase
+    DeletePurchase
+    AddPayment
+    RemovePayment
     Images
     AddImage
     Image
@@ -79,7 +85,7 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 54] = [
+const ROUTES: [Entry; 60] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -107,6 +113,12 @@ const ROUTES: [Entry; 54] = [
     Entry { method: .Delete, path: "/api/invoices/{id}/link", route: .Unshare, keys: true },
     // For anyone: the link is all it takes.
     Entry { method: .Get, path: "/api/shared/{id}", route: .Shared, keys: true },
+    Entry { method: .Get, path: "/api/purchases", route: .Purchases, keys: true },
+    Entry { method: .Get, path: "/api/purchases/{id}", route: .Purchase, keys: true },
+    Entry { method: .Put, path: "/api/purchases/{id}", route: .SavePurchase, keys: true },
+    Entry { method: .Delete, path: "/api/purchases/{id}", route: .DeletePurchase, keys: true },
+    Entry { method: .Post, path: "/api/purchases/{id}/events", route: .AddPayment, keys: true },
+    Entry { method: .Delete, path: "/api/purchases/{id}/events/{event}", route: .RemovePayment, keys: true },
     Entry { method: .Get, path: "/api/images", route: .Images, keys: true },
     Entry { method: .Post, path: "/api/images", route: .AddImage, keys: true },
     Entry { method: .Get, path: "/api/images/{id}", route: .Image, keys: true },
@@ -270,6 +282,23 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let .Some(row) = find_shared(id)? else { return refuse(404, NO_LINK) }
             if row.row.record(row.events) is .Some(r) { json(200, Shown.new(r.clone().for_others(), today)) } else { refuse(404, NO_LINK) }
         }
+        .Purchases => {
+            let list: Vec<Option<ShownPurchase>> = []
+            for p in move list_purchases(caller(req)?)?.known()? { list.push(if move p is .Some(found) { .Some(ShownPurchase.new(found, today)) } else { .None }) }
+            json(200, list)
+        }
+        .Purchase => {
+            let row = find_purchase(caller(req)?, id)?.known()? ?? { return refuse(404, NO_PURCHASE) }
+            if row.purchase() is .Some(p) { json(200, ShownPurchase.new(p.clone(), today)) } else { refuse(500, UNREADABLE_PURCHASE) }
+        }
+        .SavePurchase => save_purchase(caller(req)?, id, req.json<invoice.SavePurchase>()?, today)?
+        .DeletePurchase => deleted(delete_purchase(caller(req)?, id)?.known()?, NO_PURCHASE)
+        .AddPayment => {
+            let who = caller(req)?
+            let event = req.json<invoice.Event>()?
+            change_payment(who, id, event.id.clone(), .Some(event.clone()), today)?
+        }
+        .RemovePayment => change_payment(caller(req)?, id, req.param(1) ?? "", .None, today)?
         .Images => json(200, list_images(caller(req)?)?.known()?)
         .AddImage => {
             let who = caller(req)?

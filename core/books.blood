@@ -1,17 +1,17 @@
-/// The books: every invoice and payment in double entry, worked out from the invoices each time. Nobody
-/// writes them and nothing stores them, so they can't differ from what the invoices say.
+/// The books: every invoice, purchase and payment in double entry, worked out from those each time. Nobody
+/// writes them and nothing stores them, so they can't differ from what the documents say.
 ///
 /// What a document puts in each account follows from three things: what it comes to, the money that
 /// moved, and what's owed. A posting is the difference that one event made to that. So every posting
-/// balances, and what's owed in the books is what's left on the invoices.
+/// balances, and what's owed in the books is what's left on the documents.
 namespace invoice
 
-/// When a sale counts.
+/// When a sale or an expense counts.
 @derive(Copy, Eq)
 pub enum Basis {
-    /// On the day it's invoiced.
+    /// On the day of its invoice.
     Accrual
-    /// As the money for it comes in.
+    /// As the money for it moves.
     Cash
 }
 
@@ -27,22 +27,33 @@ pub enum BookAccount {
     Receivable
     /// Tax that clients held back, to pay it themselves.
     Withheld
+    /// Tax on purchases that can be claimed back.
+    Claimable
+    /// What's owed to vendors. More than zero for what they were paid too much.
+    Payable
     Tax
     Sales
     /// Money given back on an invoice that was settled.
     Refunds
+    Expenses
+    /// Money that came back on a purchase that was settled.
+    Returns
 }
 
-pub const ACCOUNTS: [BookAccount; 6] = [.Bank, .Receivable, .Withheld, .Tax, .Sales, .Refunds]
+pub const ACCOUNTS: [BookAccount; 10] = [.Bank, .Receivable, .Withheld, .Claimable, .Payable, .Tax, .Sales, .Refunds, .Expenses, .Returns]
 
 pub fn BookAccount.name(a: BookAccount) -> str {
     match a {
         .Bank => "Bank"
         .Receivable => "Accounts receivable"
         .Withheld => "Tax withheld"
+        .Claimable => "Tax to claim back"
+        .Payable => "Accounts payable"
         .Tax => "Tax payable"
         .Sales => "Sales"
         .Refunds => "Refunds"
+        .Expenses => "Expenses"
+        .Returns => "Purchase refunds"
     }
 }
 
@@ -50,7 +61,7 @@ pub fn BookAccount.name(a: BookAccount) -> str {
 @derive(Eq)
 pub struct Line {
     pub account: BookAccount
-    /// Which tax it is.
+    /// Which tax it is, or which kind of expense.
     pub label: str = ""
     pub amount: decimal.Decimal
 }
@@ -63,29 +74,51 @@ pub fn Line.name(l: Line) -> str { l.account.with(l.label) }
 @derive(Copy, Eq)
 pub enum Cause { Issued, Paid, Refunded, Voided }
 
+/// Whether it's something sold or something bought.
+@derive(Copy, Eq)
+pub enum Side { Sale(Kind), Purchase }
+
+/// The document that an entry is about.
+pub struct Subject {
+    pub id: str
+    pub storage: Storage
+    pub side: Side
+    /// "" for a purchase that has none.
+    pub number: str
+    /// The client or the vendor.
+    pub party: str
+    pub currency: str
+}
+
+/// What to call it in a sentence: by its number, or else by who it's from.
+pub fn Subject.name(s: Subject) -> str { if s.number.is_empty() { s.party.clone() } else { s.number.clone() } }
+
 /// One entry in the books. Its lines add up to zero.
 pub struct Posting {
-    /// `9f2c` for the document itself and `9f2c/bank-8841` for an event on it. It stays the same when
+    /// `9f2c` for the document itself and `9f2c/bank-8841` for an event on it, with `purchase:` before it
+    /// for a purchase, since that and an invoice can have the same id. It stays the same when
     /// either is changed, so whoever stored it knows what to replace.
     pub id: str
     pub day: str
     pub cause: Cause
-    /// The document it's about.
-    pub document: str
-    pub storage: Storage
-    pub kind: Kind
-    pub number: str
-    pub client: str
-    pub currency: str
+    pub about: Subject
     pub lines: Vec<Line>
 }
 
 pub fn Posting.title(p: Posting) -> str {
-    match p.cause {
-        .Issued => "${p.kind.title()} ${p.number}"
-        .Paid => "Payment of ${p.number}"
-        .Refunded => if p.kind is .Credit { "Paid back on ${p.number}" } else { "Refund of ${p.number}" }
-        .Voided => "Voided ${p.number}"
+    let name = p.about.name()
+    match p.about.side {
+        .Purchase => {
+            let what: str = match p.cause { .Issued => "Purchase", .Refunded => "Refund on", _ => "Paid" }
+            // Whoever shows it shows the vendor too.
+            if p.about.number.is_empty() { if p.cause is .Refunded { "Refund" } else { what } } else { "$what $name" }
+        }
+        .Sale(kind) => match p.cause {
+            .Issued => "${kind.title()} $name"
+            .Paid => "Payment of $name"
+            .Refunded => if kind is .Credit { "Paid back on $name" } else { "Refund of $name" }
+            .Voided => "Voided $name"
+        }
     }
 }
 
@@ -100,7 +133,7 @@ pub enum Doubt {
     Unclear
     /// It doesn't count any more, but its money is still here.
     PaidVoid
-    /// The client paid this much more than was asked.
+    /// The client paid this much more than was asked, or a vendor was.
     Overpaid
     /// This much more went back on a credit note than it's for, or it's void.
     PaidBack
@@ -110,11 +143,7 @@ pub enum Doubt {
 
 pub struct Finding {
     pub doubt: Doubt
-    pub document: str
-    pub storage: Storage
-    pub number: str
-    pub client: str
-    pub currency: str
+    pub about: Subject
     pub amount: decimal.Decimal = decimal.Decimal.ZERO
 }
 
@@ -126,23 +155,45 @@ pub struct Books {
     pub currencies: Vec<str>
 }
 
-/// What a document comes to, less than zero for a credit note, and what its taxes put in their accounts.
-struct Worth { total: decimal.Decimal, taxes: Vec<Line> }
+/// What a document comes to, less than zero for a credit note or a purchase, and where that goes: `parts`
+/// have an amount each, and `rest` takes what they leave.
+struct Worth {
+    total: decimal.Decimal
+    parts: Vec<Line>
+    rest: Line
+    /// Where what's owed goes, and what was given back on something settled.
+    owed: BookAccount
+    back: BookAccount
+}
+
+fn nothing_in(account: BookAccount) -> Line { Line { account, amount: decimal.Decimal.ZERO } }
 
 fn Invoice.worth(inv: Invoice) -> Worth fails { std.Overflow } {
     let credit = inv.invoice_details.kind is .Credit
     let t = inv.totals()?
-    let taxes: Vec<Line> = []
+    let parts: Vec<Line> = []
     for c in t.charges {
         if !(c.role is .Tax) || c.unclear { continue }
-        taxes.push(Line { account: if c.amount.is_negative() { .Withheld } else { .Tax }, label: c.label.trim(), amount: if credit { c.amount } else { c.amount.neg() } })
+        parts.push(Line { account: if c.amount.is_negative() { .Withheld } else { .Tax }, label: c.label.trim(), amount: if credit { c.amount } else { c.amount.neg() } })
     }
-    Worth { total: if credit { t.total.neg() } else { t.total }, taxes: move taxes }
+    Worth { total: if credit { t.total.neg() } else { t.total }, parts: move parts, rest: nothing_in(.Sales), owed: .Receivable, back: .Refunds }
+}
+
+fn Purchase.worth(p: Purchase) -> Worth fails { std.Overflow } {
+    let parts: Vec<Line> = []
+    for l in p.lines {
+        let tax = payable(l.tax, p.currency)?
+        let label: str = if l.category.trim().is_empty() { UNSORTED } else { l.category.trim() }
+        if !tax.is_zero() { parts.push(Line { account: .Claimable, amount: tax }) }
+        parts.push(Line { account: .Expenses, label: move label, amount: payable(l.amount, p.currency)?.checked_sub(tax)? })
+    }
+    let last = parts.pop() ?? nothing_in(.Expenses)
+    Worth { total: p.total()?.neg(), parts: move parts, rest: move last, owed: .Payable, back: .Returns }
 }
 
 /// The same document once it doesn't count any more.
 fn Worth.voided(w: Worth) -> Worth {
-    Worth { total: decimal.Decimal.ZERO, taxes: [Line { amount: decimal.Decimal.ZERO, ..t.clone() } for t in w.taxes] }
+    Worth { total: decimal.Decimal.ZERO, parts: [Line { amount: decimal.Decimal.ZERO, ..t.clone() } for t in w.parts], ..w.clone() }
 }
 
 /// The part of it that `money` pays for. Paying too much doesn't make a sale larger.
@@ -155,16 +206,16 @@ fn Worth.paid_by(w: Worth, money: decimal.Decimal) -> decimal.Decimal {
 /// in the same order each time, and add up to zero.
 fn Worth.lines(w: Worth, basis: Basis, code: str, money: decimal.Decimal, owed: decimal.Decimal) -> Vec<Line> fails { std.Overflow } {
     let counted = if basis is .Accrual { w.total } else { w.paid_by(money) }
-    let receivable = if basis is .Accrual { owed } else { money.checked_sub(counted)?.neg() }
-    let out: Vec<Line> = [Line { account: .Bank, amount: money }, Line { account: .Receivable, amount: receivable }]
-    let sales = counted
-    for t in w.taxes {
+    let open = if basis is .Accrual { owed } else { money.checked_sub(counted)?.neg() }
+    let out: Vec<Line> = [Line { account: .Bank, amount: money }, Line { account: w.owed, amount: open }]
+    let rest = counted
+    for t in w.parts {
         let amount = if counted == w.total { t.amount } else { payable(shared(t.amount, counted, w.total)?, code)? }
-        sales = sales.checked_add(amount)?
+        rest = rest.checked_add(amount)?
         out.push(Line { amount, ..t.clone() })
     }
-    out.push(Line { account: .Sales, amount: sales.neg() })
-    out.push(Line { account: .Refunds, amount: counted.checked_sub(money)?.checked_sub(receivable)? })
+    out.push(Line { amount: rest.neg(), ..w.rest.clone() })
+    out.push(Line { account: w.back, amount: counted.checked_sub(money)?.checked_sub(open)? })
     out
 }
 
@@ -186,86 +237,113 @@ fn difference(before: [Line], after: [Line]) -> Vec<Line> fails { std.Overflow }
     sorted
 }
 
-fn code_of(r: Record) -> str { std.text.upper(r.invoice_fields.invoice_details.currency.trim()) }
-
-fn Books.doubt(mut b: Books, r: Record, doubt: Doubt, amount: decimal.Decimal) {
-    b.findings.push(Finding { doubt, document: r.id.clone(), storage: r.storage, number: r.invoice_fields.short_number(), client: r.invoice_fields.client_details.name.trim(), currency: code_of(r), amount })
+fn Record.subject(r: Record) -> Subject {
+    let d = r.invoice_fields.invoice_details
+    Subject { id: r.id.clone(), storage: r.storage, side: .Sale(d.kind), number: r.invoice_fields.short_number(), party: r.invoice_fields.client_details.name.trim(), currency: std.text.upper(d.currency.trim()) }
 }
 
+fn Purchase.subject(p: Purchase) -> Subject {
+    Subject { id: p.id.clone(), storage: p.storage, side: .Purchase, number: p.number.clone(), party: p.vendor.clone(), currency: std.text.upper(p.currency.trim()) }
+}
+
+fn Books.know(mut b: Books, about: Subject) { if !b.currencies.contains(about.currency) { b.currencies.push(about.currency.clone()) } }
+
+fn Books.doubt(mut b: Books, about: Subject, doubt: Doubt, amount: decimal.Decimal) { b.findings.push(Finding { doubt, about: about.clone(), amount }) }
+
 /// Adds one posting, unless it changes nothing. Gives whether its day is known, without which it can't be.
-fn Books.post(mut b: Books, r: Record, cause: Cause, event: str, day: str, move lines: Vec<Line>) -> bool {
+fn Books.post(mut b: Books, about: Subject, cause: Cause, event: str, day: str, move lines: Vec<Line>) -> bool {
     if lines.is_empty() { return true }
     if !is_day(day) { return false }
-    b.postings.push(Posting {
-        id: if event.is_empty() { r.id.clone() } else { "${r.id}/$event" }
-        day: day.clone()
-        cause
-        document: r.id.clone()
-        storage: r.storage
-        kind: r.invoice_fields.invoice_details.kind
-        number: r.invoice_fields.short_number()
-        client: r.invoice_fields.client_details.name.trim()
-        currency: code_of(r)
-        lines: move lines
-    })
+    let document = if about.side is .Purchase { "purchase:${about.id}" } else { about.id.clone() }
+    b.postings.push(Posting { id: if event.is_empty() { move document } else { "$document/$event" }, day: day.clone(), cause, about: about.clone(), lines: move lines })
     true
 }
 
-/// Adds a document and what happened to it, in the order it happened. Without a day of its own there's
-/// nothing that its payments could be for.
-fn Books.add(mut b: Books, r: Record, basis: Basis) fails { std.Overflow } {
-    let d = r.invoice_fields.invoice_details
-    let worth = r.invoice_fields.worth()?
-    let (moves, _) = r.invoice_fields.count_money(r.events, if d.kind is .Credit { worth.total.neg() } else { worth.total })
-    let money = decimal.Decimal.ZERO
-    let owed = worth.total
-    let void = false
-    let now = worth.lines(basis, d.currency, money, owed)?
-    if !b.post(r, .Issued, "", d.date, difference([], now)?) { return b.doubt(r, .Undated(.Issued), decimal.Decimal.ZERO) }
+/// How a document ends up: the money that moved, what's owed, and what was given back once it was settled.
+/// All of them are less than zero when it's the other way round.
+@derive(Copy)
+struct Ending { money: decimal.Decimal, owed: decimal.Decimal, back: decimal.Decimal, void: bool }
+
+/// Adds a document and what happened to it, in the order it happened. None when it has no day of its own:
+/// there's nothing then that its payments could be for.
+fn Books.follow(mut b: Books, about: Subject, day: str, move worth: Worth, terms: Terms, events: [Event], basis: Basis) -> Option<Ending> fails { std.Overflow } {
+    let (moves, _) = terms.count_money(events)
+    // Payments of a purchase leave, and what's owed on it is owed to someone else.
+    let bought = about.side is .Purchase
+    let zero = decimal.Decimal.ZERO
+    let end = Ending { money: zero, owed: worth.total, back: zero, void: false }
+    let now = worth.lines(basis, about.currency, end.money, end.owed)?
+    if !b.post(about, .Issued, "", day, difference([], now)?) {
+        b.doubt(about, .Undated(.Issued), zero)
+        return .None
+    }
     let undated: Option<Cause> = .None
     let at: u64 = 0
-    for e in in_day_order(r.events) {
+    for e in in_day_order(events) {
         let cause: Cause = if e.act is .Voided { .Voided } else if e.act is .Paid { .Paid } else { .Refunded }
-        if e.act.moves(d.kind) {
-            money = money.checked_add(moves[at].amount)?
-            owed = moves[at].owed
+        if e.act.moves(terms.kind) {
+            end.money = end.money.checked_add(if bought { moves[at].amount.neg() } else { moves[at].amount })?
+            end.owed = if bought { moves[at].owed.neg() } else { moves[at].owed }
             at += 1
         } else if e.act is .Voided {
-            void = true
+            end.void = true
             worth = worth.voided()
         } else { continue }
         // Money for something that doesn't count is the client's.
-        if void { owed = money.neg() }
-        let next = worth.lines(basis, d.currency, money, owed)?
-        if !b.post(r, cause, e.id, e.day, difference(now, next)?) && undated is .None { undated = .Some(cause) }
+        if end.void { end.owed = end.money.neg() }
+        let next = worth.lines(basis, about.currency, end.money, end.owed)?
+        if !b.post(about, cause, e.id, e.day, difference(now, next)?) && undated is .None { undated = .Some(cause) }
         now = move next
     }
-    if undated is .Some(cause) { b.doubt(r, .Undated(cause), decimal.Decimal.ZERO) }
-    if std.slice.any(d.billing_details, { x => x.is_unclear() }) { b.doubt(r, .Unclear, decimal.Decimal.ZERO) }
+    if undated is .Some(cause) { b.doubt(about, .Undated(cause), zero) }
+    end.back = now[now.len() - 1].amount
+    .Some(end)
+}
+
+fn Books.add(mut b: Books, r: Record, basis: Basis) fails { std.Overflow } {
+    let d = r.invoice_fields.invoice_details
+    let about = r.subject()
+    b.know(about)
+    let worth = r.invoice_fields.worth()?
+    let taxed = std.slice.any(worth.parts, { t => !t.amount.is_zero() })
+    let terms = r.invoice_fields.terms(if d.kind is .Credit { worth.total.neg() } else { worth.total })
+    let end = b.follow(about, d.date, worth, terms, r.events, basis)? ?? { return }
+    if std.slice.any(d.billing_details, { x => x.is_unclear() }) { b.doubt(about, .Unclear, decimal.Decimal.ZERO) }
     if d.kind is .Credit {
-        if money.is_negative() && owed.is_positive() { b.doubt(r, .PaidBack, owed) }
+        if end.money.is_negative() && end.owed.is_positive() { b.doubt(about, .PaidBack, end.owed) }
         return
     }
-    let refunds = now[now.len() - 1].amount
-    if void && money.is_positive() { b.doubt(r, .PaidVoid, money) }
-    if !void && owed.is_negative() { b.doubt(r, .Overpaid, owed.neg()) }
-    if refunds.is_positive() && std.slice.any(worth.taxes, { t => !t.amount.is_zero() }) { b.doubt(r, .TaxKept, refunds) }
+    if end.void && end.money.is_positive() { b.doubt(about, .PaidVoid, end.money) }
+    if !end.void && end.owed.is_negative() { b.doubt(about, .Overpaid, end.owed.neg()) }
+    if end.back.is_positive() && taxed && !end.void { b.doubt(about, .TaxKept, end.back) }
+}
+
+fn Books.add_purchase(mut b: Books, p: Purchase, basis: Basis) fails { std.Overflow } {
+    let about = p.subject()
+    b.know(about)
+    let worth = p.worth()?
+    let taxed = std.slice.any(p.lines, { l => !l.tax.is_zero() })
+    let end = b.follow(about, p.date, worth, p.terms(p.total()?), p.events, basis)? ?? { return }
+    if end.owed.is_positive() { b.doubt(about, .Overpaid, end.owed) }
+    if end.back.is_negative() && taxed { b.doubt(about, .TaxKept, end.back.neg()) }
+}
+
+/// Takes out what there is of a document that turned out too large to add up.
+fn Books.leave_out(mut b: Books, about: Subject) {
+    let bought = about.side is .Purchase
+    b.postings.retain({ p => p.about.id != about.id || (p.about.side is .Purchase) != bought })
+    b.findings.retain({ f => f.about.id != about.id || (f.about.side is .Purchase) != bought })
+    b.doubt(about, .TooLarge, decimal.Decimal.ZERO)
 }
 
 /// The books of all these documents. Quotes aren't in them: nothing is owed for an offer.
-pub fn Books.of(records: [view Record], basis: Basis) -> Books {
+pub fn Books.of(records: [view Record], purchases: [view Purchase], basis: Basis) -> Books {
     let out = Books { postings: [], findings: [], currencies: [] }
     for r in records {
         if r.invoice_fields.invoice_details.kind is .Quote { continue }
-        if !out.currencies.contains(code_of(r)) { out.currencies.push(code_of(r)) }
-        let start = out.postings.len()
-        try { out.add(r, basis)? } catch {
-            std.Overflow { .. } => {
-                out.postings.truncate(start)
-                out.doubt(r, .TooLarge, decimal.Decimal.ZERO)
-            }
-        }
+        try { out.add(r, basis)? } catch { std.Overflow { .. } => out.leave_out(r.subject()) }
     }
+    for p in purchases { try { out.add_purchase(p, basis)? } catch { std.Overflow { .. } => out.leave_out(p.subject()) } }
     out.postings.sort_by { a, b => std.text.cmp(a.day, b.day) }
     out.currencies.sort_by { a, b => std.text.cmp(a, b) }
     out
@@ -277,7 +355,7 @@ pub fn Posting.is_in(p: Posting, period: str) -> bool { p.day.starts_with(period
 /// The months with a posting in one currency, newest first.
 pub fn Books.months(b: Books, currency: str) -> Vec<str> {
     let out: Vec<str> = []
-    for p in b.postings { if p.currency == currency && (out.is_empty() || out[out.len() - 1] != p.day[0..7]) { out.push(p.day[0..7].clone()) } }
+    for p in b.postings { if p.about.currency == currency && (out.is_empty() || out[out.len() - 1] != p.day[0..7]) { out.push(p.day[0..7].clone()) } }
     out.reverse()
     out
 }
@@ -301,7 +379,7 @@ pub fn AccountFigures.change(f: AccountFigures) -> decimal.Decimal { f.debit.sat
 pub fn Books.accounts(b: Books, currency: str, period: str) -> Vec<AccountFigures> {
     let out: Vec<AccountFigures> = []
     for p in b.postings {
-        if p.currency != currency { continue }
+        if p.about.currency != currency { continue }
         let inside = p.is_in(period)
         // A period's own days start with it, and sort after it.
         if !inside && std.text.cmp(p.day, period) is .Greater { break }
@@ -339,10 +417,10 @@ fn cell(text: str) -> str {
 
 /// The postings of a period in one currency, with a row for each line.
 pub fn Books.csv(b: Books, currency: str, period: str) -> str {
-    let out = "Date,Entry,Description,Client,Number,Account,Debit,Credit,Currency\r\n"
+    let out = "Date,Entry,Description,Name,Number,Account,Debit,Credit,Currency\r\n"
     for p in b.postings {
-        if p.currency != currency || !p.is_in(period) { continue }
-        let start = "${p.day},${cell(p.id)},${cell(p.title())},${cell(p.client)},${cell(p.number)}"
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        let start = "${p.day},${cell(p.id)},${cell(p.title())},${cell(p.about.party)},${cell(p.about.number)}"
         for l in p.lines {
             let amount = plain_number(currency, l.amount.abs())
             out.push("$start,${cell(l.name())},${if l.amount.is_negative() { ",$amount" } else { "$amount," }},${cell(currency)}\r\n")

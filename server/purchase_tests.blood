@@ -1,0 +1,121 @@
+namespace server
+
+const BILL: str = r#"{"vendor":" Acme ","number":"A-7","date":"2026-12-01","dueDate":"2026-12-20","currency":"usd","lines":[{"category":"software","description":"Seats","amount":"110.00","tax":"10"}]}"#
+
+/// The body that saves this purchase, with `more` in it.
+fn saving(purchase: str, more: str, from: str) -> str {
+    let inner = if more.is_empty() { purchase.clone() } else { "{$more,${purchase[1..]}" }
+    "{\"purchase\":$inner${if from.is_empty() { "" } else { ",\"from\":\"$from\"" }}}"
+}
+
+fn bought_in(r: http.Response) -> invoice.Purchase fails { std.json.Bad } { std.json.decode<invoice.Purchase>(body_text(r))? }
+
+test "a purchase is saved once, read, edited from its latest revision and deleted" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let eve = signed_in(true, "eve")?
+        let at = "/api/purchases/a"
+        let new = saving(BILL, "\"revision\":\"r1\"", "")
+        assert http.call(.Put, at, who, new).status == 201
+        // Its answer may have been lost, so it's sent again.
+        assert http.call(.Put, at, who, new).status == 200
+        let r = http.call(.Get, "$at?today=2026-12-24", who)
+        let p = bought_in(r)?
+        assert p.id == "a" && p.vendor == "Acme" && p.currency == "USD" && p.lines[0].category == "Software" && p.revision == "r1" && p.created_at > 0
+        assert body_text(r).contains("\"standing\":{\"state\":\"overdue\",\"total\":\"110.00\"")
+
+        let edited = BILL.replace("110.00", "120")
+        assert bought_in(http.call(.Put, at, who, saving(edited, "\"revision\":\"r2\"", "r1")))?.lines[0].amount.to_str() == "120"
+        assert http.call(.Put, at, who, saving(edited, "\"revision\":\"r2\"", "r1")).status == 200
+        let late = http.call(.Put, at, who, saving(BILL, "\"revision\":\"r3\"", "r1"))
+        assert late.status == 409 && body_text(late).contains(invoice.CHANGED)
+        // Without `from` it replaces whatever is there, and keeps when it was made.
+        let forced = bought_in(http.call(.Put, at, who, saving(BILL, "", "")))?
+        assert forced.created_at == p.created_at && !forced.revision.is_empty() && forced.revision != "r2"
+
+        for (body, field) in [(BILL.replace(" Acme ", ""), "vendor: "), (BILL.replace("110.00", "5"), "lines.0.tax: "), (BILL.replace("2026-12-01", "soon"), "date: ")] {
+            let wrong = http.call(.Put, "/api/purchases/b", who, saving(body, "", ""))
+            assert wrong.status == 422 && body_text(wrong).contains(field)
+        }
+        assert http.call(.Put, "/api/purchases/a%20b", who, new).status == 422
+        assert http.call(.Put, "/api/purchases/b", who, saving(BILL, "", "r1")).status == 404
+        assert http.call(.Get, "/api/purchases").status == 401 && http.call(.Get, at, eve).status == 404 && http.call(.Delete, at, eve).status == 404
+        assert body_text(http.call(.Get, "/api/purchases", eve)) == "[]"
+        // The same id is free for someone else.
+        assert http.call(.Put, at, eve, new).status == 201
+        assert http.call(.Delete, at, who).status == 204 && http.call(.Delete, at, who).status == 404
+        assert http.call(.Get, at, eve).status == 200
+        assert http.call(.Put, at, signed_in(false, "bob")?, new).status == 403
+    }
+}
+
+test "payments are noted by themselves, and an edit leaves them alone" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let at = "/api/purchases/a"
+        // One that's new may bring its own, as a receipt does.
+        assert bought_in(http.call(.Put, at, who, saving(BILL, r#""revision":"r1","events":[{"id":"e1","type":"paid","day":"2026-12-02","amount":"10"}]"#, "")))?.events.len() == 1
+        let paid = r#"{"id":"e2","type":"paid","day":"2026-12-03"}"#
+        for _ in 0..2 { assert bought_in(http.call(.Post, "$at/events", who, paid))?.events.len() == 2 }
+        // The form that was open meanwhile has the older payments, and none of that counts.
+        let p = bought_in(http.call(.Put, at, who, saving(BILL, r#""revision":"r2","events":[]"#, "r1")))?
+        assert p.events.len() == 2 && (p.standing("2026-12-24") ?? { return assert false }).state is .Paid
+        assert http.call(.Post, "$at/events", who, r#"{"id":"e3","type":"sent"}"#).status == 422
+        assert http.call(.Post, "/api/purchases/none/events", who, paid).status == 404
+        for _ in 0..2 { assert bought_in(http.call(.Delete, "$at/events/e2", who))?.events.len() == 1 }
+
+        assert http.call(.Delete, at, who).status == 204
+        let all = changes_in(http.call(.Get, "/api/changes", who))?
+        assert std.text.join([c.kind.clone() for c in all], " ") == "purchase.created purchase.edited purchase.edited purchase.edited purchase.deleted"
+        assert all[1].data.event_id == .Some("e2") && all[1].data.purchase_id == .Some("a") && all[1].data.invoice_id is .None && all[2].data.event_id is .None
+    }
+}
+
+test "purchases are in the copy of an account, are limited, and go with it" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        assert http.call(.Put, "/api/purchases/a", who, saving(BILL, "", "")).status == 201
+        let _ = sql"INSERT INTO purchases(user_id, id, document) SELECT id, 'odd', '{\"id\":1}' FROM users".exec()?
+        let copy = std.json.decode<Everything>(body_text(http.call(.Get, "/api/me/data", who)))?
+        assert copy.purchases.len() == 1 && copy.unreadable_purchases.len() == 1 && copy.unreadable_purchases[0].id == "odd"
+        // One that can't be read is listed as missing, not left out, and can only be deleted.
+        assert std.json.decode<Vec<Option<invoice.Purchase>>>(body_text(http.call(.Get, "/api/purchases", who)))?.len() == 2
+        assert http.call(.Get, "/api/purchases/odd", who).status == 500 && http.call(.Put, "/api/purchases/odd", who, saving(BILL, "", "")).status == 500
+        assert http.call(.Delete, "/api/purchases/odd", who).status == 204
+
+        let long = std.text.repeat("x", 3_999_000)
+        let _ = sql"INSERT INTO purchases(user_id, id, document) SELECT id, 'long', $long FROM users".exec()?
+        let full = http.call(.Put, "/api/purchases/b", who, saving(BILL, "", ""))
+        assert full.status == 403 && body_text(full).contains("no room")
+        assert http.call(.Delete, "/api/me", who).status == 204
+        assert sql"SELECT count(*) FROM purchases".scalar<i64>()? == 0
+    }
+}
+
+test "an AI saves a receipt, notes its payment and sums up what was spent" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let key = key_for(who, "write")?
+        let day = std.json.decode<Figures>(tool(key, "get_figures", "{}")?)?.today
+        let made = tool(key, "save_purchase", "{\"id\":\"a\",\"fields\":{\"vendor\":\"Acme\",\"date\":\"$day\",\"currency\":\"USD\",\"lines\":[{\"category\":\"Travel\",\"amount\":\"30\"}]}}")?
+        assert made.contains("\"state\":\"open\"")
+        assert tool(key, "save_purchase", r#"{"id":"a","fields":{"number":"A-7"}}"#)?.contains("\"vendor\":\"Acme\"")
+        assert tool_problem(key, "save_purchase", r#"{"id":"a","fields":{"vender":"B"}}"#)? == "vender: There's no such field."
+        assert tool_problem(key, "save_purchase", r#"{"id":"a","fields":{"events":[]}}"#)? == "events: There's no such field."
+        assert tool_problem(key, "save_purchase", r#"{"id":"a","fields":{"lines":[{"category":"Rent"}]}}"#)? == "lines.0.amount: This is missing."
+        assert tool_problem(key, "save_purchase", r#"{"id":"a","fields":{"number":"B"},"revision":"old"}"#)?.contains("changed somewhere else")
+        assert tool(key, "add_payment", "{\"id\":\"a\",\"event\":\"e1\",\"type\":\"paid\",\"day\":\"$day\",\"amount\":\"10\"}")?.contains("\"state\":\"partPaid\"")
+        let found = std.json.decode<FoundPurchases>(tool(key, "find_purchases", r#"{"query":"acme travel","state":"partPaid"}"#)?)?
+        assert found.count == 1 && found.purchases[0].purchase.number == "A-7"
+        assert std.json.decode<FoundPurchases>(tool(key, "find_purchases", r#"{"query":"rent"}"#)?)?.count == 0
+        let figures = tool(key, "get_figures", "{}")?
+        assert figures.contains("\"toPay\":\"20\"") && figures.contains("{\"name\":\"Travel\",\"amount\":\"30\"}")
+        assert tool(key, "remove_payment", r#"{"id":"a","event":"e1"}"#)?.contains("\"state\":\"open\"")
+        let reads = key_for(who, "read")?
+        assert tool(reads, "find_purchases", "{}")?.contains("Acme") && tool_problem(reads, "save_purchase", r#"{"id":"a","fields":{}}"#)? == ONLY_READS
+    }
+}
