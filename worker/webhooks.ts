@@ -150,12 +150,14 @@ async function putOff(hook: Hook, received: number, problem: string): Promise<vo
 	if (!off) await env.WEBHOOKS.send(hook.id, { delaySeconds: Math.ceil(wait / 1000) });
 }
 
-/** Once a day: webhooks whose message got lost, and changes that are too old to keep. */
+/** Once a day: webhooks whose message got lost, and what's too old to keep: changes, and what agents asked. */
 export async function catchUp(now: number): Promise<void> {
 	const sql = neon(env.DATABASE_URL);
-	const [, late] = await sql.transaction(
+	const [, , late] = await sql.transaction(
 		[
 			sql.query("DELETE FROM changes WHERE created_at < $1", [now - KEEP_MS]),
+			// They hold an email address that someone else may have given.
+			sql.query("DELETE FROM claims WHERE ends_at < $1", [now]),
 			sql.query("SELECT id FROM webhooks WHERE next_at <= $1 AND received < (SELECT max(number) FROM changes c WHERE c.user_id = webhooks.user_id)", [now]),
 		],
 		{ fetchOptions: { signal: AbortSignal.timeout(WAIT_MS) } },

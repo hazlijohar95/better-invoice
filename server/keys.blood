@@ -68,7 +68,7 @@ fn list_keys(who: Caller) -> Asked<Vec<invoice.Key>> needs { sql.Db } fails { sq
 fn add_key(who: Caller, new: invoice.NewKey) -> Asked<Option<invoice.MadeKey>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
     let secret = "bai_${new.access.name()}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
-    who.row<KeyRow>(sql"INSERT INTO api_keys(id, user_id, hash, name, access, hint, created_at)
+    who.add<KeyRow>(sql"INSERT INTO api_keys(id, user_id, hash, name, access, hint, created_at)
         SELECT $id, id, ${hash_token(secret)}, ${new.name.trim()}, ${new.access.name()}, ${secret[secret.len() - HINT..].clone()}, ${who.now} FROM users
         WHERE id = ${who.id()} AND (SELECT count(*) FROM api_keys WHERE user_id = ${who.id()}) < ${invoice.MAX_KEYS.to_i64()}
         RETURNING ${sql.frag(KEY)}")?

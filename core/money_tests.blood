@@ -284,3 +284,18 @@ test "lines can be free or take money off, but the whole can't be below zero" {
     inv.items[2].unit_price = dec("-130")
     assert inv.issues().len() == 1 && inv.issues()[0].message.contains("credit note")
 }
+
+test "an invoice that's too large to add up is refused, and not worked on" {
+    let inv = Invoice.starter("2026-12-24")
+    inv.invoice_details.prices_include_tax = true
+    let rate = Rate { label: "Tax", value: decimal.Decimal.ONE }
+    let line = Item { name: "Work" }
+    for _ in 0..MAX_RATES { inv.invoice_details.billing_details.push(rate.clone()) }
+    for _ in 0..MAX_ITEMS { inv.items.push(line.clone()) }
+    assert (try inv.total()).is_ok()
+    inv.items.push(line.clone())
+    assert (try inv.total()).is_err() && std.slice.any(inv.issues(), { i => i.message.contains("lines at most") })
+    inv.items = [line.clone()]
+    inv.invoice_details.billing_details.push(rate.clone())
+    assert (try inv.total()).is_err() && std.slice.any(inv.issues(), { i => i.message.contains("taxes at most") })
+}

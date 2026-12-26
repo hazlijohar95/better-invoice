@@ -144,7 +144,7 @@ fn month_number(day: str) -> Option<u64> {
 
 /// `2026-12-24` as `Dec 24, 2026`.
 fn day_text(day: str) -> str {
-    if day.len() != 10 { return "–" }
+    if !invoice.is_day(day) { return "–" }
     let m = month_number(day) ?? { return "–" }
     "${MONTHS[m][0..3]} ${std.num.parse_u64(day[8..10]) ?? 0}, ${day[0..4]}"
 }

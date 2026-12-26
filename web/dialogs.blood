@@ -106,7 +106,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         "copy" => {
             if app.copying { return }
             app.copying = true
-            app.commands.push(Command { name: "copy", key: e.key.clone(), then: "copied" })
+            app.commands.push(Command { name: "copy", key: e.key.clone(), value: app.library.email(), then: "copied" })
         }
         "copied" => {
             app.copying = false

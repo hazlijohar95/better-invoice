@@ -3,11 +3,16 @@ namespace server
 const NOW_DAY: str = "2026-12-24"
 
 fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.Malformed } {
-    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0001_start.sql")?.replace("CREATE TABLE invoices (\n    id TEXT PRIMARY KEY,", "CREATE TABLE invoices (\n    id TEXT NOT NULL,"))?
+    sql.Db.exec_script("CREATE UNIQUE INDEX invoices_key ON invoices(user_id, id)")?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0002_pictures.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0004_documents.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0005_document_details.sql")?)?
-    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0006_events.sql")?)?
+    // As 0013 leaves it, which SQLite can't run.
+    let events = std.sys.Fs.read_text("migrations/0006_events.sql")?
+        .replace("REFERENCES invoices(id) ON DELETE CASCADE", "")
+        .replace("PRIMARY KEY (invoice_id, id)", "PRIMARY KEY (user_id, invoice_id, id), FOREIGN KEY (user_id, invoice_id) REFERENCES invoices(user_id, id) ON DELETE CASCADE")
+    sql.Db.exec_script(events)?
     // As 0007 leaves it. What that fills in is written for Postgres, and tests/worker.test.js runs it.
     sql.Db.exec_script("ALTER TABLE invoices DROP COLUMN status; ALTER TABLE invoices DROP COLUMN paid_at")?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0008_api_keys.sql")?)?
@@ -134,9 +139,17 @@ test "an event is added once, and only by whoever has the invoice" {
         assert http.call(.Post, "/api/invoices/none/events", who, paid).status == 404
         assert std.json.decode<Vec<invoice.Record>>(body_text(http.call(.Get, "/api/invoices", who)))?[0].events.len() == 3
         for _ in 0..2 { assert record_in(http.call(.Delete, "$path/p1", who))?.events.len() == 2 }
-        // Moved again after its events were taken back in the browser, or saved again without naming any.
+        // Moved again after its events were taken back in the browser, or saved again without naming any. What was
+        // noted here since stays as it is: the browser doesn't know of it.
         assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .None, ..new.clone() })))?.events.len() == 2
-        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .Some([]), ..new.clone() })))?.events.is_empty()
+        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .Some([]), ..new.clone() })))?.events[0].id == "p2"
+        let old = invoice.Event { id: "p1", act: .Paid, day: "2026-12-20" }
+        let stale = invoice.Event { id: "p2", act: .Paid, day: "2026-12-01" }
+        let kept = record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .Some([old.clone(), stale.clone()]), ..new.clone() })))?.events
+        assert kept.len() == 1 && kept[0].day == "2026-12-21"
+        // One that's deleted and moved here again starts over, with all it has.
+        assert http.call(.Delete, "/api/invoices/a", who).status == 204
+        assert record_in(http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { events: .Some([old, stale]), ..new.clone() })))?.events.len() == 2
         let quote = invoice.NewInvoice { id: "q", ..new.clone() }
         quote.invoice_fields.invoice_details.kind = .Quote
         quote.invoice_fields.invoice_details.serial_number = "Q1"
@@ -200,7 +213,9 @@ test "saving needs a session, permission to sync, a valid invoice and the same s
         assert http.call(.Post, "/api/invoices", signed_in(false, "ada")?, body).status == 403
         let who = signed_in(true, "ada")?
         assert http.call(.Post, "/api/invoices", "${who}Origin: https://evil.example\r\n", body).status == 403
-        assert http.call(.Post, "/api/invoices", "${who}Origin: http://localhost\r\n", body).status == 201
+        assert http.call(.Post, "/api/invoices", "${who}Origin: http://localhost:3000\r\n", body).status == 201
+        // Whoever is on the way can answer for a site's http address, so that's another site.
+        assert http.call(.Post, "/api/invoices", "${who}Origin: https://localhost:3000\r\n", body).status == 403
         let bad = valid_invoice()
         bad.client_details.name = ""
         assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { invoice_fields: bad })).status == 422
@@ -290,8 +305,15 @@ test "sending an invoice again replaces the first try instead of adding another"
         assert stored.id == "a-1" && stored.revision == "r1" && stored.invoice_fields.client_details.name == "Grace"
         assert sql"SELECT count(*) FROM invoices".scalar<i64>()? == 1
 
-        // Someone else's id, or one that was edited since, isn't replaced.
-        assert http.call(.Post, "/api/invoices", signed_in(true, "eve")?, std.json.encode(new)).status == 409
+        // It holds something else now, and whoever follows the changes is told.
+        assert std.text.join([c.kind.clone() for c in changes_in(http.call(.Get, "/api/changes", who))?], " ") == "invoice.created invoice.edited"
+
+        // Someone else can use the same id for their own, and one that was edited since isn't replaced.
+        let eve = signed_in(true, "eve")?
+        new.invoice_fields.client_details.name = "Eve's"
+        assert http.call(.Post, "/api/invoices", eve, std.json.encode(new)).status == 201
+        assert http.call(.Delete, "/api/invoices/a-1", eve).status == 204
+        assert record_in(http.call(.Get, "/api/invoices/a-1", who))?.invoice_fields.client_details.name == "Grace"
         assert http.call(.Put, "/api/invoices/a-1", who, edit(new.invoice_fields, .Some("r1"), "r2")).status == 200
         assert http.call(.Post, "/api/invoices", who, std.json.encode(new)).status == 409
     }
@@ -797,7 +819,6 @@ test "each change to an invoice is noted once, in order, for whoever it belongs 
         for _ in 0..2 { assert http.call(.Delete, "/api/invoices/a/events/p1", who).status == 200 }
         // None of these change anything. That a number in use leaves no note either takes Postgres, in tests/worker.test.js.
         assert http.call(.Put, "/api/invoices/a", who, edit(valid_invoice(), .Some("r"), "r9")).status == 409
-        assert http.call(.Post, "/api/invoices", eve, new).status == 409
         assert http.call(.Put, "/api/invoices/a", eve, edit(valid_invoice(), .None, "r3")).status == 404
         assert http.call(.Post, "/api/invoices/a/events", eve, paid).status == 404
         assert http.call(.Delete, "/api/invoices/a", eve).status == 404
@@ -824,7 +845,7 @@ test "a webhook is told of changes from then on, and is tried again when its own
         let who = signed_in(true, "ada")?
         let eve = signed_in(true, "eve")?
         assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "a", revision: "r", invoice_fields: valid_invoice() })).status == 201
-        for wrong in ["", "example.com/hook", "http://example.com/hook", "https://localhost/hook", "https://me:pass@example.com/", "https://exa mple.com/", "ftp://example.com/"] {
+        for wrong in ["", "example.com/hook", "http://example.com/hook", "https://localhost/hook", "https://127.0.0.1/hook", "https://10.1/", "https://shop.internal/", "https://me:pass@example.com/", "https://exa mple.com/", "ftp://example.com/"] {
             assert http.call(.Post, "/api/webhooks", who, std.json.encode(invoice.NewWebhook { url: wrong.clone() })).status == 422
         }
         let answer = http.call(.Post, "/api/webhooks", who, r#"{"url":"https://example.com/hook"}"#)

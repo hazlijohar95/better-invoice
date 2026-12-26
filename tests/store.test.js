@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import "fake-indexeddb/auto"
 
-const { all, changeEvents, clear, everything, save } = await import("../public/app/store.js")
+const { all, changeEvents, clear, everything, put, remove, save } = await import("../public/app/store.js")
 
 const STORE = "inv_invoices"
 const saved = (revision, more) => ({ id: "a", revision, ...more })
@@ -35,5 +35,10 @@ test("everything here is given, and emptied, together", async () => {
   await save(STORE, { record: saved("1") })
   assert.equal((await everything()).invoices.length, 1)
   await clear()
+  await put("inv_drafts", { id: "a", owner: "ada@example.com" })
+  await put("inv_drafts", { id: "b", owner: "" })
+  assert.deepEqual((await everything("eve@example.com")).drafts.map((d) => d.id), ["b"])
+  assert.deepEqual((await everything("ada@example.com")).drafts.map((d) => d.id), ["a", "b"])
+  for (const id of ["a", "b"]) await remove("inv_drafts", id)
   assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], drafts: [] })
 })

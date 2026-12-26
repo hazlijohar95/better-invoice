@@ -74,8 +74,8 @@ test "an agent is let in with its code, and goes on by itself" {
 
         let yes = typed(ada, agent.claim, agent.claim.user_code, .Some(.Write))
         assert yes.status == 200 && std.json.decode<invoice.AppReply>(body_text(yes))?.to.is_empty()
-        // The link is used up, and it isn't connected before it has its tokens.
-        assert about(ada, query_of(agent.claim)).status == 422 && apps_of(ada)?.is_empty()
+        // The link is used up. It's in the list before it has its tokens, since it can come for them all day.
+        assert about(ada, query_of(agent.claim)).status == 422 && apps_of(ada)?.len() == 1
         assert claim_anew(agent.claim_token, "ada@example.com").status == 409
 
         let got = poll(agent.claim_token)
@@ -100,6 +100,18 @@ test "an agent is let in with its code, and goes on by itself" {
         assert http.call(.Delete, "/api/apps/${mine[0].id}", ada).status == 204
         let refused = assert_again(t.identity_assertion)
         assert refused.status == 400 && body_text(refused).contains("invalid_grant") && poll(agent.claim_token).status == 400
+    }
+}
+
+test "an agent can be disconnected before it comes for its tokens" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let ada = signed_in(true, "ada")?
+        let agent = agent_for("ada@example.com")?
+        assert typed(ada, agent.claim, agent.claim.user_code, .Some(.Read)).status == 200
+        let mine = apps_of(ada)?
+        assert mine.len() == 1 && mine[0].by_code && http.call(.Delete, "/api/apps/${mine[0].id}", ada).status == 204
+        assert poll(agent.claim_token).status == 400 && apps_of(ada)?.is_empty()
     }
 }
 

@@ -62,11 +62,20 @@ pub struct MadeWebhook { pub webhook: Webhook, pub secret: str }
 pub const MAX_WEBHOOKS: u64 = 10
 const MAX_ADDRESS: u64 = 2000
 
+/// Whether a host is a name on the internet, rather than an address or a name inside a network.
+pub fn is_public(host: str) -> bool {
+    let parts = host.split(".")
+    let last = std.text.lower(parts[parts.len() - 1])
+    if parts.len() < 2 || last.is_empty() { return false }
+    for c in last.chars() { if c >= '0' && c <= '9' && !last.starts_with("xn--") { return false } }
+    !(last == "local" || last == "internal" || last == "localhost")
+}
+
 /// What's wrong with a webhook's address, or "".
 pub fn webhook_problem(url: str) -> str {
     let wrong = "Enter a whole address that starts with https://"
     let at = (try std.url.parse(url)).ok() ?? { return wrong }
-    if at.scheme != "https" || !at.host.contains(".") { return wrong }
+    if at.scheme != "https" || !is_public(at.host) { return wrong }
     if !at.userinfo.is_empty() { return "Leave the name and password out of the address. Every message is signed instead." }
     if url.len() > MAX_ADDRESS { "The address is too long." } else { "" }
 }

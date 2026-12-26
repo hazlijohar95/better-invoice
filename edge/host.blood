@@ -83,6 +83,8 @@ fn carry_out(move queries: Vec<Statement>) -> Vec<SqlResult> needs { Host } fail
     let count = queries.len()
     let answer = std.json.decode_bytes<SqlAnswer>(ask(.Sql { queries: move queries })) ?? fail sql.Error.Decode
     if answer.code == "23505" { fail sql.Error.UniqueViolation }
+    // A NUL in a text, or a number that's too large for its column.
+    if answer.code == "22021" || answer.code == "22P05" || answer.code == "22003" { fail sql.Error.Constraint }
     if !answer.error.is_empty() {
         Host.log(std.bytes.of_str(answer.error))
         fail sql.Error.Internal
