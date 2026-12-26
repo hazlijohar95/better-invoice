@@ -153,6 +153,8 @@ fn App.guess_purchase(mut app: App) {
         // The bank knows for sure what was paid and when. Who it was is often clearer from a document.
         kind = "receipt"
         day = g.day.clone()
+        // A receipt may have an earlier day.
+        if !form.touched.contains("paidOn") { form.paid_on = g.day.clone() }
         amount = g.amount.abs().to_str()
         if vendor.is_empty() { vendor = g.name.clone() }
         if !g.currency.is_empty() { currency = g.currency.clone() }
@@ -301,6 +303,7 @@ fn App.on_purchase_saved(mut app: App, e: Event) {
         app.put_purchase(p)
         app.follow_choice(p)
         if parts.len() == 2 { app.keep_with(parts[1], p) }
+        if mine && app.buying.given is .Some(g) { app.tie_line(g.line.clone(), place_in(p), e.now) }
         app.good("Saved", "${purchase_name(p)}, ${invoice.format_money(p.currency, p.total() ?? decimal.Decimal.ZERO)}")
         if mine && app.keep_writing(p) { return }
         if mine {
@@ -477,7 +480,7 @@ fn App.on_purchases(mut app: App, e: Event) {
                 app.go(app.buying.back())
             }
         }
-        "purchase.move" => { if app.library.syncs() { app.library.purchases.move_all(mut app.commands) } }
+        "purchase.move" => { if app.library.syncs() { if !app.library.purchases.move_all(mut app.commands) { app.cannot_move() } } }
         "purchase.moved" => app.library.purchases.on_moved(e, mut app.commands)
         "purchase.cleared" => {
             app.library.purchases.on_moved(e, mut app.commands)

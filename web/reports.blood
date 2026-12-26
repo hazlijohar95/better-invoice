@@ -20,6 +20,8 @@ pub struct Reporting {
     /// Puts departments or locations side by side in the profit and loss, instead of periods.
     pub by: Option<invoice.Dimension> = .None
     pub page: u64 = 0
+    /// Whether every entry is listed instead of one page of them, for printing.
+    pub whole: bool = false
     /// The saved report that's open instead, like `server/9f2c`, or "".
     pub saved: str = ""
 }
@@ -118,7 +120,7 @@ fn known_tab(name: str) -> str { if std.slice.any(TABS, { t => t.0 == name }) { 
 fn known_span(text: str) -> u64 { match text { "1" => 1, "2" => 2, "6" => 6, "12" => 12, _ => 3 } }
 
 fn App.on_reports(mut app: App, e: Event) {
-    app.reporting.page = 0
+    if e.name != "reports.print" && e.name != "reports.export" { app.reporting.page = 0 }
     match e.name {
         "reports.tab" => {
             app.reporting.tab = known_tab(e.value)
@@ -255,7 +257,7 @@ fn App.reports_view(app: App) -> str {
     let split = when(report is .Some(r) && r is .Profit, "${when(!s.departments.is_empty(), option("department", "By department", s.how.by_name()))}${when(!s.locations.is_empty(), option("location", "By location", s.how.by_name()))}")
     let spans = when(!s.period.is_empty(), span_options(s.period, if s.how.by is .Some(_) && !split.is_empty() { 0 } else { s.how.span }))
     let side = when(report is .Some(_) && !(spans.is_empty() && split.is_empty()), picker("reports.span", "", "Compare with", "${when(spans.is_empty(), option("1", "Everything together", s.how.by_name()))}$spans$split"))
-    let only = when(!several, "${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}")
+    let only = when(!several && s.how.splits(), "${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}")
     let basis = when(several || !s.how.goes_by_invoice(), segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name()))
     out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(s.months, s.period))}${when(s.books.currencies.len() > 1, picker("currency", "", "Currency", currencies))}$side$only<span></span>$basis</div>")
     if saved is .Some(p) { out.push(app.saved_view(p, s)) } else { out.push(app.report_view(s)) }
@@ -347,8 +349,8 @@ fn App.statement_view(app: App, s: Shown, r: invoice.Report) -> str {
             rows.push("<tr class=\"heading\"><th scope=\"rowgroup\" colspan=\"${n + 1 + if n > 1 && !split { 1 } else { 0 } + if totals { 1 } else { 0 }}\">${esc(row.name)}</th></tr>")
             continue
         }
-        // What there is at a moment comes from everything before it.
-        let from: str = if split { s.period.clone() } else if moment || r is .Cash && row.weight is .Result { "" } else { t.periods[n - 1].clone() }
+        // The books of a period have the balance at its end too. All time has no end but today.
+        let from: str = if split { s.period.clone() } else if (moment || r is .Cash && row.weight is .Result) && t.periods[n - 1].len() == 10 { "" } else { t.periods[n - 1].clone() }
         let earned = row.account.starts_with(invoice.BookAccount.Sales.name()) || row.account.starts_with(invoice.BookAccount.Refunds.name()) || row.account.starts_with(invoice.BookAccount.Income.name())
         // The entries of one department are on the page of the category: the books show all of them.
         let name = if row.account.is_empty() { esc(row.name) } else if split || !s.only.is_empty() { focus_link(if earned { .Earned } else { .Spent }, .Kind, row.name, from, s.currency, s.only) } else { "<a href=\"${entries_link(row.account, from, s.currency)}\">${esc(row.name)}</a>" }
@@ -524,7 +526,7 @@ fn App.moves_view(app: App, s: Shown, one: invoice.Books, f: Focus) -> str {
     let out = "<section class=\"panel\" aria-labelledby=\"moves${s.part}\"><header><h2 id=\"moves${s.part}\">Entries</h2><span class=\"note\">${all.len()}</span></header>"
     if all.is_empty() { return "$out<p class=\"note\">Nothing in ${period_text(s.period)}. Choose another month above.</p></section>" }
     // On paper there are no pages to turn.
-    let (start, end): (u64, u64) = if s.part.is_empty() { page_of(all.len(), s.how.page) } else { (0, all.len()) }
+    let (start, end): (u64, u64) = if s.part.is_empty() && !s.how.whole { page_of(all.len(), s.how.page) } else { (0, all.len()) }
     let rows = ""
     for i in start..end {
         let p = one.postings[all[i].at]
@@ -535,7 +537,7 @@ fn App.moves_view(app: App, s: Shown, one: invoice.Books, f: Focus) -> str {
         let about: str = if f.side is .Kind { if p.about.kind is .Adjustment { "Adjustment" } else { p.about.party.clone() } } else { std.text.join(kinds, ", ") }
         rows.push("<tr><td>${day_text(p.day)}</td><th scope=\"row\">$link</th><td>${esc(about)}</td><td class=\"number\">${statement_amount(s.currency, all[i].amount)}</td></tr>")
     }
-    "$out<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\">${if f.side is .Kind { "Who" } else { "For" }}</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${when(s.part.is_empty(), pager("reports.page", start, end, all.len()))}</section>"
+    "$out<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\">${if f.side is .Kind { "Who" } else { "For" }}</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${when(s.part.is_empty() && !s.how.whole, pager("reports.page", start, end, all.len()))}</section>"
 }
 
 /// `$200.00 more than November 2026 (+20%)`.

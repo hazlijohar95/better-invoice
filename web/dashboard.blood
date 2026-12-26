@@ -23,12 +23,20 @@ fn App.dashboard_view(app: App) -> str {
         out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
         return out
     }
-    let money = app.money_view()
+    let b = if app.library.books_settled() { app.books(app.ledger.basis) } else { invoice.Books.new() }
     let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
-    if sets.is_empty() && !money.is_empty() {
-        out.push("$money</div>")
-        return out
+    // One currency for the whole page.
+    let codes = [s.currency.clone() for s in sets]
+    for c in b.currencies { if !codes.contains(c) { codes.push(c.clone()) } }
+    let currency: str = if codes.is_empty() || codes.contains(app.currency) { app.currency.clone() } else if b.currencies.is_empty() { codes[0].clone() } else { app.books_currency(b) }
+    if codes.len() > 1 {
+        let currencies = ""
+        for c in codes { currencies.push(option(c, c, currency)) }
+        out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>")
     }
+    let money = if b.currencies.contains(currency) { app.money_view(b, currency) } else { "" }
+    out.push(money)
+    if sets.is_empty() && !money.is_empty() { return "$out</div>" }
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
             blank(figures_art(), "No invoices yet", "See what you've collected, what you're owed, and who your top clients are.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>")
@@ -38,12 +46,8 @@ fn App.dashboard_view(app: App) -> str {
         out.push("</div>")
         return out
     }
-    let at = sets.find_index({ s => s.currency == app.currency }) ?? 0
-    let currencies = ""
-    for s in sets { currencies.push(option(s.currency, s.currency, sets[at].currency)) }
+    let at = sets.find_index({ s => s.currency == currency }) ?? { return "$out</div>" }
     let f = sets[at]
-    if sets.len() > 1 { out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>") }
-    out.push(money)
     out.push("<dl class=\"cards\">")
     out.push(card("", "Collected", f.currency, f.collected, ""))
     out.push(card("", "Outstanding", f.currency, f.outstanding, ""))
@@ -84,13 +88,9 @@ fn lasting(months: f64) -> str {
     "${number((n * 10.0).floor() / 10.0)} $unit"
 }
 
-/// What the books say about money: what there is, how long it lasts, and what the last month came to. "" until
-/// there's anything in them, or while they're loading.
-fn App.money_view(app: App) -> str {
-    if !app.library.books_settled() { return "" }
-    let b = app.books(app.ledger.basis)
-    if b.currencies.is_empty() { return "" }
-    let currency = app.books_currency(b)
+/// What the books say about money: what there is, how long it lasts, and what the last month came to. "" before
+/// there's a date.
+fn App.money_view(app: App, b: invoice.Books, currency: str) -> str {
     let month = app.today[0..7].clone()
     let months = invoice.months_ending(app.today, SPENT_MONTHS)
     if months.is_empty() { return "" }

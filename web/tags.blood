@@ -55,10 +55,12 @@ fn App.tag_lists(app: App) -> str {
 /// A choice of one department or location, or "" when none is in use. The first letter of a value tells a name from
 /// the two that aren't one.
 fn tag_picker(d: invoice.Dimension, names: [str], chosen: Option<str>) -> str {
-    if names.is_empty() { return "" }
+    if names.is_empty() && chosen is .None { return "" }
     let on: str = if chosen is .Some(name) { "=$name" } else { "" }
     let options = "${option("", "Every ${d.name()}", on)}"
     for name in names { options.push(option("=$name", name, on)) }
+    // One that this currency doesn't have can still be taken off.
+    if on.len() > 1 && !std.slice.any(names, { n => n == on[1..] }) { options.push(option(on, on[1..], on)) }
     options.push(option("=", d.nothing(), on))
     picker("reports.${d.name()}", "", if d is .Department { "Department" } else { "Location" }, options)
 }

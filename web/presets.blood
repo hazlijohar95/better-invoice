@@ -159,18 +159,22 @@ fn Form.add_discount(mut form: Form, p: invoice.Preset) {
 
 fn App.saved_report(app: App) -> Option<view invoice.Preset> {
     let place = place_of(app.reporting.saved) ?? { return .None }
-    app.library.presets.find(place)
+    if app.library.presets.find(place) is .Some(p) { return .Some(p) }
+    // It may have moved to the account since.
+    for p in app.library.presets_of(.Report) { if p.id == place.id { return .Some(p) } }
+    .None
 }
 
 fn App.saved_links(app: App, s: Shown) -> str {
     let out = ""
+    let open: str = if app.saved_report() is .Some(p) { place_in(p).key() } else { "" }
     for p in app.library.presets_of(.Report) {
         let key = place_in(p).key()
         let query: str = ""
         push_part(mut query, "saved", key)
         push_part(mut query, "period", if s.period.is_empty() { "all" } else { s.period })
         push_part(mut query, "currency", s.currency)
-        out.push("<a class=\"button outline xs\" href=\"/reports${esc(query)}\"${when(app.reporting.saved == key, " aria-current=\"page\"")}>${icon("star")}${esc(p.name)}</a>")
+        out.push("<a class=\"button outline xs\" href=\"/reports${esc(query)}\"${when(open == key, " aria-current=\"page\"")}>${icon("star")}${esc(p.name)}</a>")
     }
     when(!out.is_empty(), "<nav class=\"presets saved-reports\" aria-label=\"Saved reports\">$out</nav>")
 }
@@ -189,8 +193,8 @@ fn App.saved_view(app: App, p: invoice.Preset, whole: Shown) -> str {
         let open: str = "?${p.parts[i]}"
         push_part(mut open, "period", if whole.period.is_empty() { "all" } else { whole.period })
         push_part(mut open, "currency", whole.currency)
-        let up = when(i > 0, icon_button("ghost", "preset.up", "$key/$i", "arrow-up", "Move up"))
-        out.push("<div class=\"part\"><div class=\"part-actions\"><a class=\"button ghost xs\" href=\"/reports${esc(open)}\">Open by itself</a>$up${icon_button("ghost", "preset.cut", "$key/$i", "x", "Take out of this report")}</div>${app.report_view(s)}</div>")
+        let up = when(i > 0, once(icon_button("ghost", "preset.up", "$key/$i", "arrow-up", "Move up")))
+        out.push("<div class=\"part\"><div class=\"part-actions\"><a class=\"button ghost xs\" href=\"/reports${esc(open)}\">Open by itself</a>$up${once(icon_button("ghost", "preset.cut", "$key/$i", "x", "Take out of this report"))}</div>${app.report_view(s)}</div>")
     }
     out
 }
@@ -334,14 +338,14 @@ fn App.on_presets(mut app: App, e: Event) {
             app.on_dropped(e, "Deleted", "", "Could not delete it")
             if !e.ok { return }
             if place_of(e.key) is .Some(place) { app.library.presets.drop(place, mut app.commands) }
-            if app.reporting.saved == e.key { app.reporting.saved = "" }
+            if place_of(app.reporting.saved) is .Some(at) && place_of(e.key) is .Some(gone) && at.id == gone.id { app.reporting.saved = "" }
         }
         "preset.use" => {
             let place = place_of(e.key) ?? { return }
             let p = (app.library.presets.find(place) ?? { return }).to_owned()
             app.change_form("0") { form => form.add_discount(p) }
         }
-        "preset.move" => { if app.library.syncs() { app.library.presets.move_all(mut app.commands) } }
+        "preset.move" => { if app.library.syncs() { if !app.library.presets.move_all(mut app.commands) { app.cannot_move() } } }
         "preset.moved" | "preset.cleared" => app.library.presets.on_moved(e, mut app.commands)
         _ => {}
     }

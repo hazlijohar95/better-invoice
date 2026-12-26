@@ -133,12 +133,16 @@ fn Kept.reload<T>(mut k: Kept<T>, storage: invoice.Storage, mut out: Vec<Command
 }
 
 /// Starts moving this browser's to the account.
-fn Kept.move_all<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) {
+fn Kept.move_all<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) -> bool {
+    if !k.moving.is_empty() { return true }
     // Until the account's own are known, one of those could be replaced with an older copy.
-    if !k.moving.is_empty() || !(k.server_state is .Ready) { return }
+    if !(k.server_state is .Ready) { return false }
     k.moving = [x.key() for x in k.local]
     k.move_next(mut out)
+    true
 }
+
+fn App.cannot_move(mut app: App) { app.bad("Not moved yet", "What's in your account couldn't be loaded. Refresh, and try again.") }
 
 /// Whether one of these, like `local/9f2c`, is on its way to the account, and says so. What's
 /// changed here meanwhile would be lost.

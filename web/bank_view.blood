@@ -132,7 +132,7 @@ fn App.bank_lines(app: App, r: invoice.Reconciled, statements: [view invoice.Ban
 /// What can be done with a line that's in no books.
 fn App.open_line(app: App, r: invoice.Reconciled, l: invoice.BankLine, key: str, currency: str) -> str {
     let out = ""
-    let waits = app.banking.paying.contains(key)
+    let busy = app.banking.paying.contains(key)
     let amount = l.amount.abs()
     // Those it names go first.
     let named: Vec<str> = []
@@ -144,7 +144,8 @@ fn App.open_line(app: App, r: invoice.Reconciled, l: invoice.BankLine, key: str,
             let s = (try v.standing(app.today)).ok() ?? { continue }
             if s.left != amount { continue }
             let client = v.invoice_fields.client_details.name.clone()
-            let b = busy_button("outline xs", "statement.pay", "$key invoice ${record_place(v).key()}", waits, "tick", "Paid ${esc(v.invoice_fields.short_number())}${when(!client.is_empty(), ", ${esc(client)}")}")
+            let what: str = "invoice ${record_place(v).key()}"
+            let b = busy_button("outline xs", "statement.pay", "$key $what", busy || app.banking.paying.contains(what), "tick", "Paid ${esc(v.invoice_fields.short_number())}${when(!client.is_empty(), ", ${esc(client)}")}")
             if invoice.names_party(l.text, client) { named.push(b) } else { others.push(b) }
         }
     } else {
@@ -152,7 +153,8 @@ fn App.open_line(app: App, r: invoice.Reconciled, l: invoice.BankLine, key: str,
             if p.currency != currency { continue }
             let s = (try p.standing(app.today)).ok() ?? { continue }
             if s.left != amount { continue }
-            let b = busy_button("outline xs", "statement.pay", "$key purchase ${place_in(p).key()}", waits, "tick", "Paid ${esc(purchase_name(p))}")
+            let what: str = "purchase ${place_in(p).key()}"
+            let b = busy_button("outline xs", "statement.pay", "$key $what", busy || app.banking.paying.contains(what), "tick", "Paid ${esc(purchase_name(p))}")
             if invoice.names_party(l.text, p.vendor) { named.push(b) } else { others.push(b) }
         }
     }
@@ -160,7 +162,7 @@ fn App.open_line(app: App, r: invoice.Reconciled, l: invoice.BankLine, key: str,
     for i in 0..std.num.min(named.len(), OFFERED_PAYMENTS) { out.push(named[i]) }
     let entries = app.entries_for(r, l)
     if !entries.is_empty() { out.push(picker("statement.match", esc(key), "Match to an entry", "${option("", "Match to…", "")}$entries")) }
-    let given = Given { day: l.day.clone(), amount: l.amount, currency: currency.clone(), name: l.text.clone() }
+    let given = Given { day: l.day.clone(), amount: l.amount, currency: currency.clone(), name: l.text.clone(), line: key.clone() }
     if l.amount.is_negative() {
         let vendor = app.vendor_on(l.text)
         if !vendor.is_empty() { given.name = move vendor }
@@ -233,7 +235,8 @@ fn App.import_view(app: App, i: BankImport) -> str {
     let s = r.statement
     let issues: Vec<invoice.Issue> = []
     for x in r.issues { if i.tried || !x.missing { issues.push(x.clone()) } }
-    let out = "<div class=\"bank-import\"><h2>${esc(i.name)}</h2><div class=\"pair\">"
+    // A file that's dropped here takes the place of this one.
+    let out = "<div class=\"bank-import\"><span hidden data-text=\"statement.file\"></span><h2>${esc(i.name)}</h2><div class=\"pair\">"
     out.push(Input { label: "Account", path: "account", value: i.account.clone(), placeholder: "Such as Current account", event: "statement.field", list: "accounts" }.view(issues))
     let currencies = ""
     if !std.slice.any(invoice.CURRENCIES, { c => c.code == i.currency }) { currencies.push(option(i.currency, i.currency, i.currency)) }
