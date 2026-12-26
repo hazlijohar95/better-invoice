@@ -105,7 +105,6 @@ fn App.read_import(app: App, i: BankImport) -> ReadImport {
 fn App.open_import(mut app: App, e: Event) {
     if !e.ok { return app.bad("Could not read ${e.key}", e.value) }
     let file = invoice.BankFile.of(e.value) ?? { return app.bad("No transactions found in this file", "Download your statement as CSV from your bank. PDF and Excel files can't be read here.") }
-    let columns = file.guess()
     // Whoever has one account means that one.
     let (account, currency) = ("", app.usual_currency())
     let several = false
@@ -115,6 +114,8 @@ fn App.open_import(mut app: App, e: Event) {
             currency = s.currency.clone()
         } else if !invoice.same_account(account, s.account) { several = true }
     }
+    file.in_currency(currency)
+    let columns = file.guess()
     app.banking.file = .Some(BankImport { id: e.id.clone(), name: e.key.clone(), file: move file, columns: move columns, account: if several { "" } else { move account }, currency: move currency })
 }
 
@@ -124,7 +125,10 @@ fn App.edit_import(mut app: App, path: str, value: str) {
     let i = std.mem.take(mut app.banking.file) ?? { return }
     match path {
         "account" => { i.account = value.clone() }
-        "currency" => { i.currency = value.clone() }
+        "currency" => {
+            i.currency = value.clone()
+            i.file.in_currency(value)
+        }
         "closing" => { i.closing = .Some(value.clone()) }
         "day" => { i.columns.day = column_of(value) }
         "text" => {

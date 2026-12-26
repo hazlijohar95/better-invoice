@@ -70,9 +70,12 @@ fn save_purchase(who: Caller, id: str, move body: invoice.SavePurchase, today: s
             p.events = now.events.clone()
             p.created_at = now.created_at
             let same = invoice.Purchase { updated_at: now.updated_at, ..p.clone() }
+            // A guess may have changed since the first try.
+            if same.lines.len() == now.lines.len() { for i in 0..now.lines.len() { if same.lines[i].guessed && now.lines[i].guessed { same.lines[i].category = now.lines[i].category.clone() } } }
             if given && same == now { return json(200, ShownPurchase.new(now, today)) }
             if from is .Some(f) && f != now.revision { return purchase_changed() }
             was = .Some(r.document.clone())
+            p.revision = next_revision(p.revision, now.revision)?
         } else if from is .Some(_) {
             return refuse(404, NO_PURCHASE)
         } else if p.created_at <= 0 || p.created_at > who.now { p.created_at = who.now }

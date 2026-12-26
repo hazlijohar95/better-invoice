@@ -179,7 +179,7 @@ curl -X PUT {origin}/api/adjustments/payroll-2026-12 \
     {"account": "bank", "amount": "-2400"}]}}'
 ```
 
-An `amount` is a debit when it's more than zero, and otherwise a credit, and they have to add up to zero. Any `account` in the table above can be used. It counts on its `date`, both by invoice and by payment, and its entry has the id `adjustment:` followed by yours. To change it only if nobody else has, send the `revision` you read as `from`, beside `adjustment`: you get a `409` if it's another one by now.
+An `amount` is a debit when it's more than zero, and otherwise a credit, and they have to add up to zero. Any `account` in the table above can be used. It counts on its `date`, both by invoice and by payment, and its entry has the id `adjustment:` followed by yours. To change it only if nobody else has, send the `revision` you read as `from`, beside `adjustment`: you get a `409` if it's another one by now. Every change gives it a new one, which is in the answer.
 
 `GET /api/adjustments` lists them all and `GET /api/adjustments/{id}` gives one. In the list, `null` stands for one that can't be read. `DELETE /api/adjustments/{id}` deletes one for good.
 
@@ -199,7 +199,7 @@ An `amount` is a debit when it's more than zero, and otherwise a credit, and the
 curl "{origin}/api/reports/profit?period=2026-12&span=3" -H "Authorization: Bearer $KEY"
 ```
 
-`period` is a month or a year, such as `2026`. Without one it's all time. `span` compares that many periods, ending with that one, up to 12; those before the first entry are left out. Of years it's 3 at most, and 12 gives each month of the year. `currency` leaves out the others. With `basis=cash` the statements count sales and expenses when they're paid. `by=department` or `by=location` gives the profit and loss of one period with a column for each, whose names are then in `periods`.
+`period` is a month or a year, such as `2026`. Without one it's all time, and `balance`, `owed` and `owing` have what there is today. `span` compares that many periods, ending with that one, up to 12; those before the first entry are left out. Of years it's 3 at most, and 12 gives each month of the year. `currency` leaves out the others. With `basis=cash` the statements count sales and expenses when they're paid. `by=department` or `by=location` gives the profit and loss of one period with a column for each, whose names are then in `periods`.
 
 Each of the `rows` of a statement has an amount for each of its `periods`. `problems` lists what makes a report incomplete, as in the books.
 
@@ -332,7 +332,7 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | `add_payment` | Notes that a purchase was paid, or that money came back |
 | `remove_payment` | Takes one back |
 
-A **read only** key is offered just the first seven. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
+A **read only** key is offered just the first eight. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
 
 ## Keep your own data with it
 

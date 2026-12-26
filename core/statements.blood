@@ -77,6 +77,11 @@ pub fn periods_shown(months: [str], period: str, count: u64) -> Vec<str> {
     out
 }
 
+/// The same for one report. What there is without a period is what there is today, and not what's dated later.
+pub fn periods_of(report: Report, months: [str], period: str, count: u64, today: str) -> Vec<str> {
+    if report is .Balance && period.is_empty() { [today.clone()] } else { periods_shown(months, period, count) }
+}
+
 pub fn months_of_year(year: str) -> Vec<str> { months_ending("$year-12-01", 12) }
 
 /// Whether a day comes after the whole of a period. A period's own days start with it, and sort after it.
@@ -257,6 +262,11 @@ fn Books.unpaid(b: Books, currency: str, periods: [str]) -> Vec<Slot> {
     out
 }
 
+/// An account's name without its capital. What someone called a tax stays as it is: `VAT`, `消費税`.
+fn in_a_sentence(name: str) -> str {
+    if std.slice.any(ACCOUNTS, { a => a.name() == name }) { "${std.text.lower(name[0..1])}${name[1..]}" } else { name.clone() }
+}
+
 /// Starts from the profit and takes back what didn't move money. It ends with what the bank has.
 fn Sheet.cash(mut s: Sheet, slots: [Slot], unpaid: [Slot]) {
     // The lines of every entry add up to zero, so what an account gains without the bank, others lose.
@@ -269,7 +279,7 @@ fn Sheet.cash(mut s: Sheet, slots: [Slot], unpaid: [Slot]) {
         paid.push(move one)
     }
     let work: Vec<(str, Vec<decimal.Decimal>, str)> = [("Net profit", result_of(slots, .Moved, s.count), ""), ("Costs without a payment, such as depreciation", move wear, "")]
-    for r in rows_of(slots, false, true, [.Receivable, .Withheld, .Claimable, .Payable, .Tax]) { work.push(("Change in ${std.text.lower(r.0[0..1])}${r.0[1..]}", r.1.clone(), r.2.clone())) }
+    for r in rows_of(slots, false, true, [.Receivable, .Withheld, .Claimable, .Payable, .Tax]) { work.push(("Change in ${in_a_sentence(r.0)}", r.1.clone(), r.2.clone())) }
     let change = s.section("From running the business", FROM_WORK, work)
     add_all(mut change, s.section("From buying and selling assets", "Cash from assets", rows_of(paid, false, true, [.Assets])))
     add_all(mut change, s.section("From loans and owners", "Cash from loans and owners", rows_of(paid, false, true, [.Debts, .Equity])))

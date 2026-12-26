@@ -147,9 +147,10 @@ pub fn days_apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
 
 /// Whether a line of a statement names this client or vendor. Banks cut names short and add numbers to them.
 pub fn names_party(text: str, party: str) -> bool {
-    let line = std.text.lower(text)
+    let line = words_of(text)
+    let whole = std.text.lower(text)
     let words = vendor_key(party).split(" ")
-    std.slice.any(words, { w => !says_nothing(w) && line.contains(w) })
+    std.slice.any(words, { w => !says_nothing(w) && (if w.byte(0) >= 128 { whole.contains(w) } else { std.slice.any(line, { x => x == w || (w.len() > 3 && (x.starts_with(w) || (x.len() > 3 && w.starts_with(x)))) }) }) })
 }
 
 struct Pair { statement: u64, line: u64, movement: u64, named: bool, apart: i64 }
@@ -332,6 +333,14 @@ pub fn Reconciled.compare(r: Reconciled, statements: [view BankStatement]) -> Op
                 let l = it.lines[i]
                 all = sum(all, l.amount)
                 if std.text.cmp(l.day, out.day) is .Greater { later = sum(later, l.amount) } else if r.ties[s][i] is .Nothing { out.lines = sum(out.lines, l.amount) } else { out.timing = sum(out.timing, l.amount) }
+            }
+        }
+        // Of two that start or end on the same day, one goes on from the other.
+        for _ in a.statements {
+            for s in a.statements {
+                let it = statements[s]
+                if s != first && it.first_day() == statements[first].first_day() && it.closing.is_some() && it.closing == statements[first].opening && it.opening != it.closing { first = s }
+                if s != last && it.last_day() == statements[last].last_day() && it.opening.is_some() && it.opening == statements[last].closing && it.opening != it.closing { last = s }
             }
         }
         let (opening, closing) = (statements[first].opening?, statements[last].closing?)

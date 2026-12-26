@@ -15,8 +15,8 @@ struct ShownAging { closed: str, ages: Vec<str>, currencies: Vec<CurrencyAging>,
 struct CurrencyAging { currency: str, aging: invoice.Aging }
 
 /// The days that documents have to be paid by. It takes one at a time, like `Facts.books`.
-fn Facts.dues(f: Facts) -> std.Map<str, str> needs { std.sys.Stdio } {
-    let out: std.Map<str, str> = std.Map.new()
+fn Facts.dues(f: Facts) -> std.Map<str, invoice.PayDays> needs { std.sys.Stdio } {
+    let out: std.Map<str, invoice.PayDays> = std.Map.new()
     for row in f.invoices { if row.record([]) is .Some(r) { invoice.add_due_days(mut out, [r], []) } }
     for row in f.bought { if row.purchase(f.names) is .Some(p) { invoice.add_due_days(mut out, [], [p]) } }
     out
@@ -43,5 +43,5 @@ fn show_report(who: Caller, wanted: ReportWanted, today: str) -> http.Response n
     let kind = report ?? invoice.Report.Profit
     let direct = [facts.names.of("Cost of goods")]
     if by is .Some(d) { return json(200, ShownStatements { closed, basis, statements: [books.profit_by(d, c, wanted.period, direct) for c in codes], problems }) }
-    json(200, ShownStatements { closed, basis, statements: [books.statement(kind, c, invoice.periods_shown(books.months(c), wanted.period, wanted.span), direct) for c in codes], problems })
+    json(200, ShownStatements { closed, basis, statements: [books.statement(kind, c, invoice.periods_of(kind, books.months(c), wanted.period, wanted.span, today), direct) for c in codes], problems })
 }

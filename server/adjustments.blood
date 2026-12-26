@@ -38,6 +38,7 @@ fn save_adjustment(who: Caller, id: str, move body: invoice.SaveAdjustment) -> h
             if given && same == now { return json(200, now) }
             if from is .Some(f) && f != now.revision { return adjustment_changed() }
             was = .Some(r.document.clone())
+            a.revision = next_revision(a.revision, now.revision)?
         } else if from is .Some(_) {
             return refuse(404, NO_ADJUSTMENT)
         } else if a.created_at <= 0 || a.created_at > who.now { a.created_at = who.now }

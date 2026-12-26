@@ -212,7 +212,7 @@ fn Invoice.worth(inv: Invoice) -> Worth fails { std.Overflow } {
     let parts: Vec<Line> = []
     for c in t.charges {
         if !(c.role is .Tax) || c.unclear { continue }
-        parts.push(Line { account: if c.amount.is_negative() { .Withheld } else { .Tax }, label: c.label.trim(), amount: if credit { c.amount } else { c.amount.neg() } })
+        parts.push(Line { account: if (c.percent ?? c.amount).is_negative() { .Withheld } else { .Tax }, label: c.label.trim(), amount: if credit { c.amount } else { c.amount.neg() } })
     }
     Worth { total: if credit { t.total.neg() } else { t.total }, parts: move parts, rest: nothing_in(.Sales).for_tags(inv.invoice_details.tags().clean()), owed: .Receivable, back: .Refunds, tags: inv.invoice_details.tags().clean() }
 }

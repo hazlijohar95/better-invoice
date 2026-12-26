@@ -18,8 +18,9 @@ pub struct SoldItems {
     pub total: decimal.Decimal = decimal.Decimal.ZERO
 }
 
-/// `b` are the accrual books of these documents. An invoice counts on its date, and is taken off again when it's voided.
-pub fn Books.items_sold(b: Books, records: [view Record], currency: str, period: str) -> SoldItems {
+/// `b` are the accrual books of these documents, and `live` the same without any month being closed: what a line says is what the
+/// document says now. An invoice counts on its date, and is taken off again when it's voided.
+pub fn Books.items_sold(b: Books, live: Books, records: [view Record], currency: str, period: str) -> SoldItems {
     let at: std.Map<str, u64> = std.Map.new()
     for i in 0..records.len() { at.insert("${records[i].storage.name()}/${records[i].id}", i) }
     let out = SoldItems {}
@@ -27,6 +28,9 @@ pub fn Books.items_sold(b: Books, records: [view Record], currency: str, period:
     for p in b.postings {
         if p.about.currency != currency || !p.is_in(period) { continue }
         for l in p.lines { if l.account is .Sales | .Refunds { out.total = sum(out.total, l.amount.neg()) } }
+    }
+    for p in live.postings {
+        if p.about.currency != currency || !p.is_in(period) { continue }
         if !(p.about.kind is .Invoice | .Credit) || !(p.cause is .Issued | .Voided) { continue }
         let r = records[at.get("${p.about.storage.name()}/${p.about.id}") ?? { continue }]
         // Both of these take back what the other gives.

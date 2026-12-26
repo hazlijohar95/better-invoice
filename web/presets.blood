@@ -111,8 +111,9 @@ fn App.products_settings(app: App) -> str {
     let sold: Vec<(str, invoice.SoldItems)> = []
     if app.library.books_settled() {
         let b = app.books(.Accrual)
+        let live = app.open_books(.Accrual)
         let records = app.library.records()
-        for c in b.currencies { sold.push((c.clone(), b.items_sold(records, c, ""))) }
+        for c in b.currencies { sold.push((c.clone(), b.items_sold(live, records, c, ""))) }
     }
     for p in app.library.presets_of(.Product) {
         let parts: Vec<str> = [esc(preset_value(p, app.point))]

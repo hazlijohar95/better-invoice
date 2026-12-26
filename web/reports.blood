@@ -180,7 +180,7 @@ fn App.direct_costs(app: App) -> Vec<str> { [app.library.names().of("Cost of goo
 
 fn App.shown_statement(app: App, s: Shown, report: invoice.Report) -> invoice.Statement {
     if report is .Profit && s.how.by is .Some(d) { return s.books.profit_by(d, s.currency, s.period, app.direct_costs()) }
-    s.books.statement(report, s.currency, invoice.periods_shown(s.months, s.period, s.how.span), app.direct_costs())
+    s.books.statement(report, s.currency, invoice.periods_of(report, s.months, s.period, s.how.span, app.today), app.direct_costs())
 }
 
 fn App.shown_aging(app: App, s: Shown) -> invoice.Aging {
@@ -192,7 +192,7 @@ fn App.shown_aging(app: App, s: Shown) -> invoice.Aging {
 fn App.report_csv(app: App, s: Shown) -> str {
     if invoice.Report.parse(s.how.tab) is .Some(report) { return app.shown_statement(s, report).csv() }
     match s.how.tab {
-        "items" => s.books.items_sold(app.library.records(), s.currency, s.period).csv(s.currency)
+        "items" => s.books.items_sold(app.open_books(.Accrual), app.library.records(), s.currency, s.period).csv(s.currency)
         "owed" | "owing" => app.shown_aging(s).csv(s.currency)
         _ => ""
     }
@@ -273,7 +273,7 @@ fn App.report_view(app: App, s: Shown) -> str {
 
 /// What was sold, down to the sales in the profit and loss.
 fn App.items_view(app: App, s: Shown) -> str {
-    let sold = s.books.items_sold(app.library.records(), s.currency, s.period)
+    let sold = s.books.items_sold(app.open_books(.Accrual), app.library.records(), s.currency, s.period)
     if sold.items.is_empty() && sold.total.is_zero() { return empty("Nothing sold in ${period_text(s.period)}", "", "") }
     let rows = ""
     for i in sold.items {

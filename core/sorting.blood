@@ -417,6 +417,11 @@ pub fn Purchase.renamed(move p: Purchase, names: Names) -> Purchase {
     p
 }
 
+pub fn Adjustment.renamed(move a: Adjustment, names: Names) -> Adjustment {
+    if !names.list.is_empty() { for l in mut a.lines { if l.account is .Expenses { l.label = names.of(l.label) } } }
+    a
+}
+
 /// The closed months with the categories as they're called now.
 pub fn Closing.renamed(move c: Closing, names: Names) -> Closing {
     if names.list.is_empty() { return c }
@@ -426,6 +431,5 @@ pub fn Closing.renamed(move c: Closing, names: Names) -> Closing {
 }
 
 fn Posting.rename(mut p: Posting, names: Names) {
-    if !(p.about.kind is .Purchase) { return }
     for l in mut p.lines { if l.account is .Expenses { l.label = names.of(l.label) } }
 }

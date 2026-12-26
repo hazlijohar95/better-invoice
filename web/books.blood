@@ -92,7 +92,16 @@ fn App.books_period(app: App, months: [str]) -> str {
 fn period_text(period: str) -> str { if period.is_empty() { "All time" } else { month_text(period) } }
 
 /// Everything that's saved, in double entry, as if no month were closed.
-fn App.open_books(app: App, basis: invoice.Basis) -> invoice.Books { invoice.Books.of(app.library.records(), app.library.purchases.all(), basis).adjusted(app.library.adjustments.all()) }
+fn App.open_books(app: App, basis: invoice.Basis) -> invoice.Books {
+    let names = app.library.names()
+    let adjustments = [a.to_owned().renamed(names) for a in app.library.adjustments.all()]
+    let views: Vec<view invoice.Adjustment> = []
+    for i in 0..adjustments.len() {
+        let one: view invoice.Adjustment = adjustments[i]
+        views.push(one)
+    }
+    invoice.Books.of(app.library.records(), app.library.purchases.all(), basis).adjusted(views)
+}
 
 fn App.books(app: App, basis: invoice.Basis) -> invoice.Books { app.open_books(basis).keep(app.library.closings.rows, basis) }
 

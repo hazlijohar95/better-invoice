@@ -94,7 +94,7 @@ const TOOLS: [Tool; 15] = [
         name: "read_report"
         title: "Read a report"
         text: "Gives a financial statement or a list of who owes what, as the app shows it, for each currency by itself. `profit` is the profit and loss, `balance` the balance sheet at the end of the period, and `cash` the cash flow. `owed` is what clients owe and `owing` what's owed to vendors, by how many days it's late, with every document. Each row of a statement has an amount for each of its `periods`. Quote the figures as they are instead of adding them up yourself, and tell the user about each of the `problems`, which make a report incomplete."
-        input: r#"{"type":"object","properties":{"report":{"type":"string","enum":["profit","balance","cash","owed","owing"]},"period":{"type":"string","description":"A month as YYYY-MM or a year as YYYY. Without it, all time until today."},"span":{"type":"integer","minimum":1,"maximum":12,"description":"How many periods to compare, ending with that one: 1 unless you say otherwise. Of years 3 at most, and 12 gives each month of the year."},"basis":{"type":"string","enum":["accrual","cash"],"description":"When a sale or an expense counts: on the day of its invoice, unless this is cash, and then when it's paid."},"currency":{"type":"string"},"by":{"type":"string","enum":["department","location"],"description":"Only for profit: a column for each department or location in that one period, instead of several periods."}},"required":["report"],"additionalProperties":false}"#
+        input: r#"{"type":"object","properties":{"report":{"type":"string","enum":["profit","balance","cash","owed","owing"]},"period":{"type":"string","description":"A month as YYYY-MM or a year as YYYY. Without it, all time, or for balance, owed and owing what there is today."},"span":{"type":"integer","minimum":1,"maximum":12,"description":"How many periods to compare, ending with that one: 1 unless you say otherwise. Of years 3 at most, and 12 gives each month of the year."},"basis":{"type":"string","enum":["accrual","cash"],"description":"When a sale or an expense counts: on the day of its invoice, unless this is cash, and then when it's paid."},"currency":{"type":"string"},"by":{"type":"string","enum":["department","location"],"description":"Only for profit: a column for each department or location in that one period, instead of several periods."}},"required":["report"],"additionalProperties":false}"#
     },
     Tool {
         name: "list_products"
@@ -265,6 +265,7 @@ fn call_tool(who: Caller, may_write: bool, modern: bool, call: Call, today: str)
     let name = call.text(["name"])
     let at = TOOLS.find_index({ t => t.name == name }) ?? { return call.wrong(if name.is_empty() { 400 } else { 200 }, INVALID_PARAMS, "There's no tool named $name.", "") }
     let given = call.param(["arguments"]) ?? std.json.object().finish()
+    if given.encode() == "null" { given = std.json.object().finish() }
     let input = given.encode()
     let unknown = TOOLS[at].unknown(given)
     let out = if TOOLS[at].writes && !may_write { refuse(403, ONLY_READS) } else if !unknown.is_empty() { refuse(422, "$unknown: This tool has no such argument.") } else {

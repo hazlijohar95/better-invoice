@@ -565,6 +565,8 @@ fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     if !issues.is_empty() {
         fail http.Answered { answer: refuse(422, "${issues[0].path}: ${issues[0].message}") }
     }
+    // The database can store this, and then not look into it.
+    if std.json.encode(inv).contains("\\u0000") { fail http.Answered { answer: refuse(422, "There's a character in it that can't be stored: U+0000.") } }
     if inv.company_details.logo is .Some(url) { need_image(.Logo, url)? }
     if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
 }

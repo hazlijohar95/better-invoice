@@ -161,3 +161,48 @@ test "the movements of the books are those with money in them" {
     assert all.len() == 2 && all[0].own && all[0].id == "adjustment:a" && all[1].id == "purchase:p/e" && all[1].amount.normalize().to_str() == "-20" && !all[1].own
     assert Books.of([], [p], .Accrual).movements("EUR").is_empty()
 }
+
+test "a file is split at the right mark, and its numbers read with the right one" {
+    // Descriptions with commas between semicolons.
+    assert lines_in("Datum;Text;Betrag;Saldo\n01/12/2026;SEPA, Mueller, Berlin, DE;-1.200,50;8.799,50\n02/12/2026;Lohn, Orbit, Berlin, DE;2.000,00;10.799,50\n") == "2026-12-01 SEPA, Mueller, Berlin, DE -1200.5; 2026-12-02 Lohn, Orbit, Berlin, DE 2000"
+    // Dots between the thousands, which one amount shows.
+    assert lines_in("Tanggal,Keterangan,Jumlah\n01/12/2026,Sewa,-1.500.000\n02/12/2026,Orbit,750.000\n") == "2026-12-01 Sewa -1500000; 2026-12-02 Orbit 750000"
+    // Nothing shows it here, so it's up to the currency.
+    let f = BankFile.of("Date;Text;Amount\n01/12/2026;A;-12,500\n02/12/2026;B;3,250\n") ?? { return assert false }
+    for (code, amount) in [("TND", "-12.5"), ("USD", "-12500"), ("IDR", "-12500")] {
+        f.in_currency(code)
+        assert f.read(f.guess()).lines[0].amount.normalize().to_str() == amount
+    }
+}
+
+test "a sign may stand in front of the currency, and money may go back" {
+    for (text, amount) in [("-RM100.00", "-100"), ("- RM 100.00", "-100"), ("+RM5", "5"), ("DR 100.00", "-100"), ("CR 50.00", "50"), ("-$$12", "-12")] {
+        assert (read_bank_amount(text, ".") ?? { return assert false }).normalize().to_str() == amount
+    }
+    assert lines_in("Date,Description,Amount\n01/12/2026,Rent,-RM100.00\n02/12/2026,Orbit,RM50.00\n") == "2026-12-01 Rent -100; 2026-12-02 Orbit 50"
+    // A charge that was taken back, still in the column of what went out.
+    assert lines_in("Date,Text,Debit,Credit\n2026-12-01,Fee,100.00,\n2026-12-02,Fee back,-100.00,\n2026-12-03,Orbit,,7.00\n2026-12-04,Mill,5.00,\n") == "2026-12-01 Fee -100; 2026-12-02 Fee back 100; 2026-12-03 Orbit 7; 2026-12-04 Mill -5"
+    // And one whose bank writes everything that went out with a minus.
+    assert lines_in("Date,Text,Debit,Credit\n2026-12-01,Fee,-100.00,\n2026-12-02,Orbit,,7.00\n") == "2026-12-01 Fee -100; 2026-12-02 Orbit 7"
+}
+
+test "what a bank writes above the table, and a balance in it, are no transactions" {
+    for above in ["Account number,12345678,Exported,24/12/2026\n", "Opening balance,01/12/2026,1000.00\n"] {
+        assert lines_in("${above}Date,Description,Debit,Credit\n02/12/2026,Mill,5.00,\n03/12/2026,Orbit,,7.00\n") == "2026-12-02 Mill -5; 2026-12-03 Orbit 7"
+    }
+    assert lines_in("Date,Description,Amount\n01/12/2026,Opening Balance,1000.00\n02/12/2026,Mill,-5.00\n31/12/2026,CLOSING BALANCE,995.00\n") == "2026-12-02 Mill -5"
+}
+
+test "a line names someone by whole words" {
+    assert names_party("TRANSFER ORBIT*INV12", "Orbit Ltd") && names_party("ORBITAL", "Orbit") && names_party("CARD HARBOU", "Harbour Pine") && names_party("振込カブシキ株式会社", "株式会社")
+    assert !names_party("ANNUAL FEE", "Ann") && names_party("From Ann", "Ann")
+}
+
+test "two statements of one day follow each other, whichever comes first" {
+    let a = stated("Main", "1000", "990", [on_bank("2026-12-10", "A", "-10")])
+    let b = stated("Main", "990", "960", [on_bank("2026-12-10", "B", "-30")])
+    b.id = "b"
+    for c in [reconcile([a, b], []).compare([a, b]), reconcile([b, a], []).compare([b, a])] {
+        assert c is .Some(x) && x.bank == num("960") && x.before == num("1000") && x.gaps.is_zero()
+    }
+}
