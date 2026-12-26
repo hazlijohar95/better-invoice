@@ -190,6 +190,7 @@ test "what a bank writes above the table, and a balance in it, are no transactio
     for above in ["Account number,12345678,Exported,24/12/2026\n", "Opening balance,01/12/2026,1000.00\n"] {
         assert lines_in("${above}Date,Description,Debit,Credit\n02/12/2026,Mill,5.00,\n03/12/2026,Orbit,,7.00\n") == "2026-12-02 Mill -5; 2026-12-03 Orbit 7"
     }
+    assert lines_in("Date,Description,Amount\n02/12/2026,Mill,-5.00\nEnd of file,\nPrinted by,someone\nKeep this,safe\n") == "2026-12-02 Mill -5"
     assert lines_in("Date,Description,Amount\n01/12/2026,Opening Balance,1000.00\n02/12/2026,Mill,-5.00\n31/12/2026,CLOSING BALANCE,995.00\n") == "2026-12-02 Mill -5"
 }
 
