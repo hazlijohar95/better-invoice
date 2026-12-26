@@ -206,7 +206,7 @@ fn App.dialog_view(app: App) -> str {
         .SignOut => if app.library.owned_drafts().is_empty() {
             app.modal("log-out", "Log out without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Log out", true))
         } else {
-            app.modal("log-out", "Log out and delete your drafts?", "${plural(app.library.owned_drafts().len(), "invoice", "invoices")} for your account aren't saved yet.", alert("warn", "Drafts stay in this browser", "They're deleted when you log out, so that nobody else here can read them. Save them first to keep them."), app.actions("danger", "Log out", true))
+            app.modal("log-out", "Log out and delete your drafts?", "${plural(app.library.owned_drafts().len(), "invoice for your account isn't", "invoices for your account aren't")} saved yet.", alert("warn", "Drafts stay in this browser", "They're deleted when you log out, so that nobody else here can read them. Save them first to keep them."), app.actions("danger", "Log out", true))
         }
         .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Leave", true))
         .Erase(storage, typed) => app.erase_dialog(storage, typed)
