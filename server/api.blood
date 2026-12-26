@@ -215,7 +215,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, We
             std.sys.Stdio.eprintln("no random numbers from the system")
             refuse(500, "Error Occurred!")
         }
-        sql.Error.Constraint => refuse(422, "Something in this can't be stored: a character that isn't text, or a number that's too large.")
+        sql.Error.Constraint => refuse(422, NOT_STORABLE)
         e => {
             std.sys.Stdio.eprintln("database: $e")
             refuse(500, "Database Error")
@@ -560,13 +560,15 @@ fn Asked.allowed<T>(move asked: Asked<T>) -> T fails { http.Answered } {
     asked.known()?
 }
 
+const NOT_STORABLE: str = "Something in this can't be stored: a character that isn't text, or a number that's too large."
+
 fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     let issues = inv.issues()
     if !issues.is_empty() {
         fail http.Answered { answer: refuse(422, "${issues[0].path}: ${issues[0].message}") }
     }
     // The database can store this, and then not look into it.
-    if std.json.encode(inv).contains("\\u0000") { fail http.Answered { answer: refuse(422, "There's a character in it that can't be stored: U+0000.") } }
+    if std.json.encode(inv).contains("\\u0000") { fail http.Answered { answer: refuse(422, NOT_STORABLE) } }
     if inv.company_details.logo is .Some(url) { need_image(.Logo, url)? }
     if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
 }

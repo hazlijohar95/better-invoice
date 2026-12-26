@@ -720,6 +720,14 @@ test("an AI client reads and writes through MCP, in the newer version and an old
   assert.equal(JSON.parse(paid.content[0].text).standing.state, "paid")
   const found = (await (await mcp("tools/call", { name: "find_invoices", arguments: { query: "ñandú", state: "paid" } }, old)).json()).result
   assert.deepEqual(JSON.parse(found.content[0].text).invoices.map((i) => i.id), ["a"])
+  assert.equal((await (await mcp("tools/call", { name: "find_invoices", arguments: null }, old)).json()).result.isError, false)
+  // What the database refuses is told to the AI, and not a failure of the request.
+  const odd = await mcp("tools/call", { name: "search_documents", arguments: { query: "\u0000" } }, old)
+  assert.deepEqual([odd.status, (await odd.json()).result.isError], [200, true])
+  // Of two who send back the revision they both read, the second is told.
+  const { revision, ...read } = await (await api("ada", "GET", "/invoices/a")).json()
+  const edit = (name) => api("ada", "PUT", "/invoices/a", { from: revision, revision, invoiceFields: { ...read.invoiceFields, clientDetails: { name } } })
+  assert.deepEqual([(await edit("A")).status, (await edit("B")).status], [200, 409])
   assert.equal((await worker.dispatchFetch(`${SITE}/api/mcp`, { headers: { Authorization: `Bearer ${key}` } })).status, 405)
 })
 

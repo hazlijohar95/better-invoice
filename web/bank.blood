@@ -8,6 +8,8 @@ pub struct BankImport {
     pub name: str
     pub file: invoice.BankFile
     pub columns: invoice.Columns
+    /// What the file says with these columns. Kept, because a long one takes a while to read.
+    pub read: invoice.BankRead
     pub account: str = ""
     pub currency: str = ""
     /// The balance after the last line as typed, or none to go by the file.
@@ -91,7 +93,7 @@ fn App.import_closing(app: App, i: BankImport, read: invoice.BankRead) -> Option
 }
 
 fn App.read_import(app: App, i: BankImport) -> ReadImport {
-    let read = i.file.read(i.columns)
+    let read = i.read
     let s = invoice.BankStatement { id: i.id.clone(), revision: i.id.clone(), storage: app.library.target(), account: i.account.clone(), currency: i.currency.clone() }
     let twice = read.into(mut s, app.library.statements.all(), app.import_closing(i, read))
     let s = (move s).clean()
@@ -116,7 +118,8 @@ fn App.open_import(mut app: App, e: Event) {
     }
     file.in_currency(currency)
     let columns = file.guess()
-    app.banking.file = .Some(BankImport { id: e.id.clone(), name: e.key.clone(), file: move file, columns: move columns, account: if several { "" } else { move account }, currency: move currency })
+    let read = file.read(columns)
+    app.banking.file = .Some(BankImport { id: e.id.clone(), name: e.key.clone(), file: move file, columns: move columns, read: move read, account: if several { "" } else { move account }, currency: move currency })
 }
 
 fn column_of(value: str) -> Option<u64> { (try std.num.parse_u64(value)).ok() }
@@ -156,6 +159,7 @@ fn App.edit_import(mut app: App, path: str, value: str) {
         "turned" => { i.columns.turned = value == "on" }
         _ => {}
     }
+    if path != "account" && path != "closing" { i.read = i.file.read(i.columns) }
     app.banking.file = .Some(move i)
 }
 

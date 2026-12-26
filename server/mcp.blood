@@ -273,6 +273,7 @@ fn call_tool(who: Caller, may_write: bool, modern: bool, call: Call, today: str)
             http.Answered { answer } => answer
             std.json.Bad { field, expected, .. } => refuse(422, "${field ?? "arguments"}: This isn't right. Expected $expected.")
             invoice.Unfit { why } => refuse(422, why)
+            sql.Error.Constraint => refuse(422, NOT_STORABLE)
             e => fail e
         }
     }

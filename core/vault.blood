@@ -293,7 +293,7 @@ pub fn clean_text(text: str) -> str {
 /// what's written about it or in its text.
 pub fn search_words(query: str) -> Vec<str> {
     let out: Vec<str> = []
-    for word in std.text.split_whitespace(std.text.lower(query.replace("\0", " "))) {
+    for word in std.text.split_whitespace(std.text.lower(query)) {
         if out.len() == 8 { break }
         if !out.contains(word) { out.push(word.clone()) }
     }

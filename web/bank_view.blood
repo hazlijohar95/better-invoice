@@ -251,8 +251,7 @@ fn App.import_view(app: App, i: BankImport) -> str {
     if i.file.unsure_days(c) { out.push("<div class=\"bank-order\"><span>These dates can be read in two ways.</span>${segments("statement.order", "Order of the date", [("day", "Day first"), ("month", "Month first")], if c.month_first { "month" } else { "day" })}</div>") }
     out.push("<label class=\"check\"><input type=\"checkbox\" data-input=\"statement.field\" data-key=\"turned\"${when(c.turned, " checked")}><span>Swap money in and money out</span></label>")
     if !r.adds_up { out.push(alert("warn", "The balances don't follow from the amounts", "Check which column is which, and that money in and money out are the right way round.")) }
-    let read = i.file.read(c)
-    let closing: str = if i.closing is .Some(typed) { typed.clone() } else if read.last_balance() is .Some(x) { invoice.write_number(x, app.point) } else { "" }
+    let closing: str = if i.closing is .Some(typed) { typed.clone() } else if i.read.last_balance() is .Some(x) { invoice.write_number(x, app.point) } else { "" }
     out.push(Input { label: "Balance after the last line", path: "closing", value: move closing, kind: "number", event: "statement.field", optional: true }.view(issues))
     if s.lines.is_empty() {
         out.push(alert("warn", if r.twice > 0 { "All of these lines are here already" } else { "No lines found" }, if r.twice > 0 { "" } else { "Choose the columns with the date and the amount." }))
