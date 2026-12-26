@@ -1444,3 +1444,32 @@ test "an invoice in this browser has to be moved before it gets a link" {
     tell(mut app, "transfer", "local/x", "")
     assert app.prompt.dialog is .Move(_)
 }
+
+test "an amount above what's left is pointed out, and can still be added" {
+    let app = with_one(false)
+    tell(mut app, "events", "local/x", "")
+    assert !app.view().contains("Check the amount")
+    tell(mut app, "event", "amount", "3")
+    assert app.view().contains("Check the amount") && app.view().contains("2.00 more than what's left to pay")
+    // Nothing was paid, so there's nothing to give back.
+    tell(mut app, "event", "act", "refunded")
+    assert !app.view().contains("Check the amount")
+    tell(mut app, "event", "amount", "0.5")
+    assert app.view().contains("0.50 more than what's left to give back")
+    tell(mut app, "event", "act", "sent")
+    assert !app.view().contains("Check the amount")
+    tell(mut app, "event", "act", "paid")
+    tell(mut app, "event", "amount", "3")
+    tell(mut app, "confirm", "", "")
+    let paid = event_in(app)?.add ?? { return assert false }
+    assert paid.amount == .Some(dec("3"))
+}
+
+test "logging out says how many drafts it deletes" {
+    let app = billable(true)
+    tell(mut app, "sign-out", "", "")
+    assert app.view().contains("1 invoice for your account isn't saved yet")
+    tell(mut app, "drafts", "", std.json.encode(Draft { id: "d", owner: "a@example.com", invoice: new_invoice("2026-01-01") }))
+    tell(mut app, "sign-out", "", "")
+    assert app.view().contains("2 invoices for your account aren't saved yet")
+}

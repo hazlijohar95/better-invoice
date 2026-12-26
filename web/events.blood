@@ -71,13 +71,27 @@ fn App.open_events(mut app: App, place: Place) {
     app.prompt.dialog = .Events(move entry)
 }
 
-/// What a payment or refund is most likely to be: all that's left of it.
+/// All that a payment or refund can settle: what's left of it. None for what has no amount.
+fn App.unsettled(app: App, entry: Entry) -> Option<decimal.Decimal> {
+    if !entry.act.has_amount() { return .None }
+    let r = app.library.find(entry.place)?
+    let s = r.standing(app.today) ?? { return .None }
+    .Some(if entry.act is .Refunded && !(r.invoice_fields.invoice_details.kind is .Credit) { s.paid.saturating_sub(s.refunded) } else { s.left })
+}
+
+/// What a payment or refund is most likely to be.
 fn App.usual_amount(app: App, entry: Entry) -> str {
-    if !entry.act.has_amount() { return "" }
-    let .Some(r) = app.library.find(entry.place) else { return "" }
-    let s = r.standing(app.today) ?? { return "" }
-    let left = if entry.act is .Refunded && !(r.invoice_fields.invoice_details.kind is .Credit) { s.paid.saturating_sub(s.refunded) } else { s.left }
+    let left = app.unsettled(entry) ?? { return "" }
     if left.is_positive() { invoice.write_number(left, app.point) } else { "" }
+}
+
+/// Points out an amount that's more than what's left. It can still be added, since clients do pay too much.
+fn App.excess_note(app: App, entry: Entry, currency: str) -> str {
+    let left = app.unsettled(entry) ?? { return "" }
+    let over = (invoice.read_number(entry.amount, app.point) ?? { return "" }).saturating_sub(if left.is_positive() { left } else { decimal.Decimal.ZERO })
+    if !over.is_positive() { return "" }
+    let what = if entry.act is .Paid { "left to pay" } else { "left to give back" }
+    alert("warn", "Check the amount", "It's ${esc(invoice.format_money(currency, over))} more than what's $what. You can still add it.")
 }
 
 fn App.set_entry(mut app: App, name: str, value: str) {
@@ -154,6 +168,7 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
     body.push(Input { label: "Day", path: "day", value: entry.day.clone(), kind: "date", event: "event" }.view(issues))
     body.push("</div>")
     if entry.act.has_amount() { body.push(Input { label: "Amount (${esc(d.currency)})", path: "amount", value: entry.amount.clone(), kind: "number", event: "event" }.view(issues)) }
+    body.push(app.excess_note(entry, d.currency))
     if entry.act is .Voided { body.push(alert("warn", "It won't count any more", "The document stays in your list, since its number was used, and it's left out of every total.")) }
     body.push(Input { label: "Note", path: "note", value: entry.note.clone(), placeholder: "Bank transfer, cheque number", event: "event", optional: true }.view(issues))
     app.modal("priority-medium", "Payments and status", "Add what happened. The status follows from it.", body, app.actions("", "Add", issues.is_empty()))
