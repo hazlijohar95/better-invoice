@@ -101,6 +101,63 @@ It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with 
 
 `GET /api/purchases` lists them all and `GET /api/purchases/{id}` gives one, each with a `standing` like an invoice's. In the list, `null` stands for one that can't be read. `DELETE /api/purchases/{id}` deletes one for good.
 
+## Load the books into other software
+
+`GET /api/entries` gives the books: every invoice, credit note, purchase and payment as a double entry, oldest first. It asks nothing of the ledger or the database you load them into. What someone keeps only in their browser isn't in it.
+
+```json
+{
+  "basis": "accrual",
+  "closed": "2026-11",
+  "next": "2026-11.1796125424000",
+  "lastChange": 12,
+  "entries": [{
+    "id": "order-1042",
+    "day": "2026-12-20",
+    "cause": "issued",
+    "title": "Invoice INV-1042",
+    "about": {
+      "id": "order-1042", "storage": "server", "kind": "invoice",
+      "number": "INV-1042", "party": "Harbour Pine Coffee", "currency": "EUR"
+    },
+    "lines": [
+      { "account": "receivable", "label": "", "amount": "71.64" },
+      { "account": "tax", "label": "VAT", "amount": "-11.94" },
+      { "account": "sales", "label": "", "amount": "-59.70" }
+    ]
+  }],
+  "problems": []
+}
+```
+
+An `amount` is a debit when it's more than zero, and otherwise a credit. The lines of an entry always add up to zero, in the `currency` of what it's `about`. Its `cause` is `issued`, `paid`, `refunded`, `voided` or `corrected`.
+
+| `account` | What's in it |
+| --- | --- |
+| `bank` | Money that came in or went out |
+| `receivable`, `payable` | What clients owe, and what's owed to vendors |
+| `tax`, `withheld`, `claimable` | Tax charged, held back by clients, and to claim back |
+| `sales`, `refunds` | Sales, and money given back on a settled invoice |
+| `expenses`, `returns` | Expenses, and money back on a settled purchase |
+
+The `label` is the name of the tax, or the category of the expense. Give each of these an account in your ledger. Three things can be asked for:
+
+- `?basis=cash` counts sales and expenses when they're paid. Otherwise it's `accrual`: by the date of the invoice.
+- `?period=2026-11` gives one month, and `?period=2026` one year.
+- `?after=` gives only what comes after the closed months you already have.
+
+To keep a copy up to date:
+
+1. Ask for everything, and keep `next` and `closed`.
+2. When something has [changed](#what-changed), ask with `?after=` and the `next` you kept.
+3. Take out every entry you have from the months after the `closed` you kept, put in the ones you got, and keep the new `next` and `closed`.
+
+The third step replaces your open months whole, so an edit or a deletion needs nothing special, and doing it twice does no harm. Closed months aren't touched. If they were opened again you get a `409` with the code `reopened`: start again from step 1. `lastChange` is the `number` of the last change that's in the entries, to go on from with `GET /api/changes`.
+
+An entry keeps its `id` for as long as it's there, so a ledger that can only add and replace can go by that.
+
+`problems` lists what the owner has to put right, whatever period you ask for. With `undated`, a document or a payment has no date, and with `tooLarge` a total can't be calculated; those are left out of the entries. The others only need a look: `unclear` is a charge that may not be a tax, `paidVoid` a void invoice that was paid, `overpaid` and `paidBack` too much money, and `taxKept` a refund whose tax still counts. If a document can't be read at all you get an error instead of books with a hole in them.
+
 ## Close a month
 
 Once someone has filed a month's figures or loaded them into other software, close it. Its entries in the books then stay as they are, whatever changes later:
@@ -185,6 +242,7 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | `find_invoices` | Lists invoices by words, kind, state, currency or date |
 | `read_invoice` | Gives one with its events and where it stands |
 | `get_figures` | What's billed, collected, outstanding, spent and still to be paid, in each currency |
+| `read_books` | Gives the accounts and entries of a month, a year or all time |
 | `find_purchases` | Lists bills and receipts by words, state, currency or date |
 | `search_documents` | Finds documents in the vault by their words |
 | `create_invoice` | Saves a new one, with the next number and the sender, taxes and look of the last |
@@ -195,7 +253,7 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | `add_payment` | Notes that a purchase was paid, or that money came back |
 | `remove_payment` | Takes one back |
 
-A **read only** key is offered just the first five. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
+A **read only** key is offered just the first six. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
 
 ## Keep your own data with it
 

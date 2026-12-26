@@ -397,6 +397,7 @@ pub fn Books.months(b: Books, currency: str) -> Vec<str> {
 }
 
 /// One account over a period.
+@derive(std.Json)
 pub struct AccountFigures {
     pub account: BookAccount
     pub label: str

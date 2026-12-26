@@ -1,0 +1,82 @@
+/// The books as another program takes them, to load into a ledger or a database. It keeps a copy: it asks for
+/// what isn't closed for it yet, and puts that in the place of what it had after its last closed month. So
+/// it never has to find out what changed, and doesn't touch a closed month again.
+namespace invoice
+
+/// An entry, with what it's called.
+@derive(std.Json)
+pub struct TitledPosting {
+    @std.Json(flatten: true)
+    pub posting: Posting
+    pub title: str
+}
+
+pub fn Posting.titled(move p: Posting) -> TitledPosting {
+    let title = p.title()
+    TitledPosting { posting: move p, title: move title }
+}
+
+/// Something in the books that only the owner can put right.
+@derive(std.Json)
+pub struct Problem {
+    /// `tooLarge` and `undated` leave something out of the entries.
+    pub problem: str
+    pub about: Subject
+    pub amount: decimal.Decimal
+}
+
+fn Doubt.name(d: Doubt) -> str {
+    match d {
+        .TooLarge => "tooLarge"
+        .Undated(_) => "undated"
+        .Unclear => "unclear"
+        .PaidVoid => "paidVoid"
+        .Overpaid => "overpaid"
+        .PaidBack => "paidBack"
+        .TaxKept => "taxKept"
+    }
+}
+
+pub fn Books.problems(b: Books) -> Vec<Problem> { [Problem { problem: f.doubt.name(), about: f.about.clone(), amount: f.amount } for f in b.findings] }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Entries {
+    pub basis: Basis
+    /// The last closed month, or "".
+    pub closed: str
+    /// What to ask for the entries after next time, or "" when nothing is closed.
+    pub next: str
+    /// The last change that's in here for certain, by its number in the list of changes.
+    pub last_change: i64
+    pub entries: Vec<TitledPosting>
+    pub problems: Vec<Problem>
+}
+
+/// Names a closing so that the same month, opened and closed again since, is another one.
+fn Closing.mark(c: Closing) -> str { "${c.through}.${c.closed_at}" }
+
+/// The month to go on after for a program that was given this mark, or None when its closing isn't there any
+/// more. "" is for one that has nothing yet.
+fn after_mark(closings: [Closing], mark: str) -> Option<str> {
+    if mark.is_empty() { return .Some("") }
+    for c in closings { if c.mark() == mark { return .Some(c.through.clone()) } }
+    .None
+}
+
+/// Whether this is a month `2026-12`, a year `2026`, or "" for all time.
+pub fn is_period(text: str) -> bool {
+    match text.len() { 0 => true, 4 => is_day("$text-01-01"), 7 => is_day("$text-01"), _ => false }
+}
+
+/// Takes the entries out of these books, the ones in a period and after the closed month that `mark` stands
+/// for. None when that has been opened again. `closings` are the ones the books were kept by.
+pub fn Books.entries(move b: Books, closings: [Closing], basis: Basis, mark: str, period: str, last_change: i64) -> Option<Entries> {
+    let after = after_mark(closings, mark)?
+    let (closed, next): (str, str) = if closings.is_empty() { ("", "") } else { (closings[closings.len() - 1].through.clone(), closings[closings.len() - 1].mark()) }
+    let problems = b.problems()
+    let Books { postings, .. } = move b
+    let entries: Vec<TitledPosting> = []
+    for p in move postings { if p.is_in(period) && is_after(p.month(), after) { entries.push(p.titled()) } }
+    .Some(Entries { basis, closed: move closed, next: move next, last_change, entries: move entries, problems: move problems })
+}

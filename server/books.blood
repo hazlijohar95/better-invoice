@@ -1,0 +1,93 @@
+/// The books of an account, worked out from its own invoices and purchases, for closing them and for other
+/// programs.
+namespace server
+
+const INCOMPLETE: str = "Something in your account can't be read, so the books aren't complete. Delete or correct that first."
+const OPENED_AGAIN: str = "The months you have were opened again. Load everything from the start, without after."
+
+/// Everything they're worked out from.
+struct Facts {
+    /// Read before the rest, so a change that comes in between makes this out of date.
+    last_change: i64
+    invoices: Vec<InvoiceRow>
+    events: std.Map<str, Vec<EventRow>>
+    bought: Vec<PurchaseRow>
+    closed: Vec<ClosingRow>
+}
+
+@derive(sql.Row)
+struct Version { last_change: i64 }
+
+fn read_facts(who: Caller) -> Asked<Facts> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let version = b.query_opt<Version>(sql"SELECT last_change FROM users WHERE id = ${who.id()}")
+    let invoices = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
+    let events = b.query_all<EventRow>(who.events())
+    let bought = b.query_all<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} ORDER BY id")
+    let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
+    let out = b.run()?
+    let last_change: i64 = if out.opt(version)? is .Some(v) { v.last_change } else { 0 }
+    Asked { user: out.opt(user)?, found: Facts { last_change, invoices: out.rows(invoices)?, events: by_invoice(out.rows(events)?), bought: out.rows(bought)?, closed: out.rows(closed)? } }
+}
+
+/// The closings, oldest first, or None when one can't be read.
+fn Facts.closings(f: Facts) -> Option<Vec<invoice.Closing>> needs { std.sys.Stdio } {
+    let out: Vec<invoice.Closing> = []
+    for row in f.closed { out.push(row.closing()?) }
+    .Some(move out)
+}
+
+/// The books as they'd be with nothing closed, or None when a document can't be read. It takes one document
+/// at a time, since a Worker hasn't room for all of them beside their books.
+fn Facts.books(f: Facts, basis: invoice.Basis) -> Option<invoice.Books> needs { std.sys.Stdio } {
+    let out = invoice.Books.new()
+    for row in f.invoices { out.count(row.record(f.events.lookup(row.id) ?? [])?, basis) }
+    for row in f.bought { out.count_purchase(row.purchase()?, basis) }
+    .Some(move out)
+}
+
+/// The books as they are, with the closed months as they were.
+struct KeptBooks { basis: invoice.Basis, books: invoice.Books, closings: Vec<invoice.Closing>, last_change: i64 }
+
+/// `basis` and `period` are as someone wrote them. They're refused here when they can't be right.
+fn kept_books(who: Caller, basis: str, period: str) -> KeptBooks needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let way = if basis.is_empty() { invoice.Basis.Accrual } else { invoice.Basis.parse(basis) ?? fail http.Answered { answer: refuse(422, "basis: Write accrual or cash.") } }
+    if !invoice.is_period(period) { fail http.Answered { answer: refuse(422, "period: Write a month as YYYY-MM, or a year as YYYY.") } }
+    let facts = read_facts(who)?.known()?
+    // Leaving a document out unsaid would take it out of someone's ledger.
+    let closings = facts.closings() ?? fail http.Answered { answer: refuse(500, INCOMPLETE) }
+    let live = facts.books(way) ?? fail http.Answered { answer: refuse(500, INCOMPLETE) }
+    KeptBooks { basis: way, books: live.keep(closings, way), closings: move closings, last_change: facts.last_change }
+}
+
+/// The entries in a period, and only those after the closed months that `mark` stands for.
+fn list_entries(who: Caller, basis: str, mark: str, period: str) -> http.Response needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let KeptBooks { basis: way, books, closings, last_change } = kept_books(who, basis, period)?
+    if books.entries(closings, way, mark, period, last_change) is .Some(found) { json(200, found) } else { http.Response.error_json(409, "reopened", OPENED_AGAIN) }
+}
+
+/// What an AI asks for. Anything that's "" doesn't matter.
+@derive(std.Json)
+struct BooksWanted { basis: str = "", period: str = "", currency: str = "", skip: u64 = 0, limit: u64 = 20 }
+
+@derive(std.Json)
+struct ShownBooks { closed: str, count: u64, accounts: Vec<CurrencyAccounts>, entries: Vec<invoice.TitledPosting>, problems: Vec<invoice.Problem> }
+
+@derive(std.Json)
+struct CurrencyAccounts { currency: str, accounts: Vec<invoice.AccountFigures> }
+
+fn show_books(who: Caller, wanted: BooksWanted) -> http.Response needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let KeptBooks { books, closings, .. } = kept_books(who, wanted.basis, wanted.period)?
+    let code = std.text.upper(wanted.currency.trim())
+    let accounts = [CurrencyAccounts { currency: c.clone(), accounts: books.accounts(c, wanted.period) } for c in books.currencies if code.is_empty() || c == code]
+    let problems = [p.clone() for p in books.problems() if code.is_empty() || p.about.currency == code]
+    let out = ShownBooks { closed: invoice.closed_through(closings, .Server), count: 0, accounts: move accounts, entries: [], problems: move problems }
+    for p in books.postings {
+        if !p.is_in(wanted.period) || (!code.is_empty() && p.about.currency != code) { continue }
+        out.count += 1
+        if out.count <= wanted.skip || out.entries.len() >= wanted.limit || out.entries.len() >= MAX_FOUND { continue }
+        out.entries.push(p.clone().titled())
+    }
+    json(200, out)
+}

@@ -1,0 +1,54 @@
+namespace server
+
+fn entries_in(r: http.Response) -> invoice.Entries fails { std.json.Bad } {
+    assert r.status == 200
+    std.json.decode<invoice.Entries>(body_text(r))?
+}
+
+test "another program loads the books, and then only what came after the closed months" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let key = key_for(who, "read")?
+        assert entries_in(http.call(.Get, "/api/entries", key))?.entries.is_empty()
+        assert put_bill(who, "110.00") == 201
+        let first = entries_in(http.call(.Get, "/api/entries", key))?
+        assert first.entries.len() == 1 && first.entries[0].posting.id == "purchase:a" && first.entries[0].title.starts_with("Purchase") && first.next == "" && first.last_change == 1
+        assert entries_in(http.call(.Get, "/api/entries?basis=cash", key))?.entries.is_empty() && entries_in(http.call(.Get, "/api/entries?period=2026-12", key))?.entries.is_empty()
+
+        assert http.call(.Put, "/api/closings/2026-11?today=2026-12-24", who).status == 201 && put_bill(who, "120") == 200
+        let all = entries_in(http.call(.Get, "/api/entries", key))?
+        assert all.closed == "2026-11" && all.entries.len() == 2 && all.last_change == 3
+        let rest = entries_in(http.call(.Get, "/api/entries?after=${all.next}", key))?
+        assert rest.entries.len() == 1 && rest.entries[0].posting.cause is .Corrected && rest.entries[0].posting.day == "2026-12-01"
+
+        assert http.call(.Delete, "/api/closings/2026-11", who).status == 204
+        let gone = http.call(.Get, "/api/entries?after=${all.next}", key)
+        assert gone.status == 409 && body_text(gone).contains("reopened")
+
+        for wrong in ["basis=both", "period=2026-13", "period=soon"] { assert http.call(.Get, "/api/entries?$wrong", key).status == 422 }
+        assert http.call(.Get, "/api/entries").status == 401
+        assert entries_in(http.call(.Get, "/api/entries", signed_in(true, "eve")?))?.entries.is_empty()
+        // Books with a hole in them would take what's missing out of someone's ledger.
+        assert (try sql"UPDATE purchases SET document = 'x'".exec()).is_ok()
+        assert http.call(.Get, "/api/entries", key).status == 500
+    }
+}
+
+test "an AI reads the books of a period, in one currency" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let key = key_for(who, "read")?
+        assert put_bill(who, "110.00") == 201
+        let shown = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-11","currency":" usd "}"#)?)?
+        assert shown.count == 1 && shown.entries.len() == 1 && shown.accounts.len() == 1 && shown.accounts[0].accounts.len() > 1
+        // What's owed is carried on into the next month.
+        let later = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-12"}"#)?)?
+        assert later.count == 0 && std.slice.any(later.accounts[0].accounts, { a => a.account is .Payable && a.balance.is_negative() && a.credit.is_zero() })
+        let none = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"currency":"EUR"}"#)?)?
+        assert none.count == 0 && none.accounts.is_empty()
+        assert std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"skip":1}"#)?)?.entries.is_empty()
+        assert tool_problem(key, "read_books", r#"{"basis":"both"}"#)?.starts_with("basis: ") && tool_problem(key, "read_books", r#"{"month":"2026-11"}"#)?.starts_with("month: ")
+    }
+}

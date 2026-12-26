@@ -4,7 +4,6 @@ namespace server
 
 const NOT_LAST: str = "Later months are closed too. Open those again first."
 const NOT_CLOSED: str = "This month isn't closed."
-const INCOMPLETE: str = "Something in your account can't be read, so the books aren't complete. Delete or correct that first."
 const NO_ROOM_FOR_CLOSING: str = "There's no room left in your account for these months. Try closing fewer at once."
 const BUSY: str = "Your books kept changing while they were being closed. Try again."
 
@@ -20,9 +19,6 @@ fn ClosingRow.closing(row: ClosingRow) -> Option<invoice.Closing> needs { std.sy
     found
 }
 
-@derive(sql.Row)
-struct Version { last_change: i64 }
-
 /// None for each that can't be read, so that its owner is told about it.
 fn list_closings(who: Caller) -> Asked<Vec<Option<invoice.Closing>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let asked = who.rows<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")?
@@ -32,40 +28,17 @@ fn list_closings(who: Caller) -> Asked<Vec<Option<invoice.Closing>>> needs { sql
 /// Closes the account's books up to a month. The same again, after an answer that got lost, changes nothing.
 fn close_months(who: Caller, through: str, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
     for _ in 0..TRIES {
-        let b = sql.batch()
-        let user = who.ask(mut b)
-        // This goes first: a change that comes in between the others makes it out of date.
-        let version = b.query_opt<Version>(sql"SELECT last_change FROM users WHERE id = ${who.id()}")
-        let invoices = b.query_all<InvoiceRow>(sql"SELECT ${sql.frag(PLAIN)} FROM invoices WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-        let events = b.query_all<EventRow>(who.events())
-        let bought = b.query_all<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} ORDER BY id")
-        let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
-        let out = b.run()?
-        Asked { user: out.opt(user)?, found: true }.allowed()?
-        let seen = (out.opt(version)? ?? { return refuse(401, LOG_IN) }).last_change
-
-        let closings: Vec<invoice.Closing> = []
-        for row in out.rows(closed)? { closings.push(row.closing() ?? { return refuse(422, INCOMPLETE) }) }
+        let facts = read_facts(who)?.allowed()?
+        let closings = facts.closings() ?? { return refuse(422, INCOMPLETE) }
         let last = invoice.closed_through(closings, .Server)
         if !last.is_empty() && last == through { return json(200, closings[closings.len() - 1]) }
         let wrong = invoice.closing_problem(through, last, today)
         if !wrong.is_empty() { return refuse(422, wrong) }
 
-        // One document at a time, since a Worker hasn't room for all of them beside their books.
-        let (accrual, cash) = (invoice.Books.new(), invoice.Books.new())
-        let happened = by_invoice(out.rows(events)?)
-        for row in out.rows(invoices)? {
-            let r = row.record(happened.lookup(row.id) ?? []) ?? { return refuse(422, INCOMPLETE) }
-            accrual.count(r, .Accrual)
-            cash.count(r, .Cash)
-        }
-        for row in out.rows(bought)? {
-            let p = row.purchase() ?? { return refuse(422, INCOMPLETE) }
-            accrual.count_purchase(p, .Accrual)
-            cash.count_purchase(p, .Cash)
-        }
+        let accrual = facts.books(.Accrual) ?? { return refuse(422, INCOMPLETE) }
+        let cash = facts.books(.Cash) ?? { return refuse(422, INCOMPLETE) }
         let made = std.json.encode(invoice.close_books(move accrual, move cash, closings, .Server, through, who.now))
-        match store_closing(who, through, made, seen)? {
+        match store_closing(who, through, made, facts.last_change)? {
             .Done => return http.Response.text(201, made).with_content_type("application/json").with_header("Cache-Control", "no-store")
             .Full => return refuse(403, NO_ROOM_FOR_CLOSING)
             .Raced => {}

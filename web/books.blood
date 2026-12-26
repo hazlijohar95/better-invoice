@@ -113,7 +113,7 @@ fn App.books_view(app: App) -> str {
     let chosen: str = if std.slice.any(accounts, { a => a.name() == app.ledger.account }) { app.ledger.account } else { "" }
     out.push(accounts_view(accounts, currency, period, chosen))
     out.push(app.postings_view(b, currency, period, chosen))
-    out.push("<footer class=\"dash-foot\"><p>Worked out from your invoices, purchases and payments, so there's nothing to keep up. Opening balances, payroll and depreciation aren't in here.</p></footer></div>")
+    out.push("<footer class=\"dash-foot\"><p>Worked out from your invoices, purchases and payments, so there's nothing to keep up. Opening balances, payroll and depreciation aren't in here. <a href=\"/developers#load-the-books-into-other-software\" target=\"_blank\">Load the books into other software</a></p></footer></div>")
     out
 }
 

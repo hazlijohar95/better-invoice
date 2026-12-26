@@ -1,0 +1,40 @@
+namespace invoice
+
+fn told_entries(e: Entries) -> str { std.text.join([p.posting.id.clone() for p in e.entries], " ") }
+
+test "another program gets what isn't closed for it yet, and starts over once that was opened again" {
+    let r = autumn()
+    let first = closed([r], [], [], "2026-11")
+    let kept: Vec<Closing> = [first.clone()]
+    r.invoice_fields.items[0].unit_price = num("150")
+    let books = Books.of([r], [], .Accrual).keep(kept, .Accrual)
+
+    let all = books.clone().entries(kept, .Accrual, "", "", 4) ?? { return assert false }
+    assert all.closed == "2026-11" && all.next == "2026-11.7" && all.last_change == 4 && told_entries(all) == "r r/correction:2026-11:USD r/e0"
+    let rest = books.clone().entries(kept, .Accrual, all.next, "", 4) ?? { return assert false }
+    assert told_entries(rest) == "r/correction:2026-11:USD r/e0" && rest.next == all.next
+    let month = books.clone().entries(kept, .Accrual, "", "2026-11", 4) ?? { return assert false }
+    assert told_entries(month) == "r"
+
+    // The same month, closed at another time.
+    let again: Vec<Closing> = [Closing { closed_at: 8, ..first }]
+    assert books.clone().entries(again, .Accrual, all.next, "", 4) is .None
+    assert books.clone().entries([], .Accrual, all.next, "", 4) is .None
+    let open = books.entries([], .Accrual, "", "", 0) ?? { return assert false }
+    assert open.closed == "" && open.next == "" && open.entries.len() == 3
+}
+
+test "an entry says what it's called, and problems say what's missing" {
+    let r = autumn()
+    let undated = booked(.Invoice, [], [(.Paid, "", "")])
+    undated.id = "u"
+    let e = Books.of([r, undated], [], .Accrual).entries([], .Accrual, "", "", 0) ?? { return assert false }
+    let text = std.json.encode(e)
+    assert text.starts_with("{\"basis\":\"accrual\",\"closed\":\"\",\"next\":\"\",\"lastChange\":0,\"entries\":[{\"id\":\"")
+    assert text.contains("\"title\":\"Invoice ") && text.contains("\"problems\":[{\"problem\":\"undated\",\"about\":{\"id\":\"u\"")
+}
+
+test "a period is a month, a year or nothing" {
+    for good in ["", "2026", "2026-12"] { assert is_period(good) }
+    for wrong in ["2026-13", "2026-1", "26", "abcd", "2026-12-01", "20 6"] { assert !is_period(wrong) }
+}

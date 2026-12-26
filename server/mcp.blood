@@ -37,7 +37,7 @@ const PURCHASE_ID: str = r#""id":{"type":"string","description":"The purchase's 
 /// The parts of a purchase.
 const PURCHASE_FIELDS: str = r#""fields":{"type":"object","description":"Parts of the purchase. Lists are replaced whole, and null clears a field.","properties":{"vendor":{"type":"string","description":"Who it was bought from."},"number":{"type":"string","description":"The number that the vendor gave it."},"date":{"type":"string","description":"The date on it, YYYY-MM-DD."},"dueDate":{"type":["string","null"],"description":"YYYY-MM-DD, for a bill that's paid later."},"currency":{"type":"string","description":"An ISO 4217 code."},"lines":{"type":"array","items":{"type":"object","properties":{"category":{"type":"string","description":"The kind of expense, such as Travel. Use the ones on earlier purchases where they fit."},"description":{"type":"string"},"amount":{"type":"string","description":"With every tax, such as \"19.90\"."},"tax":{"type":"string","description":"The part of the amount that's tax the user can claim back. Leave it out unless the user says they can."}},"required":["amount"]}},"note":{"type":"string"}}}"#
 
-const TOOLS: [Tool; 12] = [
+const TOOLS: [Tool; 13] = [
     Tool {
         name: "find_invoices"
         title: "Find invoices"
@@ -83,6 +83,12 @@ const TOOLS: [Tool; 12] = [
         title: "Get the figures"
         text: "What was billed, collected, is outstanding and overdue, for each currency by itself, with the last 12 months and the 10 largest clients. `spending` has what was spent this month and this year by category and vendor, and what's still to be paid."
         input: r#"{"type":"object","additionalProperties":false}"#
+    },
+    Tool {
+        name: "read_books"
+        title: "Read the books"
+        text: "Gives the books in double entry, worked out from the invoices and purchases. `accounts` has the debit, credit and balance of each account over the period, for each currency by itself, and `entries` what's in them, oldest first. An `amount` in an entry is a debit when it's more than zero, and otherwise a credit; so are `balance`s. `closed` is the last month that's closed: what changes in one until then is in a later entry with the cause `corrected`. Tell the user about each of the `problems`: `tooLarge` and `undated` leave something out of the books. `count` says how many entries there are."
+        input: r#"{"type":"object","properties":{"basis":{"type":"string","enum":["accrual","cash"],"description":"When a sale or an expense counts: on the day of its invoice, unless this is cash, and then when it's paid."},"period":{"type":"string","description":"A month as YYYY-MM or a year as YYYY. Without it, all time."},"currency":{"type":"string"},"skip":{"type":"integer","minimum":0,"description":"How many entries to leave out, to read on."},"limit":{"type":"integer","minimum":0,"maximum":100,"description":"20 unless you say otherwise."}},"additionalProperties":false}"#
     },
     Tool {
         name: "find_purchases"
@@ -312,6 +318,7 @@ fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response nee
             for p in move list_purchases(who)?.known()? { if move p is .Some(found) { bought.push(found.clone()) } else { unreadable += 1 } }
             json(200, Figures { today: today.clone(), currencies: invoice.dashboard(invoice.merge_records([], stored), today, 12, 10), spending: spent(bought, today), unreadable })
         }
+        "read_books" => show_books(who, std.json.decode<BooksWanted>(input)?)?
         "find_purchases" => {
             let wanted = std.json.decode<Wanted>(input)?
             if wanted.day_problem() is .Some(refusal) { return refusal }

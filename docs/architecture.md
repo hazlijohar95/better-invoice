@@ -82,6 +82,12 @@ A key is `bai_read_…` or `bai_write_…`. What it may do is part of its text, 
 
 The core knows no country's rules. An invoice, and each of its lines, has `extensions`: a JSON object that holds whatever another program needs, each under a name of its own, such as `{"com.example.peppol": {"id": "9"}}`. The app checks that it's an object of at most 64 KB, never reads it, and keeps it through every edit. A copy of an invoice starts without them, but its lines keep theirs.
 
+### The books in another ledger
+
+We write no integrations. `GET /api/entries` gives the books in one format, and whoever wants them in a ledger or a database maps ten accounts to its own. A copy is kept up to date by replacing: a program asks for what comes `after` the closed months it has, and puts that in the place of everything it had from later. So it needs no list of what was edited or deleted, and can't drift. `next` in the answer names the last closing by its month and the time it was closed, so a month that was opened and closed again is another one, and the program is told to start over (`core/entries.blood`).
+
+`server/books.blood` works out an account's books for this, for closing and for the AI's `read_books`. A document that can't be read refuses all three, since leaving it out would take it out of someone's ledger.
+
 ### Changes and webhooks
 
 Each change to an invoice or a purchase, and each closing, is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`, and a month where it starts with `books.`. A new way to change any of them has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
