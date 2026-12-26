@@ -9,4 +9,4 @@ pub const LINK: str = "/i/"
 
 /// Every address the app answers at. `*` stands for anything after it. `site` writes these into
 /// `_redirects`, for Cloudflare, and into the app's page, for `host.js`; `web` says what's at each.
-pub const SCREENS: [str; 10] = [HOME, "/invoices", "/vault", "/vault/*", "/create/invoice", "/settings", "/settings/*", "/edit/*", "/i/*", CONNECT]
+pub const SCREENS: [str; 11] = [HOME, "/invoices", "/books", "/vault", "/vault/*", "/create/invoice", "/settings", "/settings/*", "/edit/*", "/i/*", CONNECT]

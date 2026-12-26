@@ -10,6 +10,18 @@ What's typed is kept as a draft in the browser until it's saved, also for an inv
 
 An invoice in the account can be shared: `/i/` and a random link show it to anyone, as it is at that moment, on a page of the app that loads nothing else. `Record.for_others` in `core/model.blood` decides what they don't get: the notes on its events, and what other programs keep with it. The link is a column of the invoice, so it goes when the invoice does.
 
+## The books
+
+`core/books.blood` turns the invoices, credit notes and payments into double-entry postings. They're worked out each time and never stored, so there's no ledger to keep in step: correcting an invoice corrects the books. The screen at `/books` shows them and hands them over as CSV.
+
+What a document has in each account follows from what it comes to, the money that moved, and what's owed. A posting is what one event changed in that, so it always balances, and what's receivable is what the invoices have left. When a sale counts, on the day it's invoiced or as it's paid, is a choice between two sets of figures from the same invoices.
+
+A posting's id is the document's, or the document's and the event's. It stays the same when either is edited, so whoever stored it knows what to replace. That also means an edit changes the books of a month that's over: nothing closes a period yet.
+
+Payments and refunds count in the order of their days, not the order they were noted in, both for an invoice's state and in the books. One without a day stays after the one noted before it. Charges from before there were discounts and fees all read as taxes; those that may not be one (`Rate.is_unclear`) count as sales until someone saves the invoice with what they are.
+
+What can't be posted, such as a payment without a day, is a `Finding`, which the screen shows with the way to put it right. Like the dashboard, the books count an invoice whether or not it was sent. Unlike it, they keep void and refunded invoices, with the entries that undo them.
+
 ## The browser app
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.

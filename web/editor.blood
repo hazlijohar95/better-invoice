@@ -104,6 +104,7 @@ fn Form.details_fold(form: Form) -> str {
     out.push(rows_view("References, like a purchase order number", "invoiceDetails.references", d.references, issues))
     out.push(Input { label: "Payment Terms", path: "invoiceDetails.paymentTerms", value: d.payment_terms.clone(), placeholder: "50% of total amount upfront", optional: true }.view(issues))
     out.push("<div class=\"rows\"><strong>Taxes, discounts and fees</strong>")
+    if form.unclear { out.push(alert("warn", "Check what each of these is", "This invoice is from before discounts and fees were told apart from taxes, so all of them say Tax. Once you save it, they count as what's chosen here.")) }
     let path: str = "invoiceDetails.billingDetails"
     for i in 0..d.billing_details.len() {
         let kind: str = if d.billing_details[i].kind is .Percentage { "percentage" } else { "fixed" }

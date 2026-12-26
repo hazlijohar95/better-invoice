@@ -455,6 +455,7 @@ tbody :is(td, th) { padding: 9px 12px; white-space: nowrap; }
 .events li { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
 .events li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .events strong { display: block; font-weight: 500; }
+.events input[type="date"] { width: auto; }
 
 .drafts { display: flex; flex-direction: column; gap: 8px; }
 .drafts h2 { font-size: 13px; font-weight: 500; }
@@ -657,6 +658,39 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 .skeletons div { height: 76px; border-radius: var(--radius); background: var(--secondary); animation: pulse 1.6s ease-in-out infinite; }
 .skeletons .tall { grid-column: 1 / -1; height: 320px; }
 @keyframes pulse { 50% { opacity: 0.5; } }
+
+/* The books */
+
+.findings { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px 6px; border-radius: 14px; background: color-mix(in oklab, var(--yellow) 9%, transparent); animation: arrive var(--calm) var(--out); }
+.findings h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.findings h2 .icon { color: var(--yellow); }
+.findings li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
+.findings li + li { border-top-width: 1px; }
+.findings li > div { min-width: 0; overflow-wrap: anywhere; }
+.findings li > .button { flex: none; }
+.findings strong { font-weight: 500; }
+.findings p { color: var(--muted-foreground); font-size: 13px; }
+.findings > .note { padding: 0 0 8px; }
+
+/* The whole row chooses the account. */
+.accounts tbody tr { position: relative; }
+.accounts tbody button { font-weight: 500; text-align: left; }
+.accounts tbody button::after { content: ""; position: absolute; inset: 0; }
+.accounts tbody button:focus-visible { outline: none; }
+.accounts tbody button:focus-visible::after { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--radius-sm); }
+.accounts .on { background: color-mix(in oklab, var(--primary) 9%, transparent); }
+.accounts tfoot :is(th, td) { padding: 9px 12px; border-top-width: 1px; font-weight: 550; }
+
+/* One body for each entry, so that its lines stay together. */
+.entries tbody + tbody { border-top-width: 1px; }
+.entries tbody tr + tr { border: 0; }
+.entries tbody tr:hover { background: none; }
+.entries tbody:hover { background: color-mix(in oklab, var(--foreground) 3%, transparent); }
+.entries tbody :is(td, th) { padding-block: 3px; vertical-align: top; }
+.entries tbody tr:first-child > * { padding-top: 10px; }
+.entries tbody tr:last-child > *, .entries tbody [rowspan] { padding-bottom: 10px; }
+.entries tbody th a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.entries .credit { padding-left: 28px; }
 
 /* The vault */
 
@@ -967,6 +1001,23 @@ thead .mark.some input { opacity: 0.45; }
   .filters > input { width: 100%; }
   .range { flex-wrap: wrap; }
   .page-body, .vault { padding-inline: 14px; }
+  .books .dash-controls { flex-wrap: wrap; }
+  .books .panel { padding: 14px; }
+  .books :is(th, td) { padding-inline: 8px; }
+  .books .accounts :is(th, td) { padding-inline: 6px; white-space: normal; }
+  .books .accounts :is(th, td):first-child { padding-left: 0; }
+  .books .accounts :is(th, td):last-child { padding-right: 0; }
+  .books .accounts .number { white-space: nowrap; }
+  /* Each entry is a block: what it is and its day, then its accounts with one column of amounts. */
+  .entries :is(tbody, tr, th) { display: block; }
+  .entries thead, .entries td:empty { display: none; }
+  .entries tbody { padding-block: 10px; }
+  .entries tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .entries tbody tr > :is(td, th) { padding: 2px 0 !important; white-space: normal; }
+  .entries tbody th { order: -2; }
+  .entries tbody [rowspan]:is(td) { order: -1; color: var(--muted-foreground); }
+  .entries tbody .credit { padding-left: 16px !important; }
+  .entries .credit ~ .number::after { content: " Cr"; color: var(--muted-foreground); font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

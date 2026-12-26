@@ -103,6 +103,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         }
         "event" => app.set_entry(e.key, e.value)
         "event.remove" => app.remove_event(e.key)
+        "event.date" => app.date_event(e.key, e.value)
         "copy" => {
             if app.copying { return }
             app.copying = true
@@ -285,19 +286,19 @@ fn App.confirm(mut app: App, e: Event) {
 fn App.on_confirmed(mut app: App, e: Event) {
     app.prompt.busy = false
     let parts = e.key.splitn(" ", 2)
-    let failure: str = match parts[0] { "event" => "Couldn't add this", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "share" => "Could not make the link", "unshare" => "Could not stop sharing", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
+    let failure: str = match parts[0] { "event" => "Couldn't add this", "dated" => "Couldn't add the day", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "share" => "Could not make the link", "unshare" => "Could not stop sharing", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
         // It may be stored all the same, with only the answer lost.
-        if parts[0] == "event" || parts[0] == "unevent" || parts[0] == "share" || parts[0] == "unshare" { app.library.load_server(mut app.commands) }
+        if parts[0] == "event" || parts[0] == "unevent" || parts[0] == "dated" || parts[0] == "share" || parts[0] == "unshare" { app.library.load_server(mut app.commands) }
         return
     }
     app.prompt.dialog = .None
     match parts[0] {
-        "event" | "unevent" => {
+        "event" | "unevent" | "dated" => {
             if e.read<invoice.Record>() is .Some(r) {
                 app.library.show(r, mut app.commands)
-                app.good(if parts[0] == "event" { "Added" } else { "Taken back" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
+                app.good(if parts[0] == "unevent" { "Taken back" } else { "Added" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
             }
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(place) }
         }

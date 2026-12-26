@@ -162,15 +162,16 @@ export const save = (store, { from, record }) =>
     return () => stored
   })
 
-/** Adds an event to an invoice, unless it's there already, or takes one back. */
+/** Adds an event to an invoice, or replaces the one with its id where that is, or takes one back. */
 export const changeEvents = (store, { id, add, remove }) =>
   transact(store, "readwrite", (change, refuse) => {
     const invoices = change.objectStore(store)
     let now
     invoices.get(id).onsuccess = ({ target: { result: found } }) => {
       if (!found) return refuse("It's no longer in this browser.", "gone")
-      const events = eventsOf(found).filter((e) => e.id !== (add ? add.id : remove))
-      now = { ...found, events: add ? [...events, add] : events }
+      const old = eventsOf(found)
+      const known = add && old.some((e) => e.id === add.id)
+      now = { ...found, events: known ? old.map((e) => (e.id === add.id ? add : e)) : add ? [...old, add] : old.filter((e) => e.id !== remove) }
       invoices.put(now)
     }
     return () => now
