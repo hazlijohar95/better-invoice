@@ -402,12 +402,12 @@ test("a purchase keeps every payment that two devices note at once, in Postgres"
 })
 
 test("a month closed by two devices at once is closed once, with everything in it, in Postgres", async () => {
-  assert.equal((await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: { ...valid, invoiceDetails: { serialNumber: "1", date: "2026-11-20" }, items: [{ name: "Work", unitPrice: "100" }] } })).status, 201)
-  assert.equal((await api("ada", "POST", "/invoices/a/events", { id: "p", type: "paid", day: "2026-11-25" })).status, 200)
-  const bill = (amount) => ({ purchase: { vendor: "Ñandú", date: "2026-11-02", currency: "USD", lines: [{ category: "Travel", amount }] } })
+  assert.equal((await api("ada", "POST", "/invoices", { id: "a", revision: "1", invoiceFields: { ...valid, invoiceDetails: { serialNumber: "1", date: "2026-10-20" }, items: [{ name: "Work", unitPrice: "100" }] } })).status, 201)
+  assert.equal((await api("ada", "POST", "/invoices/a/events", { id: "p", type: "paid", day: "2026-10-25" })).status, 200)
+  const bill = (amount) => ({ purchase: { vendor: "Ñandú", date: "2026-10-02", currency: "USD", lines: [{ category: "Travel", amount }] } })
   assert.equal((await api("ada", "PUT", "/purchases/b", bill("40"))).status, 201)
-  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2027-01-02`)
-  const made = await Promise.all([close("2026-11"), close("2026-11")])
+  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2026-12-02`)
+  const made = await Promise.all([close("2026-10"), close("2026-10")])
   assert.deepEqual(made.map((r) => r.status).sort(), [200, 201])
   const [one, other] = await Promise.all(made.map((r) => r.json()))
   assert.deepEqual(one, other)
@@ -415,19 +415,19 @@ test("a month closed by two devices at once is closed once, with everything in i
 
   assert.equal((await api("ada", "PUT", "/purchases/b", bill("50"))).status, 200)
   // An edit that comes in the middle is in it, or corrected later, but never lost.
-  const [closed, edited] = await Promise.all([close("2026-12"), api("ada", "DELETE", "/invoices/a")])
+  const [closed, edited] = await Promise.all([close("2026-11"), api("ada", "DELETE", "/invoices/a")])
   assert.deepEqual([closed.status, edited.status], [201, 204])
   const { accrual } = await closed.json()
   assert.deepEqual(accrual.find((p) => p.about.id === "b"), {
-    id: "purchase:b/correction:2026-11:USD", day: "2026-12-01", cause: "corrected",
+    id: "purchase:b/correction:2026-10:USD", day: "2026-11-01", cause: "corrected",
     about: { id: "b", storage: "server", kind: "purchase", number: "", party: "Ñandú", currency: "USD" },
     lines: [{ account: "expenses", label: "Travel", amount: "10" }, { account: "payable", label: "", amount: "-10" }],
   })
-  assert.equal((await api("ada", "DELETE", "/closings/2026-11")).status, 409)
-  assert.equal((await api("ada", "DELETE", "/closings/2026-12")).status, 204)
+  assert.equal((await api("ada", "DELETE", "/closings/2026-10")).status, 409)
+  assert.equal((await api("ada", "DELETE", "/closings/2026-11")).status, 204)
   assert.equal((await (await api("ada", "GET", "/closings")).json()).length, 1)
   const changes = await (await api("ada", "GET", "/changes")).json()
-  assert.deepEqual(changes.filter((c) => c.data.month).map((c) => [c.type, c.data.month]), [["books.closed", "2026-11"], ["books.closed", "2026-12"], ["books.reopened", "2026-12"]])
+  assert.deepEqual(changes.filter((c) => c.data.month).map((c) => [c.type, c.data.month]), [["books.closed", "2026-10"], ["books.closed", "2026-11"], ["books.reopened", "2026-11"]])
 })
 
 test("a program that follows the guide has the same books, whatever happened in between, in Postgres", async () => {
@@ -458,20 +458,20 @@ test("a program that follows the guide has the same books, whatever happened in 
     for (const e of all.entries) assert.equal(e.lines.reduce((sum, l) => sum + Math.round(Number(l.amount) * 100), 0), 0)
   }
   const bill = (id, date, amount) => api("ada", "PUT", `/purchases/${id}`, { purchase: { vendor: "Ñandú", date, currency: "USD", lines: [{ category: "Travel", amount }] } })
-  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2027-02-02`)
+  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2026-12-02`)
   const steps = [
-    () => bill("a", "2026-11-02", "40"),
-    () => bill("b", "2026-12-02", "10"),
+    () => bill("a", "2026-10-02", "40"),
+    () => bill("b", "2026-11-02", "10"),
     // Changed and closed before the program asked again.
-    async () => [await bill("a", "2026-11-02", "50"), await close("2026-11")],
-    () => bill("a", "2026-11-02", "60"),
-    () => bill("a", "2026-12-20", "60"),
-    () => api("ada", "POST", "/purchases/a/events", { id: "p", type: "paid", day: "2026-12-21" }),
+    async () => [await bill("a", "2026-10-02", "50"), await close("2026-10")],
+    () => bill("a", "2026-10-02", "60"),
+    () => bill("a", "2026-11-20", "60"),
+    () => api("ada", "POST", "/purchases/a/events", { id: "p", type: "paid", day: "2026-11-21" }),
     () => api("ada", "DELETE", "/purchases/b"),
-    () => close("2026-12"),
+    () => close("2026-11"),
     () => api("ada", "DELETE", "/purchases/a"),
-    async () => [await api("ada", "DELETE", "/closings/2026-12"), await bill("c", "2026-12-09", "5"), await close("2026-12")],
-    () => api("ada", "DELETE", "/closings/2026-12"),
+    async () => [await api("ada", "DELETE", "/closings/2026-11"), await bill("c", "2026-11-09", "5"), await close("2026-11")],
+    () => api("ada", "DELETE", "/closings/2026-11"),
   ]
   await sync()
   for (const step of steps) {

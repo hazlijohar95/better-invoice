@@ -28,7 +28,10 @@ fn App.on_books(mut app: App, e: Event) {
             app.commands.push(Command { name: "remember", key: "books-basis", value: e.value.clone() })
         }
         "books.recalled" => { app.ledger.basis = invoice.Basis.parse(e.value) ?? { return } }
-        "books.period" => { app.ledger.period = .Some(e.value.clone()) }
+        "books.period" => {
+            app.ledger.period = .Some(e.value.clone())
+            app.buying.page = 0
+        }
         "books.account" => { app.ledger.account = if app.ledger.account == e.key { "" } else { e.key.clone() } }
         "books.page" => { app.ledger.page = std.num.parse_u64(e.key) ?? 0 }
         "books.export" => app.export_books()

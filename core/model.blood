@@ -244,10 +244,13 @@ pub fn Invoice.number(inv: Invoice) -> str {
     "${inv.invoice_details.prefix}${inv.invoice_details.serial_number}"
 }
 
-/// `Invoice-Invoice INV-0001.pdf`, or `Quote-…`: the number may hold characters a file name can't.
+/// What the document is and its number, once each: `Invoice INV-0001`.
+pub fn Invoice.title(inv: Invoice) -> str { "${inv.invoice_details.kind.title()} ${inv.short_number()}" }
+
+/// `Invoice INV-0001.pdf`: the number may hold characters a file name can't.
 pub fn Invoice.file_name(inv: Invoice, extension: str) -> str {
-    let name = "${inv.invoice_details.kind.title()}-"
-    for c in inv.number().chars() {
+    let name = ""
+    for c in inv.title().chars() {
         let unsafe_char = c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
         std.text.push_scalar(mut name, if unsafe_char { '-' } else { c })
     }

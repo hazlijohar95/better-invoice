@@ -134,7 +134,7 @@ fn chart(f: invoice.CurrencyFigures) -> str {
         let down = top < zero
         let height = if down { zero - top } else { top - zero }
         let name = month_text(m.month)
-        out.push("<div class=\"month\" tabindex=\"0\" aria-label=\"$name: billed ${esc(invoice.format_money(f.currency, m.billed))}, collected ${esc(invoice.format_money(f.currency, m.collected))}\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(height)}%\"></i><span class=\"month-name\">${name[0..3]}</span><div class=\"tip\"><strong>$name</strong><p><i class=\"billed\"></i>Billed<b>${esc(invoice.format_money(f.currency, m.billed))}</b></p><p><i class=\"collected\"></i>Collected<b>${esc(invoice.format_money(f.currency, m.collected))}</b></p></div></div>")
+        out.push("<div class=\"month\" tabindex=\"0\" style=\"--back:-${number(x)}%\" aria-label=\"$name: billed ${esc(invoice.format_money(f.currency, m.billed))}, collected ${esc(invoice.format_money(f.currency, m.collected))}\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(height)}%\"></i><span class=\"month-name\">${name[0..3]}</span><div class=\"tip\"><strong>$name</strong><p><i class=\"billed\"></i>Billed<b>${esc(invoice.format_money(f.currency, m.billed))}</b></p><p><i class=\"collected\"></i>Collected<b>${esc(invoice.format_money(f.currency, m.collected))}</b></p></div></div>")
     }
     out.push("</div>")
     if quiet {

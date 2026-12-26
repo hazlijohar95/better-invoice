@@ -123,7 +123,7 @@ The math happens automatically. No calculator needed.
 - **Email directly** from your email client
 - **Save to your computer** and organize however you want
 - **Print immediately** if you need hard copies
-- **No cloud uploads** - everything stays private
+- **No upload needed** - invoices stay in your browser unless you sign in and turn on data sync
 
 ## Pro Tips That Make a Real Difference
 
@@ -161,12 +161,12 @@ The math happens automatically. No calculator needed.
 **Here's your challenge:** Create one invoice using this 3-step process and time yourself. I bet you'll be surprised how fast it is.
 
 ### Your action plan:
-1. **[Go to Invoicely.gg](https://invoicely.gg/create/invoice)** right now
+1. **[Go to Invoicely.gg](/create/invoice)** right now
 2. **Follow the 3 steps** with a real or sample invoice
 3. **Download the result** and see how professional it looks
 4. **Calculate the time saved** compared to your current method
 
-**How much time will you save this month?** Share your results in the comments - other business owners want to know!
+**How much time will you save this month?**
 
 ## The Bottom Line
 
@@ -174,6 +174,6 @@ Professional invoicing doesn't have to be complicated or expensive. **With the r
 
 Stop fighting with complicated software. Stop paying monthly fees for basic features. Stop wasting time on administrative tasks.
 
-**[Try the 3-step process today](https://invoicely.gg/create/invoice)** and see what invoicing feels like when it's designed for humans, not accountants.
+**[Try the 3-step process today](/create/invoice)** and see what invoicing feels like when it's designed for humans, not accountants.
 
 Happy invoicing! 

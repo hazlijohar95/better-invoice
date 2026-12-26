@@ -17,8 +17,8 @@ Invoicely is a user-friendly invoicing solution that helps you create, send, and
 - Track payments and outstanding balances
 - Manage client information
 - Generate financial reports
-- Accept online payments
-- Send automated reminders
+- See which invoices are overdue
+- Keep track of bills and expenses
 
 Whether you're a freelancer, consultant, or small business owner, Invoicely streamlines your billing process so you can focus on what matters most—growing your business.
 
@@ -28,7 +28,7 @@ Whether you're a freelancer, consultant, or small business owner, Invoicely stre
 
 ### Step 1: Visit the create invoice page
 
-If you are first time user, [click here](https://invoicely.gg/create/invoice) to create your first invoice.
+If you are first time user, [click here](/create/invoice) to create your first invoice.
 
 ### Step 2: Set Up Your Company Information
 
@@ -81,6 +81,6 @@ To make the most of Invoicely:
 
 ## Ready to Create More Invoices?
 
-Congratulations on creating your first invoice with Invoicely! As you continue using our platform, you'll discover more advanced features like recurring invoices, expense tracking, and comprehensive financial reports.
+Congratulations on creating your first invoice with Invoicely! As you continue using our platform, you'll discover more features, like expense tracking, a vault for receipts, and books you can download.
 
 Happy invoicing!

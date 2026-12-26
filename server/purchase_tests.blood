@@ -28,6 +28,8 @@ test "a purchase is saved once, read, edited from its latest revision and delete
         let edited = BILL.replace("110.00", "120")
         assert bought_in(http.call(.Put, at, who, saving(edited, "\"revision\":\"r2\"", "r1")))?.lines[0].amount.to_str() == "120"
         assert http.call(.Put, at, who, saving(edited, "\"revision\":\"r2\"", "r1")).status == 200
+        // The same revision with something else in it isn't a repeat.
+        assert http.call(.Put, at, who, saving(edited.replace("120", "130"), "\"revision\":\"r2\"", "r1")).status == 409
         let late = http.call(.Put, at, who, saving(BILL, "\"revision\":\"r3\"", "r1"))
         assert late.status == 409 && body_text(late).contains(invoice.CHANGED)
         // Without `from` it replaces whatever is there, and keeps when it was made.

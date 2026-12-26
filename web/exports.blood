@@ -75,7 +75,7 @@ pub fn send(app: u64, input: [u8]) -> u32 {
         let reply = Reply {
             html: state.view()
             title: state.title()
-            unsaved: state.loose() || state.buying.unsaved() || state.vault.busy()
+            unsaved: state.loose() || state.buying.unsaved() || state.adjusting.unsaved() || state.vault.busy()
             commands: std.mem.take(mut state.commands)
             pages: std.mem.take(mut state.pages)
         }

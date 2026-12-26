@@ -48,12 +48,11 @@ fn save_purchase(who: Caller, id: str, move body: invoice.SavePurchase, today: s
         let was: Option<str> = .None
         if row is .Some(r) {
             let now = r.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
-            let again = given && now.revision == p.revision
-            if from is .Some(f) && f != now.revision && !again { return purchase_changed() }
             p.events = now.events.clone()
             p.created_at = now.created_at
             let same = invoice.Purchase { updated_at: now.updated_at, ..p.clone() }
-            if again && same == now { return json(200, ShownPurchase.new(now, today)) }
+            if given && same == now { return json(200, ShownPurchase.new(now, today)) }
+            if from is .Some(f) && f != now.revision { return purchase_changed() }
             was = .Some(r.document.clone())
         } else if from is .Some(_) {
             return refuse(404, NO_PURCHASE)
@@ -72,15 +71,13 @@ fn purchase_changed() -> http.Response { http.Response.error_json(409, invoice.C
 
 /// Notes a payment or a refund, or takes back the one named `id` when there's no `event`.
 fn change_payment(who: Caller, purchase: str, id: str, event: Option<invoice.Event>, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
-    if event is .Some(e) {
-        let wrong = invoice.payment_problem(e)
-        if !wrong.is_empty() { return refuse(422, wrong) }
-    }
     for _ in 0..TRIES {
         let row = find_row(who, PURCHASES, purchase)?.known()? ?? { return refuse(404, NO_PURCHASE) }
         let now = row.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
         let p = now.clone()
         if event is .Some(e) {
+            let wrong = invoice.payment_problem(e, now.currency)
+            if !wrong.is_empty() { return refuse(422, wrong) }
             if !p.add_event(e) { return refuse(403, TOO_MANY_PAYMENTS) }
         } else { p.events.retain({ e => e.id != id }) }
         if p == now { return json(200, ShownPurchase.new(p, today)) }

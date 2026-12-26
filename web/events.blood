@@ -147,7 +147,7 @@ fn App.set_entry(mut app: App, name: str, value: str) {
 }
 
 /// What's wrong with what's written.
-fn Entry.issues(entry: Entry, today: str, point: str) -> Vec<invoice.Issue> {
+fn Entry.issues(entry: Entry, today: str, point: str, currency: str) -> Vec<invoice.Issue> {
     let out: Vec<invoice.Issue> = []
     if !invoice.is_day(entry.day) {
         out.push(invoice.Issue { path: "day", message: "Choose a day" })
@@ -157,7 +157,7 @@ fn Entry.issues(entry: Entry, today: str, point: str) -> Vec<invoice.Issue> {
     if entry.act.has_amount() {
         match invoice.read_number(entry.amount, point) {
             .None => out.push(invoice.Issue { path: "amount", message: not_a_number(point) })
-            .Some(a) => { if !a.is_positive() { out.push(invoice.Issue { path: "amount", message: "Enter an amount above zero" }) } }
+            .Some(a) => { if !invoice.is_payable(a, currency) { out.push(invoice.Issue { path: "amount", message: "Enter an amount above zero" }) } }
         }
     }
     out
@@ -167,11 +167,15 @@ fn Entry.issues(entry: Entry, today: str, point: str) -> Vec<invoice.Issue> {
 fn answer_of(entry: Entry) -> str { if entry.store == PURCHASES { "purchase.noted" } else { "confirmed" } }
 
 fn App.add_event(mut app: App, entry: Entry) {
-    if !entry.issues(app.today, app.point).is_empty() || app.topic(entry.store, entry.place) is .None { return }
+    let t = app.topic(entry.store, entry.place) ?? { return }
+    if !entry.issues(app.today, app.point, t.currency).is_empty() { return }
     let event = invoice.Event { id: entry.id.clone(), act: entry.act, day: entry.day.clone(), note: entry.note.trim() }
     if entry.act.has_amount() { event.amount = invoice.read_number(entry.amount, app.point) }
     app.wait_for(save_event(entry.store, entry.place, event).then(answer_of(entry), "event"))
 }
+
+/// Whether the dialog is still about what an answer came for. Someone may have gone on to something else.
+fn App.shows_events(app: App) -> bool { app.prompt.dialog is .Events(_) }
 
 fn App.remove_event(mut app: App, id: str) {
     let entry = match app.prompt.dialog { .Events(e) => e.clone(), _ => { return } }
@@ -207,12 +211,12 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
         for e in t.events {
             let name = t.act_name(e.act)
             let amount = if e.amount is .Some(a) { "<span class=\"number\">${esc(invoice.format_money(t.currency, a))}</span>" } else if e.act.has_amount() { "<span class=\"number\">In full</span>" } else { "" }
-            let undated = when(!invoice.is_day(e.day), "<input type=\"date\" max=\"${app.today}\" aria-label=\"The day of: $name\" data-input=\"event.date\" data-key=\"${esc(e.id)}\" value=\"\">")
+            let undated = when(!invoice.is_day(e.day), "<input type=\"date\" max=\"${app.today}\" aria-label=\"The day of: $name\" data-commit=\"event.date\" data-key=\"${esc(e.id)}\" value=\"\">")
             body.push("<li><div><strong>$name</strong><small>${if undated.is_empty() { day_text(e.day) } else { "Which day was this?" }}${when(!e.note.is_empty(), " · ${esc(e.note)}")}</small></div>$undated$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
         }
         body.push("</ul>")
     }
-    let issues = entry.issues(app.today, app.point)
+    let issues = entry.issues(app.today, app.point, t.currency)
     let options = ""
     for a in invoice.ACTS { if t.allows(a) { options.push(option(a.name(), t.act_name(a), entry.act.name())) } }
     body.push("<div class=\"pair\"><label class=\"field\"><span>What happened</span>${picker("event", "act", "What happened", options)}</label>")

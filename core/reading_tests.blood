@@ -17,6 +17,11 @@ test "the total is the one that's called so" {
     assert reading("TOTAL 100.00 6.00 106.00").amount == "106.00"
     // A count, a sum before tax, a number that's cut in two, and nothing at all.
     for text in ["Total 12", "Subtotal 12.00", "Total excl. tax 12.00", "Total 1 234,56", "Total 0.00", "Total 1,23,456.00", ""] { assert reading(text).amount.is_empty() }
+    // The mark may touch the first digits, or stand in a file with commas.
+    for text in ["Total RM1 234.56", "Total (100.00)", "Total -5.00", "Total service tax 6.00", "You saved a total of 3.00", "Total tax 6.00%"] { assert reading(text).amount.is_empty() }
+    assert reading("Total 106.00 6.00%").amount == "106.00"
+    let sheet = reading("Vendor,Amount\nAmount Due,\"USD 1,234.50\"")
+    assert sheet.amount == "1234.50" && sheet.currency == "USD"
     // Two currencies and a dollar that may be anyone's.
     assert reading("Total 12.00\nPaid in USD or EUR").currency.is_empty() && reading("Total $$12.00").currency.is_empty()
 }
@@ -34,6 +39,9 @@ test "a date is only read when it can mean one day" {
     assert reading("Due 12/12/2026").day.is_empty() && reading("31/02/2026").day.is_empty()
     // Labels in a row above, and a date that's likelier than the first.
     assert reading("Printed 1 May 2026\nInvoice Date  Due Date\n2 May 2026  1 June 2026").day == "2026-05-02"
+    // Two in one line, each after its label.
+    assert reading("Due Date: 1 June 2026  Invoice Date: 2 May 2026").day == "2026-05-02"
+    assert reading("Date: 2 May 2026  Due: 1 June 2026").day == "2026-05-02"
     assert reading("Version 1.2.26, room 10-11-12").day.is_empty()
 }
 

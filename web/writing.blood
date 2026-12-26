@@ -337,7 +337,7 @@ fn App.store(mut app: App, form: Form, e: Event) -> bool {
     // Invoices that already share a number may keep it.
     let renumbered = if old is .Some(r) { r.invoice_fields.number() != form.invoice.number() } else { form.saved is .None }
     if renumbered && app.library.number_used(form) {
-        app.bad("Failed to save invoice", "You already have an invoice numbered ${form.invoice.number()}. Change the serial number.")
+        app.bad("Failed to save invoice", "You already have an invoice numbered ${form.invoice.short_number()}. Change the serial number.")
         return false
     }
     let ask: Option<Command> = if form.saved is .Some(place) { save_edit(place, move old, form, e.now) } else { .Some(save_new(app.library.target(), form, e.now)) }

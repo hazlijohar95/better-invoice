@@ -108,7 +108,7 @@ fn App.account_settings(app: App) -> str {
 
 fn App.details_settings(app: App) -> str {
     if app.library.defaults_state is .Waiting { return empty("loader-circle", "Loading default details...", "", "") }
-    let d = app.library.defaults
+    let d: Defaults = if app.details is .Some(d) { d } else { app.library.defaults }
     "${group("Company Details", "Your sender details, used to pre-fill every new invoice. Stored in this browser.", party_fields(d.company_details, "defaults.", []))}${group("Client Details", "Optional default client, editable on each invoice.", client_fields(d.client_details, "defaults.", []))}${button("", "defaults.save", "", "Save Details")}"
 }
 
@@ -154,16 +154,19 @@ fn App.erase_dialog(app: App, storage: invoice.Storage, typed: str) -> str {
 /// Typing and buttons on the default details, whose fields all start with `defaults.`.
 fn App.on_settings(mut app: App, e: Event) -> bool {
     if after(e.key, "defaults.") is .Some(path) {
+        let d = app.details.clone() ?? app.library.defaults.clone()
         match e.name {
-            "field" => set_party(mut app.library.defaults.company_details, mut app.library.defaults.client_details, path, e.value)
-            "add" => add_party_row(mut app.library.defaults.company_details, mut app.library.defaults.client_details, path)
-            "remove" => remove_party_row(mut app.library.defaults.company_details, mut app.library.defaults.client_details, path)
+            "field" => set_party(mut d.company_details, mut d.client_details, path, e.value)
+            "add" => add_party_row(mut d.company_details, mut d.client_details, path)
+            "remove" => remove_party_row(mut d.company_details, mut d.client_details, path)
             _ => return false
         }
+        app.details = .Some(move d)
         return true
     }
     match e.name {
         "defaults.save" => {
+            if std.mem.take(mut app.details) is .Some(d) { app.library.defaults = d.clone() }
             app.library.defaults.updated_at = e.now
             app.commands.push(save_defaults(app.library.defaults).then("defaults.saved", ""))
         }

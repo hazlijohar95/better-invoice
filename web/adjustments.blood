@@ -54,7 +54,7 @@ fn Starter.lines(s: Starter) -> Vec<(invoice.BookAccount, str)> {
 
 fn starter_at(name: str) -> u64 { STARTERS.find_index({ s => s.name == name }) ?? STARTERS.len() - 1 }
 
-fn Adjusting.unsaved(a: Adjusting) -> bool { if a.form is .Some(f) { f.changed && !f.saving } else { false } }
+fn Adjusting.unsaved(a: Adjusting) -> bool { if a.form is .Some(f) { f.changed } else { false } }
 
 fn Adjusting.address(a: Adjusting) -> str {
     let query: str = ""
@@ -198,11 +198,17 @@ fn App.store_adjustment(mut app: App, e: Event) {
     if !form.saving {
         form.tried = true
         let w = app.written_adjustment(form)
-        if w.issues.is_empty() {
+        if app.library.adjustments.moving.contains(w.adjustment.id) {
+            app.bad("Moving to your account", "Try again in a moment.")
+        } else if w.issues.is_empty() {
             form.saving = true
             let a = w.adjustment.clone()
             a.updated_at = e.now
-            if form.saved is .None { a.created_at = e.now }
+            if form.saved is .None {
+                a.created_at = e.now
+                // Sync may have been turned on or off since it was opened.
+                a.storage = app.library.target()
+            }
             app.commands.push(save_kept(ADJUSTMENTS, a, form.from).then("adjustment.saved", a.id))
         } else {
             app.bad("Not saved yet", w.issues[0].message)
@@ -219,6 +225,7 @@ fn App.on_adjustment_saved(mut app: App, e: Event) {
         if a.storage is .Server && app.library.user is .None { return }
         app.library.adjustments.put(a, mut app.commands)
         app.good("Saved", "${a.title}, ${invoice.format_money(a.currency, a.size())}")
+        if mine && app.keep_adjusting(a) { return }
         if mine {
             // The books open where it is.
             app.currency = a.currency.clone()
@@ -237,6 +244,34 @@ fn App.on_adjustment_saved(mut app: App, e: Event) {
     } else {
         app.bad("Could not save the adjustment", if e.ok { "The answer can't be read. Try again." } else { e.value })
     }
+}
+
+/// Keeps the open adjustment open when something was typed since it was sent. `a` is what's stored now.
+fn App.keep_adjusting(mut app: App, a: invoice.Adjustment) -> bool {
+    let form = std.mem.take(mut app.adjusting.form) ?? { return false }
+    let more = form.adjustment.revision != a.revision
+    form.changed = more
+    form.saving = false
+    form.saved = .Some(place_in(a))
+    form.from = .Some(a.revision.clone())
+    form.adjustment = invoice.Adjustment { storage: a.storage, created_at: a.created_at, ..form.adjustment.clone() }
+    app.adjusting.form = .Some(move form)
+    more
+}
+
+/// Goes on at the account's copy of the adjustment that's open, once it's been moved there.
+fn App.follow_adjustment(mut app: App, e: Event) {
+    let from = Place { storage: .Local, id: e.key.clone() }
+    if !(app.route is .Adjustment(open) && open == from) || app.library.adjustments.find(from) is .Some(_) { return }
+    let to = Place { storage: .Server, id: e.key.clone() }
+    if app.adjusting.form is .Some(form) {
+        let form = form.clone()
+        form.saved = .Some(to.clone())
+        form.adjustment.storage = .Server
+        app.adjusting.form = .Some(move form)
+    }
+    app.commands.push(Command { name: "replace", key: "/books/adjustments/${to.key()}" })
+    app.route = .Adjustment(to)
 }
 
 /// Saves the open one over whatever is stored.
@@ -263,7 +298,7 @@ fn App.on_adjustments(mut app: App, e: Event) {
         "adjustment.remove" => app.edit_adjustment("remove.${e.key}", "")
         "adjustment.save" => app.store_adjustment(e)
         "adjustment.saved" => app.on_adjustment_saved(e)
-        "adjustment.delete" => { if place_of(e.key) is .Some(place) { app.prompt.dialog = .DropAdjustment(place.clone()) } }
+        "adjustment.delete" => { if !app.is_moving(e.key) && place_of(e.key) is .Some(place) { app.prompt.dialog = .DropAdjustment(place.clone()) } }
         "adjustment.deleted" => {
             app.on_dropped(e, "Adjustment deleted", "", "Could not delete the adjustment")
             let place = place_of(e.key) ?? { return }
@@ -275,7 +310,11 @@ fn App.on_adjustments(mut app: App, e: Event) {
             }
         }
         "adjustment.move" => { if app.library.syncs() { app.library.adjustments.move_all(mut app.commands) } }
-        "adjustment.moved" | "adjustment.cleared" => app.library.adjustments.on_moved(e, mut app.commands)
+        "adjustment.moved" => app.library.adjustments.on_moved(e, mut app.commands)
+        "adjustment.cleared" => {
+            app.library.adjustments.on_moved(e, mut app.commands)
+            app.follow_adjustment(e)
+        }
         _ => {}
     }
 }

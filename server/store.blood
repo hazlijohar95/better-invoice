@@ -425,15 +425,19 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
         others = sql"invoice_id <> $id"
     }
     let fits = who.fits(sql"id <> $id", others, size)
+    let kind = new.invoice_fields.invoice_details.kind.name()
+    // Its events belong to the kind it is.
+    let same = sql"i.revision = $revision AND COALESCE(i.document -> 'invoiceDetails' ->> 'kind', ${invoice.Kind.Invoice.name()}) = $kind"
     let may = sql"syncs = 1 AND (SELECT count(*) FROM invoices WHERE user_id = ${who.id()} AND id <> $id) < $MAX_INVOICES AND $fits"
-    let _ = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)")
-    let told = who.note(mut b, .Edited, id, .None, sql"$may AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND i.revision = $revision AND ${parts.differ()})")
-    let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
+    let before = b.query_all<EventRow>(who.events_of(id))
+    let created = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)")
+    let told = who.note(mut b, .Edited, id, .None, sql"$may AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND $same AND ${parts.differ()})")
+    let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices AS i(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
         SELECT $id, id, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now} FROM users
         WHERE id = ${who.id()} AND $may
         ON CONFLICT(user_id, id) DO UPDATE SET document = excluded.document, logo = excluded.logo,
             signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at
-        WHERE invoices.revision = excluded.revision
+        WHERE $same
         RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)
     if new.events is .Some(list) {
@@ -447,8 +451,16 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
     let count = b.query_one<Count>(sql"SELECT count(*) AS n FROM invoices WHERE user_id = ${who.id()}")
     let room = b.query_one<Count>(sql"SELECT CASE WHEN $fits THEN 1 ELSE 0 END AS n")
     let out = b.run()?
-    tell(out.rows(told)?)
-    Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, out.rows(events)?), full: out.one(count)?.n >= MAX_INVOICES, too_large: out.one(room)?.n == 0 } }
+    let edited = out.rows(told)?
+    let (was, now) = (out.rows(before)?, out.rows(events)?)
+    // Other payments change the invoice too, for whoever follows its changes.
+    if edited.is_empty() && out.rows(created)?.is_empty() && [e.event() for e in was] != [e.event() for e in now] {
+        let more = sql.batch()
+        let told = who.note(mut more, .Edited, id, .None, sql.frag("TRUE"))
+        edited = more.run()?.rows(told)?
+    }
+    tell(edited)
+    Asked { user: out.opt(user)?, found: Added { record: with_events(out.opt(row)?, now), full: out.one(count)?.n >= MAX_INVOICES, too_large: out.one(room)?.n == 0 } }
 }
 
 @derive(sql.Row)
@@ -467,19 +479,19 @@ struct Changed {
 fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, Webhooks, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
     let number = edit.invoice_fields.number()
-    // The edit itself may be stored already, when its answer was lost.
-    let from = match edit.from {
-        .Some(from) => sql"AND revision IN ($from, $revision)"
-        .None => sql.frag("")
-    }
     let b = sql.batch()
     let user = who.ask(mut b)
     who.lock(mut b)
     let parts = store_pictures(mut b, who, edit.invoice_fields)
+    // The edit itself may be stored already, when its answer was lost.
+    let from = match edit.from {
+        .Some(from) => sql"AND (i.revision = $from OR (i.revision = $revision AND NOT ${parts.differ()}))"
+        .None => sql.frag("")
+    }
     let fits = who.fits(sql"id <> $id", sql.frag("TRUE"), parts.size())
     let unchanged = sql"$from AND $fits"
     let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND (i.revision <> $revision OR ${parts.differ()}) $unchanged)")
-    let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
+    let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices AS i SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
         WHERE user_id = ${who.id()} AND id = $id $unchanged RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)

@@ -50,7 +50,7 @@ fn App.purchase_notes(app: App) -> str {
     let lib = app.library.purchases
     if app.library.me is .Failed || lib.failed() { out.push(alert("bad", "Some expenses couldn't be loaded", "What's here may be incomplete. ${button("danger xs", "refresh", "", "Retry")}")) }
     if lib.unreadable() > 0 { out.push(alert("warn", "Some expenses can't be shown", "${plural(lib.unreadable(), "saved expense", "saved expenses")} can't be read, so not everything is listed or counted.")) }
-    if app.library.syncs() && !lib.local.is_empty() {
+    if app.library.syncs() && lib.server_state is .Ready && !lib.local.is_empty() {
         let n = lib.local.len()
         out.push("<div class=\"nudge\">${icon("computer")}<span>${plural(n, "expense is", "expenses are")} only in this browser</span>${busy_button("outline xs", "purchase.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>")
     }

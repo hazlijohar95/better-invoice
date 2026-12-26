@@ -41,10 +41,10 @@ test "an AI reads the books of a period, in one currency" {
         let who = signed_in(true, "ada")?
         let key = key_for(who, "read")?
         assert put_bill(who, "110.00") == 201
-        let shown = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-11","currency":" usd "}"#)?)?
+        let shown = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-10","currency":" usd "}"#)?)?
         assert shown.count == 1 && shown.entries.len() == 1 && shown.accounts.len() == 1 && shown.accounts[0].accounts.len() > 1
         // What's owed is carried on into the next month.
-        let later = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-12"}"#)?)?
+        let later = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"period":"2026-11"}"#)?)?
         assert later.count == 0 && std.slice.any(later.accounts[0].accounts, { a => a.account is .Payable && a.balance.is_negative() && a.credit.is_zero() })
         let none = std.json.decode<ShownBooks>(tool(key, "read_books", r#"{"currency":"EUR"}"#)?)?
         assert none.count == 0 && none.accounts.is_empty()

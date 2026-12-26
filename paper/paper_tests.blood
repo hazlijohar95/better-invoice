@@ -151,6 +151,51 @@ test "a paid or refunded invoice doesn't say it's due" {
     }
 }
 
+test "money that was paid twice and given back isn't what was paid" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.invoice_details.currency = "USD"
+        let _ = fonts_for(inv, mut lib)?
+        let said = words(render(inv, [invoice.Event { id: "a", act: .Paid, day: "2026-12-30", amount: .Some(dec("3")) }, invoice.Event { id: "b", act: .Refunded, day: "2026-12-31", amount: .Some(dec("2")) }], mut lib))
+        for part in ["$$1.00 USD paid", "3.00", "2.00", "One US Dollar"] { assert said.contains(part) }
+        assert !said.contains("Three")
+    }
+}
+
+test "a number in the table stays whole and apart from the next, however long" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.invoice_details.currency = "IDR"
+        inv.items[0].unit_price = dec("123456789012345.67")
+        for template in [invoice.Template.Standard, invoice.Template.Default, invoice.Template.Vercel] {
+            inv.invoice_details.theme.template = template
+            let _ = fonts_for(inv, mut lib)?
+            let price = invoice.format_price("IDR", inv.items[0].unit_price).replace("\u{a0}", " ")
+            assert words(render(inv, [], mut lib)).contains("$price\n")
+        }
+    }
+}
+
+test "the total stays on the page beside terms that don't fit on it" {
+    provide { std.sys.Host } {
+        let lib = Library.new()
+        let inv = sample(1)
+        inv.invoice_details.theme.template = .Default
+        for _ in 0..200 { inv.metadata.terms.push("One more term.\n") }
+        let doc = fonts_for(inv, mut lib)?
+        assert doc.clipped
+        let low = 0.0
+        for m in doc.pages[doc.pages.len() - 1].marks { if m is .Text { y, size, .. } && size == LG { low = y } }
+        assert low > 0.0 && low < PAGE_HEIGHT
+        // A header can be too tall as well.
+        inv.metadata.terms = ""
+        for _ in 0..200 { inv.company_details.address.push("One more line.\n") }
+        assert render(inv, [], mut lib).clipped
+    }
+}
+
 fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? decimal.Decimal.ZERO }
 
 test "every design says what's paid and what's left, and names quotes, references and lines without tax" {
@@ -180,7 +225,7 @@ test "every design says what's paid and what's left, and names quotes, reference
             let quote = render(inv, [], mut lib)
             let said = words(quote)
             assert said.contains("QUO-") && std.text.lower(said).contains("valid until") && !said.contains("due") && !said.contains("Due")
-            assert quote.title.starts_with("Quote-")
+            assert quote.title.starts_with("Quote QUO-")
         }
     }
 }

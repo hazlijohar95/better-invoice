@@ -191,11 +191,11 @@ fn VaultFilter.read(query: str) -> VaultFilter {
 fn number_in(text: str) -> Option<decimal.Decimal> { (try decimal.Decimal.parse(invoice.clean_amount(text)?)).ok() }
 
 /// Whether the document's date and amount are inside the limits. One without is outside of any.
-fn VaultFilter.spans(f: VaultFilter, d: invoice.Document) -> bool {
+fn VaultFilter.spans(f: VaultFilter, d: invoice.Document, point: str) -> bool {
     if !(f.from.is_empty() && f.to.is_empty()) && d.day.is_empty() { return false }
     if !f.from.is_empty() && std.text.cmp(d.day, f.from) is .Less { return false }
     if !f.to.is_empty() && std.text.cmp(d.day, f.to) is .Greater { return false }
-    let (least, most) = (number_in(f.least), number_in(f.most))
+    let (least, most) = (invoice.read_number(f.least, point), invoice.read_number(f.most, point))
     if least is .None && most is .None { return true }
     let amount = number_in(d.amount) ?? { return false }
     if least is .Some(x) && decimal.Decimal.cmp(amount, x) is .Less { return false }
@@ -209,7 +209,7 @@ fn has_words(d: invoice.Document, words: [str]) -> bool {
 }
 
 /// Whether the filter lets a document through, apart from the words that are looked for.
-fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document) -> bool {
+fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document, point: str) -> bool {
     if !f.by.is_empty() && !f.by.contains(d.storage.name()) { return false }
     if !f.categories.is_empty() && !f.categories.contains(d.category) { return false }
     if !f.kinds.is_empty() {
@@ -217,7 +217,7 @@ fn VaultFilter.keeps(f: VaultFilter, d: invoice.Document) -> bool {
         for (group, key, _) in KINDS { if d.format.group() == .Some(group) && f.kinds.contains(key) { kept = true } }
         if !kept { return false }
     }
-    f.spans(d)
+    f.spans(d, point)
 }
 
 fn compare_papers(a: invoice.Document, b: invoice.Document, by: str) -> Ordering {
@@ -234,7 +234,12 @@ fn compare_papers(a: invoice.Document, b: invoice.Document, by: str) -> Ordering
 }
 
 /// A file on its way in, and why it didn't make it, or "" while it still may.
-pub struct Sending { pub paper: invoice.Document, pub problem: str = "" }
+pub struct Sending {
+    pub paper: invoice.Document
+    pub problem: str = ""
+    /// The purchase it's for, "" for one that's to be made from it, or none when it's only for the vault.
+    pub brings: Option<str> = .None
+}
 
 /// The vault's screen.
 pub struct Vault {
@@ -254,8 +259,6 @@ pub struct Vault {
     pub opened: Opened = Opened {}
     /// Files are being fetched to be saved.
     pub saving: bool = false
-    /// The file on its way in that a purchase is to be made from.
-    pub bringing: str = ""
     /// Whether the panel beside a document is folded away.
     pub folded: bool = false
 }
@@ -301,7 +304,7 @@ fn App.papers_shown(app: App) -> Vec<view invoice.Document> {
     let f = app.vault.filter
     let words = invoice.search_words(f.text)
     let rows = app.library.papers.all()
-    rows.retain({ d => f.keeps(d) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) })
+    rows.retain({ d => f.keeps(d, app.point) && (has_words(d, words) || app.vault.found.contains(paper_place(d).key())) })
     rows.sort_by { a, b => if f.descending { compare_papers(b, a, f.sort) } else { compare_papers(a, b, f.sort) } }
     rows
 }
@@ -430,6 +433,9 @@ fn App.add_files(mut app: App, e: Event) {
             refused.push("$name: $problem")
             continue
         }
+        // One that failed before is tried again.
+        for s in app.vault.sending { if !f.hash.is_empty() && !s.problem.is_empty() && s.paper.hash == f.hash { app.commands.push(Command { name: "docs.forget", key: s.paper.id.clone() }) } }
+        app.vault.sending.retain({ s => f.hash.is_empty() || s.problem.is_empty() || s.paper.hash != f.hash })
         if app.twin(f.hash) is .Some((key, has)) {
             twins.push((move name, has))
             app.go_with(key, target)
@@ -453,9 +459,8 @@ fn App.add_files(mut app: App, e: Event) {
             invoice: target.clone()
         }
         before += 1
-        if brings { app.vault.bringing = f.id.clone() }
         app.commands.push(send_document(paper))
-        app.vault.sending.push(Sending { paper: move paper })
+        app.vault.sending.push(Sending { paper: move paper, brings: if brings { .Some(app.purchase_target()) } else { .None } })
     }
     app.say_twins(twins)
     if !refused.is_empty() {
@@ -471,7 +476,9 @@ fn App.on_sent(mut app: App, e: Event) {
     let i = app.vault.sending.find_index({ s => s.paper.id == e.key })
     let stored = e.read<invoice.Document>()
     let target: str = ""
+    let brings: Option<str> = .None
     if i is .Some(at) {
+        brings = app.vault.sending[at].brings.clone()
         target = app.vault.sending[at].paper.invoice.clone()
         if stored is .Some(d) {
             // Another tab or device was first with the same file.
@@ -487,10 +494,8 @@ fn App.on_sent(mut app: App, e: Event) {
         if d.storage is .Server && app.library.user is .None { return }
         app.library.papers.put(d, mut app.commands)
         app.go_with(paper_place(d).key(), target)
-        if e.key == app.vault.bringing && !e.key.is_empty() {
-            app.vault.bringing = ""
-            app.bring_paper(paper_place(d).key())
-        } else if !(app.route is .Vault) { app.vault.arrived += 1 }
+        let taken = if brings is .Some(purchase) { app.bring_to(purchase, paper_place(d).key()) } else { false }
+        if !taken && !(app.route is .Vault) { app.vault.arrived += 1 }
     }
     // The vault shows them itself.
     if app.vault.arrived > 0 && !app.vault.busy() {
@@ -576,6 +581,9 @@ fn App.open_paper(app: App) -> str {
 /// Writes something about the open document.
 fn App.edit_paper(mut app: App, e: Event) {
     let value = e.value.clone()
+    if e.key == "amount" && !value.trim().is_empty() {
+        value = (invoice.read_number(value, app.point) ?? { return app.bad("This isn't an amount", not_a_number(app.point)) }).to_str()
+    }
     let edit = match e.key {
         "title" => invoice.DocumentEdit { title: .Some(value) }
         "summary" => invoice.DocumentEdit { summary: .Some(value) }
@@ -584,10 +592,6 @@ fn App.edit_paper(mut app: App, e: Event) {
         "amount" => invoice.DocumentEdit { amount: .Some(value) }
         "currency" => invoice.DocumentEdit { currency: .Some(value) }
         _ => invoice.DocumentEdit { category: .Some(value) }
-    }
-    if e.key == "amount" && invoice.clean_amount(e.value) is .None {
-        app.bad("This isn't an amount", "Enter a number, such as 1,250.50.")
-        return
     }
     let key = app.open_paper()
     app.change_papers([key], edit)
@@ -864,6 +868,10 @@ fn App.on_vault(mut app: App, e: Event) {
             app.library.papers.drop([e.key.clone()], mut app.commands)
             app.vault.chosen.retain({ k => k != e.key })
             app.library.papers.put(d, mut app.commands)
+            if app.route is .Paper(open) && open.key() == e.key {
+                app.route = .Paper(paper_place(d))
+                app.commands.push(Command { name: "replace", key: "/vault/file/${paper_place(d).key()}" })
+            }
             app.good("Document moved to your account", "")
         }
         "vault.fold" => { app.vault.folded = !app.vault.folded }

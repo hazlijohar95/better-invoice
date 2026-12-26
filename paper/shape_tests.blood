@@ -70,6 +70,9 @@ test "a line of Thai ends between syllables, and Korean in pieces is put togethe
             assert line.width <= 60.1
             assert !line.cells[0].mark && !follows_letter(line.cells[0].char)
         }
+        // Accents that are characters of their own, one of them on a letter that has another.
+        let accents = break_lines(mut lib, [Run { text: "e\u{301}e\u{302}\u{301}Z\u{30c}", ink }], 1000.0)
+        assert [c.char for c in accents[0].cells] == [0xe9, 0x1ebf, 0x17d]
         let whole = break_lines(mut lib, [Run { text: "한국", ink }], 1000.0)
         let pieces = break_lines(mut lib, [Run { text: "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}", ink }], 1000.0)
         assert whole[0].cells.len() == 2 && pieces[0].cells.len() == 2

@@ -173,7 +173,7 @@ pub layer App(move config: Config): http.App needs { sql.Db, Web, Files, Webhook
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let out = if http.unmatched_response(req) is .Some(refusal) { refusal } else { answer(config, req) }
+        let out = if http.unmatched_response(req) is .Some(refusal) { (move refusal).into_json_error() } else { answer(config, req) }
         if out.status == 401 && !ROUTES[req.route_id().to_u64()].open {
             if req.bearer() is .Some(key) { out = refuse(401, if is_app(key) { LOST_APP } else { BAD_KEY }) }
             let tools = ROUTES[req.route_id().to_u64()].route == Route.Mcp
@@ -190,7 +190,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, We
     try {
         run(config, req, ROUTES[req.route_id.to_u64()])?
     } catch {
-        http.Answered { answer } => answer
+        http.Answered { answer } => (move answer).into_json_error()
         std.os.Errno { .. } => {
             std.sys.Stdio.eprintln("no random numbers from the system")
             refuse(500, "Error Occurred!")
@@ -380,7 +380,7 @@ fn save_invoice(who: Caller, new: invoice.NewInvoice, today: str) -> http.Respon
     need_valid(new.invoice_fields)?
     if new.events is .Some(list) {
         if list.len() > invoice.MAX_EVENTS { return refuse(422, TOO_MANY_EVENTS) }
-        for e in list { need_event(e, new.invoice_fields.invoice_details.kind)? }
+        for e in list { need_event(e, new.invoice_fields)? }
     }
     let asked = try { add_invoice(who, new)? } catch {
         sql.Error.UniqueViolation => return number_taken(new.invoice_fields)
@@ -410,7 +410,7 @@ fn change_invoice(who: Caller, id: str, edit: invoice.Edited, today: str) -> htt
 fn note_event(who: Caller, id: str, event: invoice.Event, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
     let .Some(there) = find_invoice(who, id)?.known()? else { return refuse(404, NO_INVOICE) }
     let .Some(record) = there.row.record(there.events) else { return saved(200, there, today) }
-    need_event(event, record.invoice_fields.invoice_details.kind)?
+    need_event(event, record.invoice_fields)?
     let .Some(kept) = add_event(who, id, event)?.known()? else { return refuse(404, NO_INVOICE) }
     if !std.slice.any(kept.events, { e => e.event() == .Some(event.clone()) }) { return refuse(403, if kept.events.len() >= invoice.MAX_EVENTS { TOO_MANY_EVENTS } else { NO_ROOM }) }
     saved(200, kept, today)
@@ -450,7 +450,7 @@ fn changed() -> http.Response {
     http.Response.error_json(409, invoice.CHANGED, "This invoice was changed somewhere else since you opened it.")
 }
 
-fn number_taken(inv: invoice.Invoice) -> http.Response { refuse(409, "You already have an invoice numbered ${inv.number()}.") }
+fn number_taken(inv: invoice.Invoice) -> http.Response { refuse(409, "You already have an invoice numbered ${inv.short_number()}.") }
 
 /// Answers about a person aren't kept by caches.
 fn json<T: std.Json>(status: u16, value: T) -> http.Response {
@@ -527,8 +527,8 @@ fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
 }
 
-fn need_event(e: invoice.Event, kind: invoice.Kind) fails { http.Answered } {
-    let wrong = e.problem(kind)
+fn need_event(e: invoice.Event, inv: invoice.Invoice) fails { http.Answered } {
+    let wrong = e.problem(inv.invoice_details.kind, inv.invoice_details.currency)
     if !wrong.is_empty() { fail http.Answered { answer: refuse(422, wrong) } }
 }
 

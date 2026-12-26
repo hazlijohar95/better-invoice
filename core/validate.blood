@@ -14,9 +14,21 @@ fn require(mut out: Vec<Issue>, ok: bool, path: str, message: str) {
     if !ok { out.push(Issue { path: path.clone(), message: message.clone() }) }
 }
 
-/// Like `require`, for a field that's empty.
+/// Like `require`, for a field that's empty or blank.
 fn need(mut out: Vec<Issue>, text: str, path: str, message: str) {
-    if text.is_empty() { out.push(Issue { path: path.clone(), message: message.clone(), missing: true }) }
+    if text.trim().is_empty() { out.push(Issue { path: path.clone(), message: message.clone(), missing: true }) }
+}
+
+/// The most bytes in what every entry in the books repeats: a name, a number or a label.
+const MAX_LABEL: u64 = 500
+
+fn check_length(mut out: Vec<Issue>, text: str, path: str) { require(mut out, text.len() <= MAX_LABEL, path, "This is too long") }
+
+fn check_currency(mut out: Vec<Issue>, code: str, path: str) {
+    need(mut out, code, path, "Choose a currency")
+    let plain = code.len() <= 10
+    for c in code.chars() { if c <= ' ' || c > '~' { plain = false } }
+    require(mut out, plain || code.trim().is_empty(), path, "Write the currency as a code, such as USD")
 }
 
 fn check_fields(mut out: Vec<Issue>, fields: [Field], path: str) {
@@ -85,12 +97,15 @@ pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
 
     let client = inv.client_details
     need(mut out, client.name, "clientDetails.name", "Enter who the invoice is for")
+    check_length(mut out, client.name, "clientDetails.name")
     check_fields(mut out, client.metadata, "clientDetails.metadata")
 
     let d = inv.invoice_details
     require(mut out, is_color(d.theme.base_color), "invoiceDetails.theme.baseColor", "Base color must be a hex color")
-    need(mut out, d.currency, "invoiceDetails.currency", "Choose a currency")
+    check_currency(mut out, d.currency.trim(), "invoiceDetails.currency")
+    check_length(mut out, d.prefix, "invoiceDetails.prefix")
     need(mut out, d.serial_number, "invoiceDetails.serialNumber", "Enter a serial number")
+    check_length(mut out, d.serial_number, "invoiceDetails.serialNumber")
     require(mut out, is_day(d.date), "invoiceDetails.date", "Date must be a valid date")
     if d.due_date is .Some(day) {
         require(mut out, is_day(day), "invoiceDetails.dueDate", "Due date must be a valid date")
@@ -100,6 +115,7 @@ pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
     check_fields(mut out, d.references, "invoiceDetails.references")
     for i in 0..d.billing_details.len() {
         need(mut out, d.billing_details[i].label, "invoiceDetails.billingDetails.$i.label", "Enter a label")
+        check_length(mut out, d.billing_details[i].label, "invoiceDetails.billingDetails.$i.label")
     }
 
     if inv.items.is_empty() { out.push(Issue { path: "items", message: "Add at least one line", missing: true }) }

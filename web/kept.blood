@@ -112,6 +112,7 @@ fn Kept.drop<T: invoice.Stored>(mut k: Kept<T>, place: Place, mut out: Vec<Comma
 
 fn Kept.forget<T>(mut k: Kept<T>, storage: invoice.Storage) {
     k.moving = []
+    k.moved = 0
     if storage is .Local {
         k.local = []
         k.local_odd = 0
@@ -133,13 +134,26 @@ fn Kept.reload<T>(mut k: Kept<T>, storage: invoice.Storage, mut out: Vec<Command
 
 /// Starts moving this browser's to the account.
 fn Kept.move_all<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) {
-    if !k.moving.is_empty() { return }
+    // Until the account's own are known, one of those could be replaced with an older copy.
+    if !k.moving.is_empty() || !(k.server_state is .Ready) { return }
     k.moving = [x.key() for x in k.local]
     k.move_next(mut out)
 }
 
+/// Whether a purchase or an adjustment, like `local/9f2c`, is on its way to the account, and says so. What's
+/// changed here meanwhile would be lost.
+fn App.is_moving(mut app: App, key: str) -> bool {
+    let place = place_of(key) ?? { return false }
+    let found = place.storage is .Local && (app.library.purchases.moving.contains(place.id) || app.library.adjustments.moving.contains(place.id))
+    if found { app.bad("Moving to your account", "Try again in a moment.") }
+    found
+}
+
 /// Moves the next one. Each goes from here once it's there.
 fn Kept.move_next<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) {
+    // Another tab may have deleted some of them.
+    let here = [x.key() for x in k.local]
+    k.moving.retain({ id => here.contains(id) })
     if k.moving.is_empty() {
         if k.moved > 0 { out.push(good("${plural(k.moved, k.one, k.many)} moved to your account", "")) }
         k.moved = 0
@@ -147,10 +161,7 @@ fn Kept.move_next<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut 
     }
     let id = k.moving[0].clone()
     let from = Place { storage: .Local, id: id.clone() }
-    let i = k.local.find_index({ x => x.key() == id }) ?? {
-        k.moving = []
-        return
-    }
+    let i = k.local.find_index({ x => x.key() == id }) ?? { return }
     let new = k.local[i].clone().moved_to(.Server)
     // The account's own copy is the newer one.
     if k.find(Place { storage: .Server, id: id.clone() }) is .Some(_) {

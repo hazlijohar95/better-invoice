@@ -105,8 +105,8 @@ async function counted(token: string): Promise<string> {
 async function isTooMuch(request: Request): Promise<boolean> {
 	const shown = request.headers.get("Authorization");
 	if (!shown) return false;
-	// The API takes `bearer` in any case and with more spaces, and each way of writing it mustn't have a count of its own.
-	const key = shown.replace(/^bearer +/i, "");
+	// The API takes `bearer` in any case and with more spaces or tabs, and each way of writing it mustn't have a count of its own.
+	const key = shown.replace(/^bearer\s+/i, "");
 	return !(await env.KEY_LIMIT.limit({ key: await counted(key) })).success;
 }
 

@@ -27,6 +27,16 @@ fn title_and_number(whole: str, kind: invoice.Kind) -> (str, str) {
     (kind.title(), whole.clone())
 }
 
+/// The amount a document is about: what's left to pay, or else what was paid or given back.
+fn stated(at: invoice.Standing) -> decimal.Decimal {
+    if at.left.is_positive() { return at.left }
+    match at.state {
+        .Refunded => at.refunded
+        .Paid => if at.paid.is_positive() { at.paid.saturating_sub(at.refunded) } else { at.total }
+        _ => at.total
+    }
+}
+
 /// What the money in a document comes to: a name for it, the amount, and all of it in one line.
 fn headline(inv: invoice.Invoice, at: invoice.Standing) -> (str, str, str) {
     let d = inv.invoice_details
@@ -41,7 +51,7 @@ fn headline(inv: invoice.Invoice, at: invoice.Standing) -> (str, str, str) {
         .Invoice => match at.state {
             .Refunded => ("Amount refunded", refunded, "$refunded refunded")
             .Paid => if at.paid.is_positive() {
-                let paid = money_with_code(d.currency, at.paid)
+                let paid = money_with_code(d.currency, stated(at))
                 ("Amount paid", paid, "$paid paid$on")
             } else {
                 ("Amount due", total, "Nothing to pay")
@@ -132,10 +142,10 @@ fn standard_sheet(inv: invoice.Invoice, at: invoice.Standing) -> Sheet {
     sum.push(sum_line("Total", invoice.format_money(code, sums.total), if state.is_empty() { bold } else { body }))
     for line in move inside { sum.push(move line) }
     // The last line says it when it's all there is to say.
-    if at.paid.is_positive() && at.left.is_positive() { sum.push(sum_line("Paid", invoice.format_money(code, at.paid), body)) }
+    if at.paid.is_positive() && (at.left.is_positive() || (at.refunded.is_positive() && !(at.state is .Refunded))) { sum.push(sum_line("Paid", invoice.format_money(code, at.paid), body)) }
     if at.refunded.is_positive() && !(at.state is .Refunded) { sum.push(sum_line("Refunded", invoice.format_money(code, at.refunded), body)) }
     if !state.is_empty() { sum.push(sum_line(state, amount, bold)) }
-    let words = text(invoice.amount_in_words(if at.left.is_positive() { at.left } else { sums.total }, code), Ink { color: N600, ..small })
+    let words = text(invoice.amount_in_words(stated(at), code), Ink { color: N600, ..small })
     words.margin.top = 3.0
     sum.push(move words)
     let sum_side = column(move sum, 0.0)
@@ -194,9 +204,7 @@ fn standard_line(move first: Box, qty: str, price: str, total: str, ink: Ink) ->
     let line: Vec<Box> = [move first]
     let numbers: [(str, f64); 3] = [(qty.clone(), 0.1), (price.clone(), 0.21), (total.clone(), 0.21)]
     for (value, share) in numbers {
-        let cell = text(value, Ink { align: .End, ..ink })
-        cell.width = .Share(share)
-        line.push(move cell)
+        line.push(number_cell(value, share, Ink { align: .End, ..ink }))
     }
     row(move line, 0.0)
 }
