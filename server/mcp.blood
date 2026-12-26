@@ -22,7 +22,7 @@ const SERVER_INFO: str = r#"{"name":"invoice","title":"Invoice by Better-Account
 const CAPABILITIES: str = r#"{"tools":{}}"#
 const INSTRUCTIONS: str = "The invoices, quotes and credit notes of one account. Amounts are text such as \"19.90\", in the currency beside them; never add up amounts in different currencies. Days are YYYY-MM-DD. An invoice's state follows from its events, such as a payment, so nobody sets it. Nothing here knows any country's rules: ask the user which taxes apply, and never guess a tax, a price or a due date. To take back an invoice that was sent, add a voided event or write a credit note."
 
-const NEEDS_KEY: str = "Send an API key: Authorization: Bearer bai_..."
+const NEEDS_KEY: str = "Log in to connect this app, or send an API key: Authorization: Bearer bai_..."
 
 /// What a tool gets is described to the AI in `text` and `input`, a JSON schema.
 struct Tool { name: str, title: str, writes: bool = false, text: str, input: str }
@@ -145,7 +145,7 @@ fn answer_mcp(req: http.Request, today: str) -> http.Response needs { sql.Db, We
     // Some other site's page has no business here, whatever key it found.
     if !same_site(req) { return refuse(403, "This request came from another site.") }
     let key = req.bearer() ?? { return refuse(401, NEEDS_KEY) }
-    let who = Caller.new(.Key, key)
+    let who = holder(key)
     let nobody = Call {}
     let call = std.json.decode_bytes<Call>(req.body_bytes()) ?? { return nobody.wrong(400, PARSE_ERROR, "This isn't a JSON-RPC request.", "") }
     if call.method.is_empty() { return call.wrong(400, INVALID_REQUEST, "This isn't a JSON-RPC request.", "") }

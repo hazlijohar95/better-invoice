@@ -9,26 +9,37 @@ const USED_MS: i64 = 60 * 60 * 1000
 
 const BAD_KEY: str = "This API key doesn't work. It may have been deleted."
 const NOT_BY_KEY: str = "An API key can't do this. Log in to the site instead."
-const ONLY_READS: str = "This API key can only read."
+const ONLY_READS: str = "This can only read. Its owner has to allow it to make changes."
 const TOO_MANY_KEYS: str = "An account can have ${invoice.MAX_KEYS} API keys at most. Delete one first."
 
-/// What a key may do, going by its text alone. `.None` when it can't be a key.
+/// What a key may do, or the token of a connected app, going by its text alone. `.None` when it's neither.
 fn access_of(key: str) -> Option<invoice.Access> {
     let parts = key.splitn("_", 3)
-    if parts.len() != 3 || parts[0] != "bai" || parts[2].len() != KEY_BYTES * 2 { return .None }
+    if parts.len() != 3 || (parts[0] != "bai" && parts[0] != TOKEN) || parts[2].len() != KEY_BYTES * 2 { return .None }
     invoice.Access.parse(parts[1])
 }
 
 /// Why a request with this key goes no further, before anything is looked up.
 fn refuse_key(key: str, entry: Entry, method: http.Method) -> Option<http.Response> {
     let access = access_of(key) ?? { return .Some(refuse(401, BAD_KEY)) }
+    if is_app(key) && entry.route != Route.Mcp { return .Some(refuse(403, ONLY_TOOLS)) }
     if !entry.keys { return .Some(refuse(403, NOT_BY_KEY)) }
     if access is .Read && !(method is .Get) && !entry.reads { return .Some(refuse(403, ONLY_READS)) }
     .None
 }
 
-/// Notes that a key was used, unless that was done within the hour.
+/// Whether it's a connected app's.
+fn is_app(key: str) -> bool { key.starts_with("${TOKEN}_") }
+
+/// Whoever shows a key or the token of an app.
+fn holder(key: str) -> Caller needs { std.sys.Clock } { Caller.new(if is_app(key) { .App } else { .Key }, key) }
+
+/// The connection that an app's token is for, inside another query.
+fn Caller.connection(who: Caller) -> sql.Query { sql"(SELECT connection_id FROM connection_tokens WHERE hash = ${who.hash} AND kind = 'access' AND ends_at > ${who.now})" }
+
+/// Notes that a key or a connection was used, unless that was done within the hour.
 fn Caller.used(who: Caller) -> sql.Query {
+    if who.proof is .App { return sql"UPDATE connections SET used_at = ${who.now} WHERE id = ${who.connection()} AND (used_at IS NULL OR used_at < ${who.now - USED_MS})" }
     sql"UPDATE api_keys SET used_at = ${who.now} WHERE hash = ${who.hash} AND (used_at IS NULL OR used_at < ${who.now - USED_MS})"
 }
 

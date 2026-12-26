@@ -1,0 +1,398 @@
+/// Connecting an app to an account, by the way the Model Context Protocol asks for: OAuth 2.1 with PKCE.
+/// No app is known here by name. It either has a page that says who it is, whose address is its client id,
+/// or it registers first, and gets an id that has what it said in it. So nothing is stored for an app
+/// until someone lets it in.
+///
+/// 1. The app sends the person to `/connect`, a screen of the app. That asks `about_app` who wants in.
+/// 2. `answer_app` turns their answer into the address they're sent back to, with a code when it's yes.
+/// 3. The app trades the code at `/api/oauth/token`, and later its refresh token, in `trade`.
+namespace server
+
+const CODE_MS: i64 = 5 * 60 * 1000
+const ACCESS_MS: i64 = 60 * 60 * 1000
+/// How long a connection lasts that nobody uses.
+const REFRESH_MS: i64 = 30 * 24 * 60 * 60 * 1000
+/// How long a refresh token works once more, for an app that asks twice at a time or didn't get the answer.
+const GRACE_MS: i64 = 60 * 1000
+const DAY_MS: i64 = 24 * 60 * 60 * 1000
+
+/// What access tokens start with, where API keys have `bai`.
+const TOKEN: str = "bat"
+const REGISTERED: str = "app_"
+/// Room for what a real app says about itself. An id is in the address, and in a cookie on the way to Google.
+const MAX_REGISTERED: u64 = 1500
+const MAX_QUERY: u64 = 3000
+const MAX_NAME: u64 = 60
+
+const LOST_APP: str = "This app isn't connected any more. Connect it again."
+const ONLY_TOOLS: str = "A connected app can only use the tools at /api/mcp."
+const NO_APP: str = "App not found."
+const TOO_MANY_APPS: str = "An account can have ${invoice.MAX_APPS} connected apps at most. Disconnect one in Settings first."
+const WHO_IS_IT: str = "We couldn't find out which app this is. Go back to the app and try again."
+const NOT_ITS_OWN: str = "This app asked to send you to an address that isn't its own, so we stopped here."
+
+fn Config.tools(c: Config) -> str { "${c.origin}/api/mcp" }
+
+/// What an app is told about where to connect, by the two addresses it looks at first.
+fn Config.resource_metadata(c: Config) -> http.Response {
+    no_store(200, "{\"resource\":\"${c.tools()}\",\"authorization_servers\":[\"${c.origin}\"],\"scopes_supported\":[\"read\",\"write\"],\"bearer_methods_supported\":[\"header\"],\"resource_name\":\"Invoice by Better-Accountant\",\"resource_documentation\":\"${c.origin}/developers\"}")
+}
+
+fn Config.oauth_metadata(c: Config) -> http.Response {
+    let at = c.origin
+    no_store(200, "{\"issuer\":\"$at\",\"authorization_endpoint\":\"$at${invoice.CONNECT}\",\"token_endpoint\":\"$at/api/oauth/token\",\"registration_endpoint\":\"$at/api/oauth/register\",\"revocation_endpoint\":\"$at/api/oauth/revoke\",\"scopes_supported\":[\"read\",\"write\"],\"response_types_supported\":[\"code\"],\"response_modes_supported\":[\"query\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"token_endpoint_auth_methods_supported\":[\"none\",\"client_secret_post\",\"client_secret_basic\"],\"code_challenge_methods_supported\":[\"S256\"],\"client_id_metadata_document_supported\":true,\"authorization_response_iss_parameter_supported\":true,\"service_documentation\":\"$at/developers\"}")
+}
+
+/// Tells an app that isn't let in where to ask.
+fn Config.challenge(c: Config, wrong: bool) -> str {
+    "Bearer ${when_text(wrong, "error=\"invalid_token\", ")}resource_metadata=\"${c.origin}/.well-known/oauth-protected-resource/api/mcp\", scope=\"read write\""
+}
+
+fn when_text(yes: bool, text: str) -> str { if yes { text.clone() } else { "" } }
+
+fn no_store(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json").with_header("Cache-Control", "no-store")
+}
+
+@derive(std.Json)
+struct OauthError { error: str, error_description: str }
+
+fn oauth_error(status: u16, code: str, why: str) -> http.Response { no_store(status, std.json.encode(OauthError { error: code.clone(), error_description: why.clone() })) }
+
+// Who the app is
+
+/// An app, by what it says itself.
+struct Client {
+    name: str
+    redirects: Vec<str>
+    /// The hash of its secret, or "" for one that has none.
+    secret: str = ""
+}
+
+/// What's inside the id of an app that registered. It isn't signed: whoever makes one up says no more than
+/// they could have registered.
+@derive(std.Json)
+struct Registered { n: str, r: Vec<str>, s: str = "" }
+
+/// The page of an app that has one.
+@derive(std.Json)
+struct ClientPage { client_id: str, client_name: str = "", redirect_uris: Vec<str> = [] }
+
+fn Config.client(c: Config, id: str) -> Option<Client> needs { Web } {
+    if id.starts_with(REGISTERED) {
+        let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(id[REGISTERED.len()..]), .UrlNoPad)).ok()?
+        let it = (try std.json.decode_bytes<Registered>(bytes)).ok()?
+        return .Some(Client { name: it.n.clone(), redirects: it.r.clone(), secret: it.s.clone() })
+    }
+    if !is_page(id, c.origin) { return .None }
+    let page = (try std.json.decode<ClientPage>(Web.page(id)?)).ok()?
+    if page.client_id != id { return .None }
+    .Some(Client { name: page.client_name.clone(), redirects: page.redirect_uris.clone() })
+}
+
+/// Whether an id is the address of a page out there that may be fetched. Ours aren't, and neither is
+/// anything that could be inside some network.
+fn is_page(id: str, origin: str) -> bool {
+    let at = plain_url(id) ?? { return false }
+    at.scheme == "https" && is_public(at.host) && at.port is .None && at.path.len() > 1 && at.origin() != origin
+}
+
+/// Whether a host is a name on the internet, rather than an address or a name inside a network.
+fn is_public(host: str) -> bool {
+    let parts = host.split(".")
+    let last = parts[parts.len() - 1]
+    if parts.len() < 2 || last.is_empty() { return false }
+    for c in last.chars() { if c >= '0' && c <= '9' && !last.starts_with("xn--") { return false } }
+    !(std.text.lower(last) == "local" || std.text.lower(last) == "internal" || std.text.lower(last) == "localhost")
+}
+
+/// An address without a login or a fragment, and with nothing in it that browsers read their own way.
+fn plain_url(text: str) -> Option<std.url.Url> {
+    for c in text.chars() { if c <= 32 || c >= 127 || c == '\\' || c == '"' || c == '<' || c == '>' || c == '`' { return .None } }
+    let at = (try std.url.parse(text)).ok()?
+    if at.fragment is .Some(_) || !at.userinfo.is_empty() || text.contains("#") || text.contains("@") { return .None }
+    .Some(at)
+}
+
+fn is_here(at: std.url.Url) -> bool { at.scheme == "http" && (at.host == "localhost" || at.host == "127.0.0.1" || at.host == "[::1]" || at.host == "::1") }
+
+/// Whether people may be sent to an address: a site, or a program on their own computer.
+fn may_return(uri: str) -> bool {
+    let at = plain_url(uri) ?? { return false }
+    is_here(at) || (at.scheme == "https" && is_public(at.host))
+}
+
+/// Whether an address is one that the app named. A program on someone's computer gets whichever port is free.
+fn Client.owns(client: Client, uri: str) -> bool {
+    let at = plain_url(uri) ?? { return false }
+    for known in client.redirects {
+        if known == uri { return true }
+        let one = plain_url(known) ?? { continue }
+        if is_here(one) && is_here(at) && one.host == at.host && one.path == at.path && one.query == at.query { return true }
+    }
+    false
+}
+
+/// What it calls itself, as one short line of text, or else its site.
+fn shown_name(name: str, site: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in name.chars() {
+        // Also the ones that turn text around or can't be seen.
+        if c < 32 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { continue }
+        if count == MAX_NAME {
+            out.push("…")
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    let short = out.trim()
+    if !short.is_empty() { short } else if site.is_empty() { "An app" } else { site.clone() }
+}
+
+/// What an app says when it registers. What isn't used is ignored.
+@derive(std.Json)
+struct NewClient { redirect_uris: Vec<str> = [], client_name: str = "", token_endpoint_auth_method: str = "none" }
+
+/// The answer to that.
+@derive(std.Json)
+struct MadeClient {
+    client_id: str
+    client_name: str
+    redirect_uris: Vec<str>
+    token_endpoint_auth_method: str
+    grant_types: Vec<str>
+    response_types: Vec<str>
+}
+
+fn register_app(req: http.Request) -> http.Response needs { std.sys.Random } fails { std.os.Errno } {
+    let new = (try std.json.decode_bytes<NewClient>(req.body_bytes())).ok() ?? { return oauth_error(400, "invalid_client_metadata", "This isn't a client's metadata in JSON.") }
+    // It may name others that only work elsewhere.
+    let redirects: Vec<str> = [uri.clone() for uri in new.redirect_uris if may_return(uri)]
+    if redirects.is_empty() { return oauth_error(400, "invalid_redirect_uri", "A redirect_uri has to start with https://, or with http:// for localhost.") }
+    let keeps = new.token_endpoint_auth_method == "client_secret_post" || new.token_endpoint_auth_method == "client_secret_basic"
+    let secret = if keeps { std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?) } else { "" }
+    let name = shown_name(new.client_name, "")
+    let inside = std.json.encode(Registered { n: name.clone(), r: redirects.clone(), s: if keeps { hash_token(secret) } else { "" } })
+    if inside.len() > MAX_REGISTERED { return oauth_error(400, "invalid_client_metadata", "The redirect_uris are too long together.") }
+    let made = std.json.encode(MadeClient {
+        client_id: "$REGISTERED${std.enc.base64_str(std.bytes.of_str(inside), .UrlNoPad)}"
+        client_name: move name
+        redirect_uris: move redirects
+        token_endpoint_auth_method: if keeps { new.token_endpoint_auth_method.clone() } else { "none" }
+        grant_types: ["authorization_code", "refresh_token"]
+        response_types: ["code"]
+    })
+    // Without a secret these can't be there at all: apps refuse an answer that says `null`.
+    no_store(201, if keeps { "${made[..made.len() - 1]},\"client_secret\":\"$secret\",\"client_secret_expires_at\":0}" } else { made })
+}
+
+// What it asks
+
+/// What an app asks for, once it's been checked.
+struct Wish { client: str, name: str, redirect: str, site: str, state: str, challenge: str, writes: bool }
+
+/// Checks the query that an app sent someone with. What's wrong is told to them, and they aren't sent on:
+/// anyone can make up an app, so that would let a link of ours lead anywhere.
+fn Config.read_wish(c: Config, query: str) -> Wish needs { Web } fails { http.Answered } {
+    if query.len() > MAX_QUERY { fail http.Answered { answer: refuse(422, WHO_IS_IT) } }
+    let form = http.Form.parse(query)
+    let id = field_of(form, "client_id")
+    let client = c.client(id) ?? fail http.Answered { answer: refuse(422, WHO_IS_IT) }
+    let redirect = field_of(form, "redirect_uri")
+    if !may_return(redirect) || !client.owns(redirect) { fail http.Answered { answer: refuse(422, NOT_ITS_OWN) } }
+    let at = plain_url(redirect) ?? fail http.Answered { answer: refuse(422, NOT_ITS_OWN) }
+    let challenge = field_of(form, "code_challenge")
+    let scope = field_of(form, "scope")
+    let problem: str = if field_of(form, "response_type") != "code" {
+        "response_type has to be code"
+    } else if challenge.len() != 43 || field_of(form, "code_challenge_method") != "S256" {
+        "it needs a code_challenge with S256"
+    } else if !c.is_tools(field_of(form, "resource")) {
+        "resource has to be ${c.tools()}"
+    } else {
+        ""
+    }
+    if !problem.is_empty() { fail http.Answered { answer: refuse(422, "This app connects in a way that doesn't work here: $problem.") } }
+    let site = if is_here(at) { "" } else if at.port is .Some(port) && port != 443 { "${std.text.lower(at.host)}:$port" } else { std.text.lower(at.host) }
+    let scopes = scope.split(" ")
+    Wish {
+        client: move id
+        name: shown_name(client.name, site)
+        redirect: move redirect
+        site: move site
+        state: field_of(form, "state")
+        challenge: move challenge
+        // An app that doesn't say gets to ask for everything there is.
+        writes: std.slice.any(scopes, { s => s == "write" }) || !std.slice.any(scopes, { s => s == "read" })
+    }
+}
+
+fn field_of(form: Vec<(str, str)>, name: str) -> str { http.Form.get_cloned(form, name) ?? "" }
+
+/// Whether a token is asked for this server's tools, or for nothing in particular.
+fn Config.is_tools(c: Config, resource: str) -> bool {
+    let at = if resource.ends_with("/") { resource[..resource.len() - 1].clone() } else { resource.clone() }
+    at.is_empty() || at == c.tools() || at == c.origin
+}
+
+fn Config.about_app(c: Config, who: Caller, query: str) -> http.Response needs { sql.Db, Web } fails { http.Answered, sql.Error } {
+    let user = find_user(who)? ?? { return refuse(401, LOG_IN) }
+    let wish = c.read_wish(query)?
+    json(200, invoice.AppAsk { name: wish.name.clone(), site: wish.site.clone(), writes: wish.writes, email: user.email.clone(), syncs: user.syncs != 0 })
+}
+
+/// Where the app gets its answer.
+fn Config.back_to(c: Config, wish: Wish, key: str, value: str) -> str {
+    let q: str = ""
+    push_field(mut q, key, value)
+    if !wish.state.is_empty() { push_field(mut q, "state", wish.state) }
+    // So that an app that talks to several servers can tell who answered.
+    push_field(mut q, "iss", c.origin)
+    "${wish.redirect}${if wish.redirect.contains("?") { "&" } else { "?" }}$q"
+}
+
+fn Config.answer_app(c: Config, who: Caller, said: invoice.AppAnswer) -> http.Response needs { sql.Db, Web, std.sys.Random } fails { http.Answered, sql.Error, std.os.Errno } {
+    need_user(find_user(who)?)?
+    let wish = c.read_wish(said.query)?
+    let access = said.access ?? { return json(200, invoice.AppReply { to: c.back_to(wish, "error", "access_denied") }) }
+    if access is .Write && !wish.writes { return refuse(422, "This app only asked to read.") }
+    let code = "bac_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    if !connect_app(who, wish, access, code)?.known()? { return refuse(403, TOO_MANY_APPS) }
+    json(200, invoice.AppReply { to: c.back_to(wish, "code", code) })
+}
+
+/// Lets an app in, once it trades `code`. False when the account has the most apps it may.
+fn connect_app(who: Caller, wish: Wish, access: invoice.Access, code: str) -> Asked<bool> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = new_id()?
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    // What's over goes first, anyone's.
+    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE ends_at < ${who.now}")
+    let _ = b.exec(sql"DELETE FROM connections WHERE NOT EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id)")
+    let made = b.exec(sql"INSERT INTO connections(id, user_id, client, name, site, access, created_at)
+        SELECT $id, id, ${wish.client}, ${wish.name}, ${wish.site}, ${access.name()}, ${who.now} FROM users
+        WHERE id = ${who.id()} AND (SELECT count(*) FROM connections WHERE user_id = ${who.id()}) < ${invoice.MAX_APPS.to_i64()}")
+    let _ = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at, redirect, challenge)
+        SELECT ${hash_token(code)}, id, 'code', ${who.now + CODE_MS}, ${wish.redirect}, ${wish.challenge} FROM connections WHERE id = $id")
+    // What it makes has to have somewhere to go. The screen says so.
+    if access is .Write { let _ = b.exec(sql"UPDATE users SET syncs = 1 WHERE id = ${who.id()} AND EXISTS (SELECT 1 FROM connections WHERE id = $id)") }
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(made)? > 0 }
+}
+
+// What it shows
+
+/// What was traded, and the connection it's for.
+@derive(sql.Row)
+struct Traded { connection_id: str, redirect: str, challenge: str }
+
+@derive(sql.Row)
+struct Granted { client: str, access: str }
+
+@derive(std.Json)
+struct Tokens { access_token: str, token_type: str, expires_in: i64, refresh_token: str, scope: str }
+
+/// Trades a code, or a refresh token, for a new pair of tokens.
+fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    let first = field_of(form, "grant_type") == "authorization_code"
+    if !first && field_of(form, "grant_type") != "refresh_token" { return oauth_error(400, "unsupported_grant_type", "grant_type has to be authorization_code or refresh_token.") }
+    if !c.is_tools(field_of(form, "resource")) { return oauth_error(400, "invalid_target", "resource has to be ${c.tools()}.") }
+    let (client, secret) = login_of(req) ?? (field_of(form, "client_id"), field_of(form, "client_secret"))
+    if !knows_secret(client, secret) { return oauth_error(401, "invalid_client", "The client_id or client_secret is wrong.") }
+    let (kind, shown): (str, str) = if first { ("code", field_of(form, "code")) } else { ("refresh", field_of(form, "refresh_token")) }
+    let hash = hash_token(shown)
+    let now = now_ms()
+    // Whoever takes it first has it, so a code is never traded twice, whatever the time is elsewhere.
+    let gone = oauth_error(400, "invalid_grant", if first { "This code doesn't work. It may have been used, or be too old." } else { LOST_APP })
+    let took = sql"UPDATE connection_tokens SET spent_at = COALESCE(spent_at, $now)
+        WHERE hash = $hash AND kind = $kind AND ends_at > $now AND (spent_at IS NULL OR (kind = 'refresh' AND spent_at > ${now - GRACE_MS}))
+        RETURNING connection_id, redirect, challenge".returning_opt<Traded>()?
+    let .Some(was) = took else {
+        // Someone has a copy of it, and there's no telling who. The connection ends for both.
+        let _ = sql"DELETE FROM connections WHERE id = (SELECT connection_id FROM connection_tokens WHERE hash = $hash AND kind = $kind)".exec()?
+        return gone
+    }
+    if first && (was.redirect != field_of(form, "redirect_uri") || was.challenge != challenge_of(field_of(form, "code_verifier"))) { return gone }
+
+    let held = sql"SELECT client, access FROM connections WHERE id = ${was.connection_id}".query_opt<Granted>()? ?? { return gone }
+    if held.client != client { return gone }
+    let access = "${TOKEN}_${held.access}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let refresh = "bar_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let b = sql.batch()
+    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE connection_id = ${was.connection_id} AND (ends_at < $now OR spent_at < ${now - DAY_MS})")
+    // It may have been disconnected just now.
+    let made = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at) SELECT ${hash_token(access)}, id, 'access', ${now + ACCESS_MS} FROM connections WHERE id = ${was.connection_id}")
+    let _ = b.exec(sql"INSERT INTO connection_tokens(hash, connection_id, kind, ends_at) SELECT ${hash_token(refresh)}, id, 'refresh', ${now + REFRESH_MS} FROM connections WHERE id = ${was.connection_id}")
+    let out = b.run()?
+    if out.exec(made)? == 0 { return gone }
+    no_store(200, std.json.encode(Tokens {
+        access_token: move access
+        token_type: "Bearer"
+        expires_in: ACCESS_MS / 1000
+        refresh_token: move refresh
+        scope: if held.access == "write" { "read write" } else { "read" }
+    }))
+}
+
+fn challenge_of(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) }
+
+/// The id and secret of an app that sends them as a header.
+fn login_of(req: http.Request) -> Option<(str, str)> {
+    let header = req.header("authorization")?
+    if header.len() < 6 || std.text.lower(header[..6]) != "basic " { return .None }
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(header[6..].trim()), .Standard)).ok()?
+    let parts = std.text.from_utf8_lossy(bytes).splitn(":", 2)
+    if parts.len() != 2 { return .None }
+    let id: str = ""
+    let secret: str = ""
+    if (try std.url.decode_component(parts[0], mut id)).is_err() || (try std.url.decode_component(parts[1], mut secret)).is_err() { return .None }
+    .Some((move id, move secret))
+}
+
+/// Whether an app that was given a secret has it. The others prove themselves with the code's verifier only.
+fn knows_secret(id: str, secret: str) -> bool {
+    if id.is_empty() { return false }
+    if !id.starts_with(REGISTERED) { return true }
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(id[REGISTERED.len()..]), .UrlNoPad)).ok() ?? { return false }
+    let it = (try std.json.decode_bytes<Registered>(bytes)).ok() ?? { return false }
+    it.s.is_empty() || std.crypto.ct_eq(std.bytes.of_str(it.s), std.bytes.of_str(hash_token(secret)))
+}
+
+/// Ends the connection of a token, for an app that's done with it. Any answer but yes would tell whether it
+/// was one.
+fn give_up_token(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let token = field_of(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())), "token")
+    let _ = sql"DELETE FROM connections WHERE id = (SELECT connection_id FROM connection_tokens WHERE hash = ${hash_token(token)})".exec()?
+    no_store(200, "{}")
+}
+
+// What its owner sees
+
+@derive(sql.Row)
+struct ConnectionRow { id: str, name: str, site: str, access: str, created_at: i64, used_at: Option<i64> }
+
+fn list_apps(who: Caller) -> Asked<Vec<invoice.ConnectedApp>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    // One that never came for its tokens isn't connected.
+    let rows = b.query_all<ConnectionRow>(sql"SELECT id, name, site, access, created_at, used_at FROM connections
+        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind = 'refresh' AND ends_at > ${who.now})
+        ORDER BY created_at DESC, id")
+    let out = b.run()?
+    let found: Vec<invoice.ConnectedApp> = []
+    for row in out.rows(rows)? {
+        found.push(invoice.ConnectedApp { id: row.id.clone(), name: row.name.clone(), site: row.site.clone(), access: invoice.Access.parse(row.access) ?? .Read, created_at: row.created_at, used_at: row.used_at })
+    }
+    Asked { user: out.opt(user)?, found: move found }
+}
+
+fn disconnect_app(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let gone = b.exec(sql"DELETE FROM connections WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+}

@@ -135,13 +135,18 @@ function isOurs(headers, body, secret) {
 
 ## Connect an AI
 
-An AI can work with your invoices through the [Model Context Protocol](https://modelcontextprotocol.io). The address is `{origin}/api/mcp`, and it takes the same key as the rest. In Claude Code:
+An AI can work with your invoices through the [Model Context Protocol](https://modelcontextprotocol.io). The address is `{origin}/api/mcp`.
+
+Most AI apps have a place in their settings to add a connector or a remote MCP server (Streamable HTTP). Give it that address, with nothing else. The app sends you here, where you choose whether it may only read or also write. Connected apps are under [Settings](/settings/apps), where you can disconnect them.
+
+An app that you write yourself, or one without a screen, can send an API key instead:
 
 ```sh
-claude mcp add --transport http invoice {origin}/api/mcp --header "Authorization: Bearer $KEY"
+curl {origin}/api/mcp -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -H "MCP-Protocol-Version: 2025-11-25" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-In another program, add a remote server (Streamable HTTP) with that address and an `Authorization` header. One that can only log in with OAuth can't connect yet.
+If you make an AI app: connecting is OAuth 2.1 with PKCE, as the protocol describes it, and starts from the `WWW-Authenticate` header of a request without a token. An app says who it is with a [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) or registers itself. There's nothing to ask us for first. Access lasts an hour, and renews for as long as it's used within 30 days.
 
 | Tool | What it does |
 | --- | --- |

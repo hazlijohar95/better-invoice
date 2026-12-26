@@ -21,6 +21,7 @@ enum Ask {
     /// Carried out in order as one transaction, in one round trip.
     Sql { queries: Vec<Statement> }
     Google { url: str, form: str, token: str }
+    Page { url: str }
     /// Keeps the file that came with the request.
     Store { name: str, size: i64, head: u64 }
     Drop { names: Vec<str> }
@@ -50,7 +51,7 @@ struct SqlResult {
 }
 
 @derive(std.Json)
-struct GoogleAnswer { body: Option<str> = .None }
+struct PageAnswer { body: Option<str> = .None }
 
 /// The file's first bytes in base64, or none when it wasn't kept.
 @derive(std.Json)
@@ -131,9 +132,13 @@ pub layer Neon: sql.Db needs { Host } {
     fn rollback(tx_id: u64) fails { sql.Error } { fail sql.Error.Usage }
 }
 
-pub layer Fetch: server.Google needs { Host } {
-    fn ask(url: str, form: str, token: str) -> Option<str> {
-        let answer = std.json.decode_bytes<GoogleAnswer>(ask(.Google { url: url.clone(), form: form.clone(), token: token.clone() })) ?? { return .None }
+pub layer Fetch: server.Web needs { Host } {
+    fn google(url: str, form: str, token: str) -> Option<str> {
+        let answer = std.json.decode_bytes<PageAnswer>(ask(.Google { url: url.clone(), form: form.clone(), token: token.clone() })) ?? { return .None }
+        answer.body.clone()
+    }
+    fn page(url: str) -> Option<str> {
+        let answer = std.json.decode_bytes<PageAnswer>(ask(.Page { url: url.clone() })) ?? { return .None }
         answer.body.clone()
     }
 }

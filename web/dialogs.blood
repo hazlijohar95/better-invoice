@@ -22,6 +22,8 @@ pub enum Dialog {
     DropDraft(str)
     /// Deleting the API key with this id.
     DropKey(str)
+    /// Disconnecting the app with this id.
+    DropApp(str)
     /// Deleting the webhook with this id.
     DropWebhook(str)
     /// Logging out, which deletes the account's drafts.
@@ -253,6 +255,11 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .DropKey(id) => {
             let ask = delete_key(id)
+            app.prompt.busy = true
+            app.commands.push(move ask)
+        }
+        .DropApp(id) => {
+            let ask = drop_app(id)
             app.prompt.busy = true
             app.commands.push(move ask)
         }

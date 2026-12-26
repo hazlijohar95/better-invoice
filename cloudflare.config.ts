@@ -33,8 +33,9 @@ export default defineConfig({
 		},
 		assets: {
 			notFoundHandling: "404-page",
-			// Without this a sign-in, which is a page load, would get the 404 page.
-			runWorkerFirst: ["/api/*"],
+			// Without this a sign-in, which is a page load, would get the 404 page. The others are where
+			// apps look for how to connect.
+			runWorkerFirst: ["/api/*", "/.well-known/oauth-*"],
 		},
 		observability: { enabled: true },
 	},

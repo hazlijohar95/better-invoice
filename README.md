@@ -13,7 +13,7 @@ You need Blood 0.0.21 or later, Node, pnpm and a wasm linker: `rust-lld` from ru
 ```sh
 pnpm install
 cp .env.example .env    # then fill it in
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql -f migrations/0009_webhooks.sql -f migrations/0010_links.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/0001_start.sql -f migrations/0002_pictures.sql -f migrations/0003_fill_pictures.sql -f migrations/0004_documents.sql -f migrations/0005_document_details.sql -f migrations/0006_events.sql -f migrations/0007_fill_events.sql -f migrations/0008_api_keys.sql -f migrations/0009_webhooks.sql -f migrations/0010_links.sql -f migrations/0011_connected_apps.sql
 pnpm start              # http://localhost:3000
 ```
 
@@ -45,7 +45,7 @@ Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 d
 | --- | --- |
 | `core` | The invoice: its JSON, validation, decimal totals, currencies, numbering, dashboard figures. Also what the browser and the API send each other |
 | `paper` | Lays an invoice out on pages, and writes them as SVG or PDF. Reads and subsets the fonts |
-| `server` | The JSON API: accounts, Google sign-in, API keys, invoices, images, documents, webhooks, the MCP server for AI |
+| `server` | The JSON API: accounts, Google sign-in, API keys, connected apps, invoices, images, documents, webhooks, the MCP server for AI |
 | `edge` | Builds `server` to wasm, with Postgres, fetch, the clock and randomness supplied by the Worker |
 | `worker` | The TypeScript that Cloudflare runs. It passes requests to the wasm and carries out what it asks for |
 | `site` | Writes the landing page and its sample invoices, blog, app page, 404 page and sitemap into `public/` at build time |
@@ -137,6 +137,8 @@ Each change to an invoice is noted in `changes`, in the same transaction as the 
 A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
 
 An AI connects to `POST /api/mcp`, a Model Context Protocol server in `server/mcp.blood`, with the same keys. It keeps nothing between requests, and speaks version 2026-07-28 and the two before it. Its tools run the same functions as the API's routes, so every rule holds there too. `Tool.writes` says which ones a read key isn't offered. What a client may send is described twice, in the tool's schema and in the struct it's decoded to, so change both.
+
+An AI app gets in with a key, or by asking the account's owner at `/connect`, which is OAuth 2.1 in `server/connect.blood`. No app is known by name. One that has a page about itself uses that page's address as its id, and the Worker fetches it. One that registers gets an id that holds what it said, so nothing is stored for an app until someone allows it. The screen shows the site that people are sent back to, because an app chooses its own name. The tokens are good for `/api/mcp` only. A refresh token is replaced each time it's used, and using an old one ends the connection. The screen's list of what an app may do is in `web/connect.blood`: change it when the tools change.
 
 What happens to an invoice is sent to `POST /api/invoices/{id}/events`:
 

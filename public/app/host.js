@@ -96,6 +96,8 @@ const commands = {
     send("go", { key })
     root.querySelector("main").scrollTo(0, 0)
   },
+  // To an app that asked something, with the answer.
+  leave: ({ key }) => location.replace(key),
   address: ({ key }) => history.pushState(null, "", key),
   replace: ({ key }) => history.replaceState(null, "", key),
   top: () => root.querySelector("main").scrollTo(0, 0),
@@ -154,6 +156,10 @@ async function request({ key, value }) {
   })
   const text = await (await checked(response)).text()
   if (key === "GET /api/keys") return JSON.stringify(JSON.parse(text).map((k) => ({ ...k, createdDay: dayOf(k.createdAt), usedDay: k.usedAt ? dayOf(k.usedAt) : "" })))
+  if (key === "GET /api/apps") {
+    const { address, apps } = JSON.parse(text)
+    return JSON.stringify({ address, apps: apps.map((a) => ({ ...a, createdDay: dayOf(a.createdAt), usedDay: a.usedAt ? dayOf(a.usedAt) : "" })) })
+  }
   if (key === "GET /api/webhooks") return JSON.stringify(JSON.parse(text).map((w) => ({ ...w, createdDay: dayOf(w.createdAt), sentDay: w.sentAt ? dayOf(w.sentAt) : "" })))
   if (!text || !path.startsWith("/api/invoices")) return text
   const found = JSON.parse(text)

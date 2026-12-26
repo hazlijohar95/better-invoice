@@ -42,10 +42,22 @@ let posts
 let replies
 
 async function outside(request) {
+  if (new URL(request.url).hostname === "ai.test") return aiPage(request)
   if (new URL(request.url).hostname !== "shop.test") return neon(request)
   posts.push({ headers: Object.fromEntries(request.headers), body: await request.text() })
   const status = replies.shift() ?? 200
   return new Response(null, { status, headers: status === 302 ? { Location: "https://shop.test/other" } : {} })
+}
+
+/** The page of an app that says who it is, and three that can't be used. */
+function aiPage(request) {
+  assert.equal(request.headers.get("cookie"), null)
+  const { pathname } = new URL(request.url)
+  const page = { client_id: `https://ai.test${pathname}`, client_name: "Some AI", redirect_uris: ["https://ai.test/back"] }
+  if (pathname === "/moved.json") return Response.redirect("https://ai.test/client.json", 302)
+  if (pathname === "/gone.json") return Response.json(page, { status: 404 })
+  if (pathname === "/large.json") return Response.json({ ...page, more: "a".repeat(70_000) })
+  return Response.json(page)
 }
 
 const asSent = new Proxy({}, { get: () => (value) => value, has: () => true })
@@ -464,4 +476,52 @@ test("a shared invoice is there for anyone with its link, until its owner stops 
   assert.ok(!text.includes("secret"))
   assert.equal((await api("ada", "DELETE", "/invoices/a/link")).status, 200)
   assert.equal((await worker.dispatchFetch(`${SITE}/api/shared/${link}`)).status, 404)
+})
+
+test("an app is let in, renews its access and is disconnected", async () => {
+  const site = (path, init) => worker.dispatchFetch(`${SITE}${path}`, init)
+  const refused = await site("/api/mcp", { method: "POST", body: "{}" })
+  assert.equal(refused.status, 401)
+  const about = /resource_metadata="([^"]+)"/.exec(refused.headers.get("www-authenticate"))[1]
+  const { resource, authorization_servers } = await (await site(new URL(about).pathname)).json()
+  assert.deepEqual([resource, ...authorization_servers], [`${SITE}/api/mcp`, SITE])
+  const server = await (await site("/.well-known/oauth-authorization-server")).json()
+  assert.equal(server.issuer, SITE)
+
+  const verifier = "v".repeat(50)
+  const query = (page, more) =>
+    new URLSearchParams({ response_type: "code", client_id: `https://ai.test/${page}.json`, redirect_uri: "https://ai.test/back", state: "s", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", resource, ...more }).toString()
+  for (const page of ["moved", "gone", "large"]) assert.equal((await api("ada", "GET", `/connect?${query(page)}`)).status, 422)
+  assert.equal((await (await api("ada", "GET", `/connect?${query("client")}`)).json()).name, "Some AI")
+
+  const { to } = await (await api("ada", "POST", "/connect", { query: query("client"), access: "write" })).json()
+  const back = new URL(to)
+  assert.deepEqual([back.origin + back.pathname, back.searchParams.get("state"), back.searchParams.get("iss")], ["https://ai.test/back", "s", SITE])
+  // From another site, without a cookie.
+  const ask = (form) => site(new URL(server.token_endpoint).pathname, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://ai.test" }, body: new URLSearchParams({ client_id: "https://ai.test/client.json", ...form }).toString() })
+  const code = { grant_type: "authorization_code", code: back.searchParams.get("code"), redirect_uri: "https://ai.test/back", code_verifier: verifier }
+  const first = await (await ask(code)).json()
+  assert.equal(first.token_type, "Bearer")
+  const list = (token) => site("/api/mcp", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 8)
+  const second = await (await ask({ grant_type: "refresh_token", refresh_token: first.refresh_token })).json()
+  assert.equal((await list(second.access_token)).status, 200)
+
+  const { apps } = await (await api("ada", "GET", "/apps")).json()
+  assert.deepEqual(apps.map((a) => [a.name, a.site, a.access]), [["Some AI", "ai.test", "write"]])
+  assert.equal((await api("ada", "DELETE", `/apps/${apps[0].id}`)).status, 204)
+  assert.equal((await list(second.access_token)).status, 401)
+  assert.equal((await ask({ grant_type: "refresh_token", refresh_token: second.refresh_token })).status, 400)
+  assert.equal((await db.query("SELECT * FROM connection_tokens")).rows.length, 0)
+})
+
+test("a code that's traded twice at once ends the connection", async () => {
+  const verifier = "v".repeat(50)
+  const query = new URLSearchParams({ response_type: "code", client_id: "https://ai.test/client.json", redirect_uri: "https://ai.test/back", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" }).toString()
+  const { to } = await (await api("ada", "POST", "/connect", { query, access: "read" })).json()
+  const body = new URLSearchParams({ grant_type: "authorization_code", client_id: "https://ai.test/client.json", redirect_uri: "https://ai.test/back", code: new URL(to).searchParams.get("code"), code_verifier: verifier }).toString()
+  const trade = async () => { const r = await worker.dispatchFetch(`${SITE}/api/oauth/token`, { method: "POST", body }); await r.text(); return r.status }
+  const answers = await Promise.all([trade(), trade(), trade()])
+  assert.ok(answers.filter((status) => status === 200).length <= 1)
+  assert.equal((await db.query("SELECT * FROM connections")).rows.length, 0)
 })

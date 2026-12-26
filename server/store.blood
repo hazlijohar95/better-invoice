@@ -56,9 +56,9 @@ fn end_session(token: str) needs { sql.Db } fails { sql.Error } {
 
 /// What a caller shows to say who they are.
 @derive(Copy, Eq)
-enum Proof { Session, Key }
+enum Proof { Session, Key, App }
 
-/// Whoever holds a session's token or an API key.
+/// Whoever holds a session's token, an API key or the token of a connected app.
 struct Caller { proof: Proof, hash: str, now: i64 }
 
 fn Caller.new(proof: Proof, token: str) -> Caller needs { std.sys.Clock } { Caller { proof, hash: hash_token(token), now: now_ms() } }
@@ -68,6 +68,7 @@ fn Caller.id(who: Caller) -> sql.Query {
     match who.proof {
         .Session => sql"(SELECT user_id FROM sessions WHERE token_hash = ${who.hash} AND expires_at > ${who.now})"
         .Key => sql"(SELECT user_id FROM api_keys WHERE hash = ${who.hash})"
+        .App => sql"(SELECT user_id FROM connections WHERE id = ${who.connection()})"
     }
 }
 
@@ -75,7 +76,7 @@ fn Caller.user(who: Caller) -> sql.Query { sql"SELECT id, email, name, syncs FRO
 
 /// Queues finding out who asks, which goes with every query on their data.
 fn Caller.ask(who: Caller, mut b: sql.Batch) -> sql.OptSlot<User> {
-    if who.proof is .Key { let _ = b.exec(who.used()) }
+    if !(who.proof is .Session) { let _ = b.exec(who.used()) }
     b.query_opt<User>(who.user())
 }
 

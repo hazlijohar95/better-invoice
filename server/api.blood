@@ -58,14 +58,25 @@ enum Route {
     SetText
     FindDocuments
     Mcp
+    ToolsMetadata
+    OauthMetadata
+    RegisterApp
+    Token
+    GiveUpToken
+    AboutApp
+    AnswerApp
+    Apps
+    DisconnectApp
 }
 
 /// `keys` says whether an API key will do. Everything about the account itself takes a person who's
 /// logged in: a key that leaks mustn't be able to make another, or to delete everything. `reads` is for
 /// a request that only reads, though it isn't a GET.
-struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false }
+/// `open` is for what programs ask before they have any key, from wherever they run. Such a route never looks
+/// at who is logged in.
+struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 42] = [
+const ROUTES: [Entry; 52] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -110,18 +121,30 @@ const ROUTES: [Entry; 42] = [
     Entry { method: .Put, path: "/api/documents/{id}/text", route: .SetText, keys: true },
     // Its tools say for themselves which of them a key that only reads may use.
     Entry { method: .Post, path: "/api/mcp", route: .Mcp, keys: true, reads: true },
+    // Apps look for these two at fixed addresses, the first also without the path of what it's about.
+    Entry { method: .Get, path: "/.well-known/oauth-protected-resource", route: .ToolsMetadata, open: true },
+    Entry { method: .Get, path: "/.well-known/oauth-protected-resource/api/mcp", route: .ToolsMetadata, open: true },
+    Entry { method: .Get, path: "/.well-known/oauth-authorization-server", route: .OauthMetadata, open: true },
+    Entry { method: .Post, path: "/api/oauth/register", route: .RegisterApp, open: true },
+    Entry { method: .Post, path: "/api/oauth/token", route: .Token, open: true },
+    Entry { method: .Post, path: "/api/oauth/revoke", route: .GiveUpToken, open: true },
+    Entry { method: .Get, path: "/api/connect", route: .AboutApp },
+    Entry { method: .Post, path: "/api/connect", route: .AnswerApp },
+    Entry { method: .Get, path: "/api/apps", route: .Apps },
+    Entry { method: .Delete, path: "/api/apps/{id}", route: .DisconnectApp },
 ]
 
-pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer App(move config: Config): http.App needs { sql.Db, Web, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() { b.add(ROUTES[i].method, ROUTES[i].path, i.to_u32())? }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         let out = if http.unmatched_response(req) is .Some(refusal) { refusal } else { answer(config, req) }
-        if out.status == 401 {
-            if req.bearer() is .Some(_) { out = refuse(401, BAD_KEY) }
-            out = out.with_header("WWW-Authenticate", "Bearer")
+        if out.status == 401 && !ROUTES[req.route_id().to_u64()].open {
+            if req.bearer() is .Some(key) { out = refuse(401, if is_app(key) { LOST_APP } else { BAD_KEY }) }
+            let tools = ROUTES[req.route_id().to_u64()].route == Route.Mcp
+            out = out.with_header("WWW-Authenticate", if tools { config.challenge(req.bearer() is .Some(_)) } else { "Bearer" })
         }
         out.with_header("X-Content-Type-Options", "nosniff")
             .with_header("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -130,7 +153,7 @@ pub layer App(move config: Config): http.App needs { sql.Db, Google, Files, Webh
 
 /// Runs the route and turns a failure into its reply. What went wrong inside goes to the log, not
 /// to the browser.
-fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Web, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         run(config, req, ROUTES[req.route_id.to_u64()])?
     } catch {
@@ -148,8 +171,10 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, Go
 
 fn refuse(status: u16, message: str) -> http.Response { http.Response.error_json(status, "$status", message) }
 
-fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs { sql.Db, Google, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
-    if req.bearer() is .Some(key) {
+fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs { sql.Db, Web, Files, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if entry.open {
+        // Nothing of the browser's counts here.
+    } else if req.bearer() is .Some(key) {
         if refuse_key(key, entry, req.method()) is .Some(refusal) { return refusal }
     } else if !(req.method() is .Get) && !same_site(req) {
         return refuse(403, "This request came from another site.")
@@ -307,6 +332,21 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .SetText => take_text(req, id)?
         .FindDocuments => give_found(req)?
         .Mcp => answer_mcp(req, today)?
+        .ToolsMetadata => config.resource_metadata()
+        .OauthMetadata => config.oauth_metadata()
+        .RegisterApp => register_app(req)?
+        .Token => config.trade(req)?
+        .GiveUpToken => give_up_token(req)?
+        .AboutApp => config.about_app(caller(req)?, std.text.from_utf8_lossy(req.query()))?
+        .AnswerApp => config.answer_app(caller(req)?, req.json<invoice.AppAnswer>()?)?
+        .Apps => {
+            let found = list_apps(caller(req)?)?.known()?
+            json(200, invoice.ConnectedApps { address: config.tools(), apps: move found })
+        }
+        .DisconnectApp => {
+            let found = disconnect_app(caller(req)?, id)?.known()?
+            if found { http.Response.no_content() } else { refuse(404, NO_APP) }
+        }
     }
 }
 
@@ -423,7 +463,7 @@ const LOG_IN: str = "Please log in first."
 
 /// What a request shows for itself. With a key, a cookie that came along doesn't count.
 fn proof(req: http.Request) -> Option<Caller> needs { std.sys.Clock } {
-    if req.bearer() is .Some(key) { return .Some(Caller.new(.Key, key)) }
+    if req.bearer() is .Some(key) { return .Some(holder(key)) }
     .Some(Caller.new(.Session, cookie(req, SESSION_COOKIE)?))
 }
 
@@ -483,7 +523,7 @@ fn begin_sign_in(config: Config, req: http.Request) -> http.Response needs { std
     redirect(config.google_url(trip)).with_added_header("Set-Cookie", set_cookie(config, TRIP_COOKIE, trip.cookie(), TRIP_SECONDS))
 }
 
-fn finish_sign_in(config: Config, req: http.Request) -> http.Response needs { sql.Db, Google, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+fn finish_sign_in(config: Config, req: http.Request) -> http.Response needs { sql.Db, Web, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
     let state = query_value(req, "state")
     let code = query_value(req, "code")
     let trip = Trip.read(cookie(req, TRIP_COOKIE) ?? "")

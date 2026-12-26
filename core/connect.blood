@@ -1,0 +1,51 @@
+/// Connecting an app, such as an AI, to an account: what its owner is asked, and what they see of it later.
+namespace invoice
+
+/// Where an app sends people to ask. What it asks for is in the query.
+pub const CONNECT: str = "/connect"
+
+/// The most apps an account may have connected.
+pub const MAX_APPS: u64 = 50
+
+/// An app that asks, and whose account it would get into.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AppAsk {
+    /// What it calls itself. Any app can take any name, so it's never shown without `site`.
+    pub name: str
+    /// The site that gets the access, or "" for a program on the person's own computer.
+    pub site: str
+    /// Whether it would also change things. It can always be allowed less.
+    pub writes: bool
+    pub email: str
+    pub syncs: bool
+}
+
+/// The person's answer, with the query they were asked by. No access is a refusal.
+@derive(std.Json)
+pub struct AppAnswer { pub query: str, pub access: Option<Access> = .None }
+
+/// Where the browser goes with it.
+@derive(std.Json)
+pub struct AppReply { pub to: str }
+
+/// An app that's connected.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ConnectedApp {
+    pub id: str
+    pub name: str
+    /// As in `AppAsk`.
+    pub site: str
+    pub access: Access
+    pub created_at: i64
+    /// To within an hour, or none when it hasn't been used.
+    pub used_at: Option<i64> = .None
+    /// The same two as `YYYY-MM-DD` where the reader is, which only the browser knows.
+    pub created_day: str = ""
+    pub used_day: str = ""
+}
+
+/// Those of an account, and the address that an app has to be given.
+@derive(std.Json)
+pub struct ConnectedApps { pub address: str = "", pub apps: Vec<ConnectedApp> = [] }
