@@ -41,7 +41,7 @@ fn App.about_adjustment(app: App, place: Place) -> str {
 
 fn App.adjustment_view(app: App) -> str {
     let .Some(form) = app.adjusting.form else {
-        if app.route is .Adjustment(_) && app.library.books_settled() { return empty("file-ban", "Adjustment not found", "It may have been deleted, or it's in another account or browser.", "<a class=\"button secondary\" href=\"/books\">Go to your books</a>") }
+        if app.route is .Adjustment(_) && app.library.books_settled() { return empty("Adjustment not found", "It may have been deleted, or it's in another account or browser.", "<a class=\"button secondary\" href=\"/books\">Go to your books</a>") }
         return "<div class=\"page-body\">${bones("Loading the adjustment…")}</div>"
     }
     let w = app.written_adjustment(form)
@@ -82,7 +82,7 @@ fn App.adjustment_view(app: App) -> str {
     }
     let size = w.adjustment.size()
     let total: str = if w.rest is .Some(r) { "The rest goes to ${form.rows[r.row].account.name()}" } else if !size.is_positive() { "" } else if issue_at(w.issues, "lines").is_empty() { "Balanced at ${esc(invoice.format_money(a.currency, size))}" } else { "Empty a line to give it the rest" }
-    out.push("</div><footer>${button("outline xs", "adjustment.add", "", "${icon("plus")}Add a line")}<span class=\"note\">$total</span></footer>${below(issue_at(issues, "lines"), "")}</section>")
+    out.push("</div><footer>${button("outline xs", "adjustment.add", "", "${icon("plus")}Add a line")}<span class=\"note\">$total</span></footer>${below(issue_at(issues, "lines"))}</section>")
     out.push(Input { label: "Note", path: "note", value: a.note.clone(), kind: "area", event: "adjustment.field", optional: true }.view(issues))
     out.push("</div></div>")
     out

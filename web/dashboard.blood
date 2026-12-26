@@ -1,6 +1,18 @@
 /// The dashboard: what's been collected, what's owed, and by whom.
 namespace web
 
+fn App.dashboard_address(app: App) -> str {
+    let query: str = ""
+    push_part(mut query, "currency", app.currency)
+    if app.months != 6 { push_part(mut query, "months", "${app.months}") }
+    "/dashboard$query"
+}
+
+fn App.read_dashboard(mut app: App, query: str) {
+    app.currency = std.url.query_param(query, "currency") ?? ""
+    app.months = if (std.url.query_param(query, "months") ?? "") == "12" { 12 } else { 6 }
+}
+
 fn App.dashboard_view(app: App) -> str {
     let out = "<div class=\"page-body dashboard\">"
     let trouble = app.trouble()
@@ -13,9 +25,9 @@ fn App.dashboard_view(app: App) -> str {
     let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
     if sets.is_empty() {
         out.push(if trouble.is_empty() {
-            blank(figures_art(), "No invoices yet", "Create an invoice to track collections, outstanding amounts, and your top clients.", "<a class=\"button\" href=\"/create/invoice\">Create your first invoice${icon("arrow-up-right")}</a>")
+            blank(figures_art(), "No invoices yet", "See what you've collected, what you're owed, and who your top clients are.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>")
         } else {
-            empty("dashboard", "Your overview is unavailable", "Refresh to load your financial overview.", "")
+            empty("Your overview couldn't be loaded", "", button("outline", "refresh", "", "Retry"))
         })
         out.push("</div>")
         return out
@@ -24,38 +36,41 @@ fn App.dashboard_view(app: App) -> str {
     let currencies = ""
     for s in sets { currencies.push(option(s.currency, s.currency, sets[at].currency)) }
     let f = sets[at]
-    out.push("<div class=\"dash-controls\"><span>${plural(f.invoice_count, "invoice", "invoices")}</span>${picker("currency", "", "Currency", currencies)}</div><dl class=\"cards\">")
-    out.push(card("", "Collected", f.currency, f.collected, f.collected_count, "All time"))
-    out.push(card("", "Outstanding", f.currency, f.outstanding, f.outstanding_count, "Not yet paid"))
-    out.push(card(if f.overdue_count > 0 { "late" } else { "" }, "Overdue", f.currency, f.overdue, f.overdue_count, "Past due"))
+    if sets.len() > 1 { out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>") }
+    out.push("<dl class=\"cards\">")
+    out.push(card("", "Collected", f.currency, f.collected, ""))
+    out.push(card("", "Outstanding", f.currency, f.outstanding, ""))
+    let late = f.overdue_count > 0
+    out.push(card(if late { "late" } else { "" }, "Overdue", f.currency, f.overdue, when(late, "<a href=\"/invoices?status=overdue\">${plural(f.overdue_count, "invoice", "invoices")}</a>")))
     out.push("</dl>")
     if f.uncounted > 0 { out.push(alert("warn", "Some totals are too large", "${plural(f.uncounted, "invoice is", "invoices are")} left out of these amounts.")) }
     let months: str = if app.months == 12 { "12" } else { "6" }
-    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Monthly trends</h2><span>${esc(f.currency)}</span>${segments("months", "Trend period", [("6", "6 months"), ("12", "12 months")], months)}</header><p class=\"note\">Billed amounts follow the invoice date. Collected amounts follow the payment date. The period only applies to this chart.</p>")
+    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Billed and collected</h2>${segments("months", "Trend period", [("6", "6 months"), ("12", "12 months")], months)}</header>")
     out.push(chart(f))
     if f.undated_count > 0 {
-        out.push("<p class=\"note\">${plural(f.undated_count, "paid invoice has", "paid invoices have")} no payment date. Included in collected totals, excluded from monthly collections.</p>")
+        out.push("<p class=\"note\">${plural(f.undated_count, "paid invoice has", "paid invoices have")} no payment date, so the chart leaves ${if f.undated_count == 1 { "it" } else { "them" }} out.</p>")
     }
     out.push("</section>")
     out.push(clients_view(f))
-    out.push("<footer class=\"dash-foot\"><p>${if app.library.user is .Some(_) { "Includes invoices on this device and in your account." } else { "Showing invoices on this device. Sign in to include your saved invoices." }} Amounts are reported separately for each currency.</p><a href=\"/invoices\">View invoices${icon("arrow-up-right")}</a></footer></div>")
+    out.push("</div>")
     out
 }
 
 fn App.trouble(app: App) -> str {
     let out = ""
-    if app.library.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
+    if app.library.me is .Failed { out.push("We couldn’t check whether you’re logged in. ") }
     if app.library.purchases.failed() { out.push("Some expenses couldn’t be loaded. ") }
     if app.library.purchases.unreadable() > 0 { out.push("${plural(app.library.purchases.unreadable(), "saved expense", "saved expenses")} can't be read, so not everything is counted. ") }
-    if app.library.local.state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
-    if app.library.server.state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
+    if app.library.local.state is .Failed { out.push("Invoices in this browser couldn’t be loaded. ") }
+    if app.library.server.state is .Failed { out.push("Your account’s invoices couldn’t be refreshed. ") }
     if !app.library.unreadable().is_empty() { out.push("${app.library.unreadable()} ") }
     if !out.is_empty() { out.push("Figures may be incomplete or out of date. Use Refresh to try again.") }
     out
 }
 
-fn card(look: str, title: str, code: str, amount: decimal.Decimal, count: u64, detail: str) -> str {
-    "<div class=\"card $look\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(code, amount))}</dd><dd>${plural(count, "invoice", "invoices")} <span aria-hidden=\"true\">·</span> $detail</dd></div>"
+/// One figure, and below it a way to what it's made of, or "".
+fn card(look: str, title: str, code: str, amount: decimal.Decimal, more: str) -> str {
+    "<div class=\"card $look\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(code, amount))}</dd>${when(!more.is_empty(), "<dd>$more</dd>")}</div>"
 }
 
 /// The lowest and highest gridline and the step between them, all round numbers.
@@ -114,7 +129,7 @@ fn chart(f: invoice.CurrencyFigures) -> str {
     let quiet = low == 0.0 && high == 0.0
     let s = scale_of(low, high)
     let n = f.monthly.len().to_f64()
-    let out = "<div class=\"legend\"><p><i class=\"billed\"></i>Billed <small>in this period</small><strong>${esc(invoice.format_money(f.currency, billed))}</strong></p><p><i class=\"collected\"></i>Collected <small>in this period</small><strong>${esc(invoice.format_money(f.currency, collected))}</strong></p></div><div class=\"chart\" role=\"group\" aria-label=\"Monthly billed and collected amounts\"><div class=\"plot\">"
+    let out = "<div class=\"legend\"><p><i class=\"billed\"></i>Billed <small>by invoice date</small><strong>${esc(invoice.format_money(f.currency, billed))}</strong></p><p><i class=\"collected\"></i>Collected <small>by payment date</small><strong>${esc(invoice.format_money(f.currency, collected))}</strong></p></div><div class=\"chart\" role=\"group\" aria-label=\"Monthly billed and collected amounts\"><div class=\"plot\">"
     let tick = s.low
     while tick <= s.high + s.step / 2.0 {
         if !quiet || tick == 0.0 { out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>") }
@@ -151,12 +166,8 @@ fn chart(f: invoice.CurrencyFigures) -> str {
 }
 
 fn clients_view(f: invoice.CurrencyFigures) -> str {
-    let out = "<section class=\"panel\" aria-labelledby=\"clients\"><header><h2 id=\"clients\">Top clients</h2><span>Top 5 by billed amount · All time · ${esc(f.currency)}</span></header>"
-    if f.clients.is_empty() {
-        out.push(empty("fingerprint", "No clients to rank", "Refunded invoices are excluded from client totals.", ""))
-        out.push("</section>")
-        return out
-    }
+    if f.clients.is_empty() { return "" }
+    let out = "<section class=\"panel\" aria-labelledby=\"clients\"><header><h2 id=\"clients\">Top clients, all time</h2></header>"
     out.push("<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Client</th><th scope=\"col\" class=\"number\">Invoices</th><th scope=\"col\" class=\"number\">Billed</th><th scope=\"col\" class=\"number\">Collected</th><th scope=\"col\" class=\"number\">Outstanding</th></tr></thead><tbody>")
     for c in f.clients {
         out.push("<tr><th scope=\"row\"><p>${esc(c.name)}</p><small>${esc(c.address)}</small></th><td class=\"number\">${c.invoice_count}</td>")

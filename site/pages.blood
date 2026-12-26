@@ -4,7 +4,7 @@ namespace site
 const GITHUB: str = "https://github.com/legions-developer/invoicely"
 const NAME: str = "Invoice by Better-Accountant"
 const TITLE: str = "Invoice by Better-Accountant - Free invoice maker"
-const SUMMARY: str = "Fill in a form, watch the invoice build itself, and download it as a PDF or PNG. Free, and there's no account to make."
+const SUMMARY: str = "Fill in a form and download the invoice as a PDF or PNG. It's free, and you don't need an account."
 
 pub struct Heading { pub id: str, pub title: str, pub deep: bool }
 
@@ -105,7 +105,7 @@ fn developers_page(origin: str, guide: Guide) -> http.SafeHtml {
     b.raw("<div class=\"page-actions\">$THEME_SWITCH<a class=\"button secondary\" href=\"/\">Home</a></div></header><main><div class=\"page-hero\"><div>")
     b.elem("h1", [], guide.title)
     b.elem("p", [], guide.summary)
-    b.raw("</div></div><div class=\"page-body\"><article class=\"prose\">")
+    b.raw("</div></div><div class=\"page-body guide\"><article class=\"prose\">")
     b.raw(guide.body.replace("{origin}", origin))
     b.raw("</article><nav class=\"toc\" data-toc aria-label=\"On this page\"><p>On this page</p>")
     for h in guide.headings {

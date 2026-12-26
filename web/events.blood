@@ -31,21 +31,13 @@ fn state_name(s: invoice.State) -> str {
     "${std.text.upper(name[0..1])}${name[1..]}"
 }
 
-/// The look and icon of each state, and never the look alone.
+/// A state in words, with a colour only when it asks for something.
 fn state_badge(s: invoice.State) -> str {
-    let (look, picture): (str, str) = match s {
-        .Open => ("gray", "file")
-        .Sent => ("blue", "arrow-up-right")
-        .Overdue => ("red", "file-alert")
-        .PartPaid => ("yellow", "hourglass-start")
-        .Paid => ("green", "file-check")
-        .Accepted => ("green", "file-check")
-        .Refunded => ("blue", "file-refresh")
-        .Declined => ("red", "file-ban")
-        .Expired => ("gray", "file-alert")
-        .Void => ("gray", "file-ban")
+    match s {
+        .Overdue | .Declined => badge("red", state_name(s))
+        .PartPaid => badge("yellow", state_name(s))
+        _ => "<span class=\"state\">${state_name(s)}</span>"
     }
-    badge(look, "${icon(picture)}${state_name(s)}")
 }
 
 /// Where a document stands. One whose total is too large to add up is open.
@@ -212,7 +204,7 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
             let name = t.act_name(e.act)
             let amount = if e.amount is .Some(a) { "<span class=\"number\">${esc(invoice.format_money(t.currency, a))}</span>" } else if e.act.has_amount() { "<span class=\"number\">In full</span>" } else { "" }
             let undated = when(!invoice.is_day(e.day), "<input type=\"date\" max=\"${app.today}\" aria-label=\"The day of: $name\" data-commit=\"event.date\" data-key=\"${esc(e.id)}\" value=\"\">")
-            body.push("<li><div><strong>$name</strong><small>${if undated.is_empty() { day_text(e.day) } else { "Which day was this?" }}${when(!e.note.is_empty(), " · ${esc(e.note)}")}</small></div>$undated$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
+            body.push("<li><div><strong>$name</strong><small>${apart([if undated.is_empty() { day_text(e.day) } else { "Which day was this?" }, esc(e.note)])}</small></div>$undated$amount${icon_button("ghost", "event.remove", e.id, "trash", "Take back: $name")}</li>")
         }
         body.push("</ul>")
     }
@@ -226,5 +218,5 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
     body.push(app.excess_note(entry, t.currency))
     if entry.act is .Voided { body.push(alert("warn", "It won't count any more", "The document stays in your list, since its number was used, and it's left out of every total.")) }
     body.push(Input { label: "Note", path: "note", value: entry.note.clone(), placeholder: "Bank transfer, cheque number", event: "event", optional: true }.view(issues))
-    app.modal("priority-medium", "Payments and status", "Add what happened. The status follows from it.", body, app.actions("", "Add", issues.is_empty()))
+    app.modal("Payments and status", "", body, app.actions("", "Add", issues.is_empty()))
 }

@@ -12,6 +12,33 @@ pub struct Ledger {
     pub page: u64 = 0
 }
 
+/// The period and account that are chosen, and the currency, as an address. `all` is all time.
+fn App.ledger_address(app: App) -> str {
+    let query = app.period_query()
+    push_part(mut query, "account", app.ledger.account)
+    "/books$query"
+}
+
+fn App.period_query(app: App) -> str {
+    let query: str = ""
+    if app.ledger.period is .Some(p) { push_part(mut query, "period", if p.is_empty() { "all" } else { p }) }
+    push_part(mut query, "currency", app.currency)
+    query
+}
+
+fn App.read_ledger(mut app: App, query: str) {
+    app.read_period(query)
+    app.ledger.account = std.url.query_param(query, "account") ?? ""
+    app.ledger.page = 0
+}
+
+/// A month or year without entries counts as none chosen, in `books_period`.
+fn App.read_period(mut app: App, query: str) {
+    let period = std.url.query_param(query, "period") ?? ""
+    app.ledger.period = if period.is_empty() { .None } else if period == "all" { .Some("") } else { .Some(period) }
+    app.currency = std.url.query_param(query, "currency") ?? ""
+}
+
 /// How many of the things to put right are shown at once.
 const MOST_FINDINGS: u64 = 3
 
@@ -97,8 +124,8 @@ fn App.books_view(app: App) -> str {
     }
     let b = app.books(app.ledger.basis)
     if b.currencies.is_empty() {
-        if !trouble.is_empty() { return "$out${empty("book", "Your books are unavailable", "Refresh to load them.", "")}</div>" }
-        out.push("${blank(figures_art(), "Your books write themselves", "Every invoice, expense and payment becomes a balanced entry here, ready for your accountant or any other software.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">${icon("plus")}Create invoice</a><a class=\"button outline\" href=\"/books/adjustments/new?as=opening\">Enter opening balances</a></div>")}</div>")
+        if !trouble.is_empty() { return "$out${empty("Your books couldn't be loaded", "", button("outline", "refresh", "", "Retry"))}</div>" }
+        out.push("${blank(figures_art(), "No entries yet", "Every invoice, expense and payment is added here as a balanced entry, for your accountant or other software.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/books/adjustments/new?as=opening\">Enter opening balances</a></div>")}</div>")
         return out
     }
     let currency = app.books_currency(b)
@@ -106,19 +133,19 @@ fn App.books_view(app: App) -> str {
     let period = app.books_period(months)
     let currencies = ""
     for c in b.currencies { currencies.push(option(c, c, currency)) }
-    out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(months, period))}${picker("currency", "", "Currency", currencies)}<span></span>${segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name())}</div>")
+    out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(months, period))}${when(b.currencies.len() > 1, picker("currency", "", "Currency", currencies))}<span></span>${segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name())}</div>")
     out.push("${app.adjustments_note()}${app.closing_view(b, period)}")
     let accounts = b.accounts(currency, period)
     if accounts.is_empty() {
-        out.push("${app.findings_view(b, currency)}${if app.ledger.basis is .Cash { empty("book", "Nothing in ${esc(currency)} has been paid yet", "Entries appear here as payments come in. Choose “When invoiced” to see what you billed and bought.", "") } else { empty("book", "No entries in ${esc(currency)}", "They follow from your invoices, expenses and payments.", "") }}</div>")
+        out.push("${app.findings_view(b, currency)}${if app.ledger.basis is .Cash { empty("Nothing in ${esc(currency)} has been paid yet", "Choose “When invoiced” to see what you billed and bought.", "") } else { empty("No entries in ${esc(currency)}", "", "") }}</div>")
         return out
     }
     out.push(books_cards(accounts, currency, app.ledger.basis))
     out.push(app.findings_view(b, currency))
     let chosen: str = if std.slice.any(accounts, { a => a.name() == app.ledger.account }) { app.ledger.account } else { "" }
-    out.push(accounts_view(accounts, currency, period, chosen))
+    out.push(accounts_view(accounts, currency, chosen))
     out.push(app.postings_view(b, currency, period, chosen))
-    out.push("<footer class=\"dash-foot\"><p>Worked out from your invoices, purchases and payments, so there's nothing to keep up. <a href=\"/books/adjustments/new\">Add an adjustment</a> for what doesn't follow from those, such as payroll. <a href=\"/developers#load-the-books-into-other-software\" target=\"_blank\">Load the books into other software</a></p></footer></div>")
+    out.push("<p class=\"more\"><a href=\"/developers#load-the-books-into-other-software\" target=\"_blank\">Load the books into other software</a></p></div>")
     out
 }
 
@@ -136,7 +163,7 @@ fn period_options(months: [str], chosen: str) -> str {
     out
 }
 
-/// What the period comes to.
+/// What the period comes to. Pointing at a figure says what's counted in it.
 fn books_cards(accounts: [invoice.AccountFigures], currency: str, basis: invoice.Basis) -> str {
     let (sales, other, spent, tax, bank) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO, decimal.Decimal.ZERO, decimal.Decimal.ZERO, decimal.Decimal.ZERO)
     let accrual = basis is .Accrual
@@ -159,7 +186,7 @@ fn books_cards(accounts: [invoice.AccountFigures], currency: str, basis: invoice
         ("Bank", bank, "Money in less money out"),
     ]
     for (title, amount, detail) in cards {
-        out.push("<div class=\"card\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(currency, amount))}</dd><dd>$detail</dd></div>")
+        out.push("<div class=\"card\" title=\"$detail\"><dt>$title</dt><dd class=\"figure\">${esc(invoice.format_money(currency, amount))}</dd></div>")
     }
     out.push("</dl>")
     out
@@ -170,7 +197,7 @@ fn App.adjustments_note(app: App) -> str {
     let lib = app.library.adjustments
     if !app.library.syncs() || lib.local.is_empty() { return "" }
     let n = lib.local.len()
-    "<div class=\"nudge\">${icon("computer")}<span>${plural(n, "adjustment is", "adjustments are")} only in this browser</span>${busy_button("outline xs", "adjustment.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>"
+    "<div class=\"nudge\"><span>${plural(n, "adjustment is", "adjustments are")} only in this browser</span>${busy_button("outline xs", "adjustment.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>"
 }
 
 /// What only the owner can put right, each with the way to do it.
@@ -183,7 +210,7 @@ fn App.findings_view(app: App, b: invoice.Books, currency: str) -> str {
         if count <= MOST_FINDINGS { rows.push(app.finding_view(f)) }
     }
     if count == 0 { return "" }
-    "<section class=\"findings\" aria-labelledby=\"findings\"><h2 id=\"findings\">${icon("triangle-alert")}${plural(count, "thing", "things")} to put right</h2><ul>$rows</ul>${when(count > MOST_FINDINGS, "<p class=\"note\">${count - std.num.min(count, MOST_FINDINGS)} more after these.</p>")}</section>"
+    "<section class=\"findings\" aria-labelledby=\"findings\"><h2 id=\"findings\">${plural(count, "thing", "things")} to put right</h2><ul>$rows</ul>${when(count > MOST_FINDINGS, "<p class=\"note\">${count - std.num.min(count, MOST_FINDINGS)} more after these.</p>")}</section>"
 }
 
 fn App.finding_view(app: App, f: invoice.Finding) -> str {
@@ -231,16 +258,16 @@ fn amount_cell(currency: str, amount: decimal.Decimal) -> str {
 }
 
 /// The accounts, each of which shows its own entries when it's chosen.
-fn accounts_view(accounts: [invoice.AccountFigures], currency: str, period: str, chosen: str) -> str {
+fn accounts_view(accounts: [invoice.AccountFigures], currency: str, chosen: str) -> str {
     let (debits, credits) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
     let rows = ""
     for a in accounts {
         debits = debits.saturating_add(a.debit)
         credits = credits.saturating_add(a.credit)
         let name = a.name()
-        rows.push("<tr${when(name == chosen, " class=\"on\"")}><th scope=\"row\"><button type=\"button\" data-on=\"books.account\" data-key=\"${esc(name)}\" aria-pressed=\"${name == chosen}\">${esc(name)}</button></th>${amount_cell(currency, a.debit)}${amount_cell(currency, a.credit)}<td class=\"number\">${invoice.format_number(currency, a.balance.abs())}${when(!a.balance.is_zero(), if a.balance.is_negative() { " <small>Cr</small>" } else { " <small>Dr</small>" })}</td></tr>")
+        rows.push("<tr${when(name == chosen, " class=\"on\"")}><th scope=\"row\"><button type=\"button\" data-on=\"books.account\" data-key=\"${esc(name)}\" aria-pressed=\"${name == chosen}\">${esc(name)}${icon("chevron-down")}</button></th>${amount_cell(currency, a.debit)}${amount_cell(currency, a.credit)}<td class=\"number\">${invoice.format_number(currency, a.balance.abs())}${when(!a.balance.is_zero(), if a.balance.is_negative() { " <small>Cr</small>" } else { " <small>Dr</small>" })}</td></tr>")
     }
-    "<section class=\"panel\" aria-labelledby=\"accounts\"><header><h2 id=\"accounts\">Accounts</h2><span>${period_text(period)} · ${esc(currency)} · Choose one to see its entries</span></header><div class=\"table-wrap\"><table class=\"accounts\"><thead><tr><th scope=\"col\">Account</th><th scope=\"col\" class=\"number\">Debit</th><th scope=\"col\" class=\"number\">Credit</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody><tfoot><tr><th scope=\"row\">Total</th><td class=\"number\">${invoice.format_number(currency, debits)}</td><td class=\"number\">${invoice.format_number(currency, credits)}</td><td></td></tr></tfoot></table></div></section>"
+    "<section class=\"panel\" aria-labelledby=\"accounts\"><header><h2 id=\"accounts\">Accounts</h2></header><div class=\"table-wrap\"><table class=\"accounts\"><thead><tr><th scope=\"col\">Account</th><th scope=\"col\" class=\"number\">Debit</th><th scope=\"col\" class=\"number\">Credit</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody><tfoot><tr><th scope=\"row\">Total</th><td class=\"number\">${invoice.format_number(currency, debits)}</td><td class=\"number\">${invoice.format_number(currency, credits)}</td><td></td></tr></tfoot></table></div></section>"
 }
 
 /// The entries, newest first.
@@ -251,8 +278,7 @@ fn App.postings_view(app: App, b: invoice.Books, currency: str, period: str, acc
         let p = b.postings[i]
         if p.about.currency == currency && p.is_in(period) && (account.is_empty() || std.slice.any(p.lines, { l => l.name() == account })) { shown.push(i) }
     }
-    let of: str = if account.is_empty() { period_text(period) } else { "${esc(account)} · ${period_text(period)}" }
-    let out = "<section class=\"panel\" aria-labelledby=\"entries\"><header><h2 id=\"entries\">Entries</h2><span>$of · ${esc(currency)} · ${plural(shown.len(), "entry", "entries")}</span>${when(!account.is_empty(), button("ghost xs", "books.account", account, "${icon("x")}All accounts"))}</header>"
+    let out = "<section class=\"panel\" aria-labelledby=\"entries\"><header><h2 id=\"entries\">${if account.is_empty() { "Entries" } else { "Entries in ${esc(account)}" }}</h2>${when(!account.is_empty(), button("ghost xs", "books.account", account, "${icon("x")}All accounts"))}</header>"
     if shown.is_empty() { return "$out<p class=\"note\">Nothing moved in this account in ${period_text(period)}.</p></section>" }
     out.push("<div class=\"table-wrap\"><table class=\"entries\"><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\">Account</th><th scope=\"col\" class=\"number\">Debit</th><th scope=\"col\" class=\"number\">Credit</th></tr></thead>")
     let (start, end) = page_of(shown.len(), app.ledger.page)

@@ -15,7 +15,7 @@ fn close_in(mut app: App, month: str) fails { std.json.Bad } {
 
 test "a month is closed with the ones before it, and then keeps its figures" {
     let app = autumn_books()
-    assert app.view().contains("Done with November 2026?") && app.view().contains("data-on=\"books.close\" data-key=\"2026-11\"")
+    assert app.view().contains("November 2026 is open") && app.view().contains("data-on=\"books.close\" data-key=\"2026-11\"")
     // The one that's shown is offered first.
     tell(mut app, "books.period", "", "2026-10")
     assert app.view().contains("data-on=\"books.close\" data-key=\"2026-10\"")

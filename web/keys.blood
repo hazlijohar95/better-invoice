@@ -67,15 +67,15 @@ fn delete_key(id: str) -> Command { http("DELETE /api/keys/$id", "").then("key.d
 
 fn App.keys_settings(app: App) -> str {
     let about = "Let another program, or an AI, work with the invoices in your account. <a href=\"/developers\" target=\"_blank\">How to use the API</a>"
-    if app.library.user is .None { return group("API Keys", about, app.account_settings()) }
+    if app.library.user is .None { return group("API keys", about, app.account_settings()) }
     let out = ""
-    if !app.library.syncs() { out.push(alert("warn", "Sync is off", "A key can read what's in your account, but nothing new can be saved to it until you allow data sync.")) }
+    if !app.library.syncs() { out.push(alert("warn", "Data sync is off", "A key can read what's in your account, but can't save anything new until you turn sync on.")) }
     if !app.keys.secret.is_empty() {
         out.push(new_secret("Copy this key now", "It isn't shown again. Whoever has it can use your account, so keep it like a password.", "Your new API key", app.keys.secret, "key.copy"))
     }
-    out.push("<div class=\"key-form\">${Input { label: "Name", path: "", value: app.keys.name.clone(), placeholder: "The program it's for", event: "key.name" }.view([])}${segments("key.access", "What it may do", ACCESS, app.keys.access.name())}${busy_button("", "key.make", "", app.keys.busy, "plus", "Make a key")}</div>")
+    out.push("<div class=\"key-form\">${Input { label: "Name", path: "", value: app.keys.name.clone(), placeholder: "The program it's for", event: "key.name" }.view([])}${segments("key.access", "What it may do", ACCESS, app.keys.access.name())}${busy_button("", "key.make", "", app.keys.busy, "plus", "Make key")}</div>")
     let rows = [key_view(k) for k in app.keys.list]
-    "${group("API Keys", about, out)}${account_list("keys", app.keys.state, rows)}"
+    "${group("API keys", about, out)}${account_list("keys", app.keys.state, rows)}"
 }
 
 /// Something that's shown only this once.
@@ -84,11 +84,11 @@ fn new_secret(title: str, text: str, name: str, secret: str, copy: str) -> str {
 }
 
 fn key_view(k: invoice.Key) -> str {
-    let used = if k.used_day.is_empty() { "never used" } else { "last used ${day_text(k.used_day)}" }
-    setting("${esc(k.name)} ${access_badge(k.access)}", "Ends in ${esc(k.hint)} · made ${day_text(k.created_day)} · $used", button("outline", "key.delete", k.id, "Delete"))
+    let used = if k.used_day.is_empty() { "Never used" } else { "Last used ${day_text(k.used_day)}" }
+    setting(esc(k.name), access_facts(k.access, ["Ends in ${esc(k.hint)}", "Made ${day_text(k.created_day)}", used]), button("outline", "key.delete", k.id, "Delete"))
 }
 
 fn App.drop_key_dialog(app: App, id: str) -> str {
     let name = if app.keys.list.find_index({ k => k.id == id }) is .Some(i) { app.keys.list[i].name.clone() } else { "this key" }
-    app.modal("trash", "Delete API key", "This action cannot be undone.", alert("bad", "It stops working at once", "Whatever uses ${esc(name)} can't reach your account any more. Your invoices stay."), app.actions("danger", "Delete", true))
+    app.modal("Delete API key?", "Whatever uses ${esc(name)} can't reach your account any more. This can't be undone.", "", app.actions("danger", "Delete key", true))
 }

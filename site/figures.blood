@@ -96,6 +96,6 @@ fn sync_figure() -> str {
     out.push(block("vault", 446.0, 112.0, 130.0, 130.0, 54.0))
     out.push(flat(446.0, 112.0, "<rect class='slot' x='12' y='12' width='106' height='106'/>"))
     out.push("<g class='mover'>${flat(150.0, 146.0, "<rect class='sheet' x='22' y='29' width='86' height='86'/><path class='line' d='M34 47h40M34 59h26M34 99h60'/><rect class='total' x='56' y='73' width='40' height='14'/>")}</g>")
-    out.push("<text x='150' y='330' text-anchor='middle'>THIS BROWSER</text><text x='446' y='330' text-anchor='middle'>YOUR ACCOUNT</text>")
+    out.push("<text x='150' y='330' text-anchor='middle'>This browser</text><text x='446' y='330' text-anchor='middle'>Your account</text>")
     figure("fig-sync", "40 80 530 265", out)
 }

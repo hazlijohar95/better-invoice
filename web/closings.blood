@@ -97,11 +97,11 @@ fn App.closing_view(app: App, b: invoice.Books, period: str) -> str {
     let (last, month) = (app.closed(), app.closable(b, period))
     if last.is_empty() && month.is_empty() { return "" }
     let text = if last.is_empty() {
-        "<strong>Done with ${month_text(month)}?</strong><p>Close it, and its figures stay as they are now, whatever you change later.</p>"
+        "<strong>${month_text(month)} is open</strong><p>Once it's closed, its figures stay the same, whatever you change later.</p>"
     } else {
         "<strong>Closed through ${month_text(last)}</strong><p>What changes in those months is posted in ${month_text(invoice.month_after(last))}, as a correction.</p>"
     }
-    "<section class=\"closing\" aria-label=\"Closed months\">${icon("lock")}<div>$text</div>${when(!last.is_empty(), button("ghost xs", "books.reopen", last, "Reopen"))}${when(!month.is_empty(), button("outline xs", "books.close", month, "Close ${month_text(month)}"))}</section>"
+    "<section class=\"closing\" aria-label=\"Closed months\"><div>$text</div>${when(!last.is_empty(), button("ghost xs", "books.reopen", last, "Reopen"))}${when(!month.is_empty(), button("outline xs", "books.close", month, "Close ${month_text(month)}"))}</section>"
 }
 
 /// Asks to close the books up to this month, or to open the last ones again.
@@ -126,14 +126,14 @@ fn App.close_dialog(app: App, month: str) -> str {
     let storage = app.library.target()
     for p in b.postings { if p.about.storage != storage && !(std.text.cmp(p.day[0..7], month) is .Greater) { elsewhere += 1 } }
     if storage is .Server && elsewhere > 0 { body.push(alert("warn", "Not everything is in your account", "${plural(elsewhere, "entry comes", "entries come")} from documents that are only in this browser, and won't be closed. Move those to your account first.")) }
-    app.modal("lock", "Close ${month_text(month)}?", "Do this once you've filed the figures or passed them on.", body, app.actions("", "Close ${month_text(month)}", true))
+    app.modal("Close ${month_text(month)}?", "", body, app.actions("", "Close ${month_text(month)}", true))
 }
 
 fn App.reopen_dialog(app: App, month: str) -> str {
     let before: str = ""
     for c in app.library.closings.rows { if c.storage == app.library.target() && c.through != month && std.text.cmp(c.through, before) is .Greater { before = c.through.clone() } }
     let rest: str = if before.is_empty() { "No month stays closed." } else { "Everything through ${month_text(before)} stays closed." }
-    app.modal("lock", "Reopen ${month_text(month)}?", "Its figures follow your documents again.", "${alert("warn", "Its figures may change", "Corrections go back to the months they belong to, so your books may no longer match what you filed or passed on.")}<p>$rest</p>", app.actions("danger", "Reopen", true))
+    app.modal("Reopen ${month_text(month)}?", "Corrections go back to the months they belong to, so your books may no longer match what you filed or passed on. $rest", "", app.actions("danger", "Reopen ${month_text(month)}", true))
 }
 
 /// What there is to keep of one place's books, up to this month.

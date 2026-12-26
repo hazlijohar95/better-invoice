@@ -14,14 +14,6 @@ fn file_icon(d: invoice.Document) -> str {
     "<span class=\"file-icon $look\" aria-hidden=\"true\"><b>${if label == "Unknown" { "?" } else { esc(label) }}</b></span>"
 }
 
-/// Who a document came from. One that's kept in this browser may be anyone's.
-fn App.uploader(app: App, storage: invoice.Storage) -> str {
-    if storage is .Server && app.library.user is .Some(u) {
-        return "<span class=\"uploader\"><span class=\"avatar\">${esc(initials(u.name, u.email))}</span>${esc(if u.name.is_empty() { u.email } else { u.name })}</span>"
-    }
-    "<span class=\"uploader\"><span class=\"avatar here\">${icon("hardrive")}</span>This browser</span>"
-}
-
 fn tick(key: str, name: str, on: bool) -> str {
     "<label class=\"tick\"><input type=\"checkbox\" data-input=\"vault.pick\" data-key=\"${esc(key)}\" aria-label=\"${esc(name)}\"${when(on, " checked")}></label>"
 }
@@ -52,13 +44,13 @@ fn App.is_inside(app: App, d: invoice.Document) -> bool { !has_words(d, invoice.
 fn App.paper_row(app: App, d: invoice.Document) -> str {
     let key = paper_place(d).key()
     let on = app.vault.chosen.contains(key)
-    "<tr data-id=\"${esc(key)}\"${when(on, " class=\"chosen\"")}><td class=\"mark\">${tick(key, "Select ${d.name()}", on)}${file_icon(d)}</td><td class=\"paper-name\"><a href=\"/vault/file/${esc(key)}\">${esc(d.name())}</a>${when(app.is_inside(d), "<small>Found in its text</small>")}</td><td>${esc(invoice.category_name(d.category))}</td><td class=\"number\">${paper_amount(d)}</td><td>${app.uploader(d.storage)}</td><td>${day_text(d.created_day)}</td><td class=\"row-actions\">${app.paper_actions(d)}</td></tr>"
+    "<tr data-id=\"${esc(key)}\"${when(on, " class=\"chosen\"")}><td class=\"mark\">${tick(key, "Select ${d.name()}", on)}${file_icon(d)}</td><td class=\"paper-name\"><a href=\"/vault/file/${esc(key)}\">${esc(d.name())}</a>${when(app.is_inside(d), "<small>Found in its text</small>")}${app.only_here(d.storage)}</td><td>${esc(invoice.category_name(d.category))}</td><td class=\"number\">${paper_amount(d)}</td><td>${day_text(d.created_day)}</td><td class=\"row-actions\">${app.paper_actions(d)}</td></tr>"
 }
 
 fn App.paper_card(app: App, d: invoice.Document) -> str {
     let key = paper_place(d).key()
     let on = app.vault.chosen.contains(key)
-    "<article class=\"paper${when(on, " chosen")}\" data-id=\"${esc(key)}\">${tick(key, "Select ${d.name()}", on)}<div class=\"paper-face${when(!d.thumb, " plain")}\">${paper_face(d)}</div><footer>${file_icon(d)}<div><a href=\"/vault/file/${esc(key)}\" title=\"${esc(d.name())}\">${esc(d.name())}</a><small>${if app.is_inside(d) { "Found in its text" } else { "Uploaded ${day_text(d.created_day)}" }}</small></div>${app.paper_actions(d)}</footer></article>"
+    "<article class=\"paper${when(on, " chosen")}\" data-id=\"${esc(key)}\">${tick(key, "Select ${d.name()}", on)}<div class=\"paper-face${when(!d.thumb, " plain")}\">${paper_face(d)}</div><footer>${file_icon(d)}<div><a href=\"/vault/file/${esc(key)}\" title=\"${esc(d.name())}\">${esc(d.name())}</a><small>${if app.is_inside(d) { "Found in its text" } else { day_text(d.created_day) }}</small>${app.only_here(d.storage)}</div>${app.paper_actions(d)}</footer></article>"
 }
 
 /// What there is to do about a file on its way: nothing yet, or what went wrong with it.
@@ -68,7 +60,7 @@ fn Sending.state(s: Sending) -> str {
 }
 
 fn Sending.row(s: Sending) -> str {
-    "<tr class=\"sending\" data-id=\"new/${esc(s.paper.id)}\"><td class=\"mark\">${file_icon(s.paper)}</td><td class=\"paper-name\"><span>${esc(s.paper.file_name)}</span></td><td colspan=\"5\"><div class=\"sending-state\">${s.state()}</div></td></tr>"
+    "<tr class=\"sending\" data-id=\"new/${esc(s.paper.id)}\"><td class=\"mark\">${file_icon(s.paper)}</td><td class=\"paper-name\"><span>${esc(s.paper.file_name)}</span></td><td colspan=\"4\"><div class=\"sending-state\">${s.state()}</div></td></tr>"
 }
 
 fn Sending.card(s: Sending) -> str {
@@ -83,7 +75,7 @@ fn VaultFilter.chips(f: VaultFilter) -> str {
     let out = when(f.sorted(), chip("sort", if f.descending { "arrow-down" } else { "arrow-up" }, "Sort: ${sort_name(f.sort)}"))
     for k in f.kinds { out.push(chip("file:$k", "file", kind_name(k))) }
     for c in f.categories { out.push(chip("type:$c", "folder", esc(invoice.category_name(c)))) }
-    for b in f.by { out.push(chip("by:$b", "user", if b == "local" { "This browser" } else { "You" })) }
+    for b in f.by { out.push(chip("by:$b", "user", if b == "local" { "In this browser" } else { "In your account" })) }
     if !f.from.is_empty() { out.push(chip("from", "file-check", "From ${day_text(f.from)}")) }
     if !f.to.is_empty() { out.push(chip("to", "file-check", "To ${day_text(f.to)}")) }
     if !f.least.is_empty() { out.push(chip("least", "receipt", "At least ${esc(f.least)}")) }
@@ -110,19 +102,18 @@ fn App.filter_menu(app: App) -> str {
     for (_, key, name) in KINDS { kinds.push(filter_option("file:$key", name, f.kinds.contains(key))) }
     let categories = ""
     for (key, name) in invoice.CATEGORIES { categories.push(filter_option("type:$key", name, f.categories.contains(key))) }
-    let by = ""
-    if app.library.user is .Some(u) { by.push(filter_option("by:server", if u.name.is_empty() { u.email } else { u.name }, f.by.contains("server"))) }
-    by.push(filter_option("by:local", "This browser", f.by.contains("local")))
+    // Without an account there's only one place.
+    let by = when(app.library.user is .Some(_), filter_part("Where it's kept", "user", "${filter_option("by:server", "In your account", f.by.contains("server"))}${filter_option("by:local", "In this browser", f.by.contains("local"))}"))
     let date = "type=\"date\""
     let number = "type=\"text\" inputmode=\"decimal\" placeholder=\"0.00\""
     let limits = "${filter_input("from", "From", date, f.from)}${filter_input("to", "To", date, f.to)}${filter_input("least", "At least", number, f.least)}${filter_input("most", "At most", number, f.most)}"
-    let parts = "<strong>Filters</strong>${filter_part("File Type", "file", kinds)}${filter_part("Document Type", "folder", categories)}${filter_part("Date and Amount", "receipt", limits)}${filter_part("Uploaded By", "user", by)}"
+    let parts = "${filter_part("File type", "file", kinds)}${filter_part("Document type", "folder", categories)}${filter_part("Date and amount", "receipt", limits)}$by"
     "<button type=\"button\" class=\"button secondary round${when(!f.kinds.is_empty() || !f.categories.is_empty() || !f.by.is_empty() || f.measures(), " on")}\" popovertarget=\"vault-filter\" aria-label=\"Filter documents\" title=\"Filter\">${icon("filter")}</button><div popover id=\"vault-filter\" class=\"menu filter-menu\">$parts</div>"
 }
 
 fn App.sort_menu(app: App) -> str {
     let f = app.vault.filter
-    let items = "<strong>Sort By</strong>"
+    let items = ""
     for (key, name) in SORTS {
         let on = f.sort == key
         items.push("<button type=\"button\" data-on=\"vault.sort\" data-key=\"$key\"${when(on, " aria-current=\"true\"")}><span>$name</span>${when(on, icon(if f.descending { "arrow-down" } else { "arrow-up" }))}</button>")
@@ -130,10 +121,9 @@ fn App.sort_menu(app: App) -> str {
     "<button type=\"button\" class=\"button secondary round${when(f.sorted(), " on")}\" popovertarget=\"vault-sort\" aria-label=\"Sort documents\" title=\"Sort\">${icon("arrow-up-down")}</button><div popover id=\"vault-sort\" class=\"menu sort-menu\">$items</div>"
 }
 
-fn App.vault_tools(app: App, count: u64) -> str {
+fn App.vault_tools(app: App) -> str {
     let v = app.vault
-    let hint = "Filter ${plural(count, "document", "documents")}…"
-    let search = "${v.filter.chips()}<input type=\"search\" data-input=\"vault.filter\" data-key=\"text\" value=\"${esc(v.filter.text)}\" placeholder=\"$hint\" aria-label=\"Filter documents\">${when(!v.chosen.is_empty(), "<span class=\"count\">${v.chosen.len()} selected</span>")}${when(v.filter.narrows() || v.filter.sorted(), button("ghost xs", "vault.unfilter", "clear", "Clear"))}"
+    let search = "${v.filter.chips()}<input type=\"search\" data-input=\"vault.filter\" data-key=\"text\" value=\"${esc(v.filter.text)}\" placeholder=\"Search names and text\" aria-label=\"Search documents\">${when(!v.chosen.is_empty(), "<span class=\"count\">${v.chosen.len()} selected</span>")}${when(v.filter.narrows() || v.filter.sorted(), button("ghost xs", "vault.unfilter", "clear", "Clear"))}"
     let views = ""
     for (value, picture, name) in [("grid", "layout-grid", "Grid"), ("list", "rows", "List")] {
         views.push("<label title=\"$name\"><input type=\"radio\" name=\"vault-view\" data-input=\"vault.view\" value=\"$value\" aria-label=\"$name\"${when((value == "grid") == v.grid, " checked")}>${icon(picture)}</label>")
@@ -145,7 +135,7 @@ fn App.paper_column(app: App, key: str, label: str) -> str {
     let f = app.vault.filter
     let on = f.sort == key
     let order: str = if f.descending { "descending" } else { "ascending" }
-    "<th scope=\"col\"${when(on, " aria-sort=\"$order\"")}><button type=\"button\" data-on=\"vault.sort\" data-key=\"$key\">$label${when(on, icon(if f.descending { "arrow-down" } else { "arrow-up" }))}</button></th>"
+    "<th scope=\"col\"${when(key == "amount", " class=\"number\"")}${when(on, " aria-sort=\"$order\"")}><button type=\"button\" data-on=\"vault.sort\" data-key=\"$key\">$label${when(on, icon(if f.descending { "arrow-down" } else { "arrow-up" }))}</button></th>"
 }
 
 fn App.vault_view(app: App) -> str {
@@ -156,13 +146,17 @@ fn App.vault_view(app: App) -> str {
     let (start, end) = page_of(rows.len(), v.page)
     let waiting = app.library.me is .Waiting
 
-    let out = "<div class=\"vault${when(!v.chosen.is_empty(), " choosing")}\"><div class=\"vault-top\"><p>${app.vault_holds()}</p>"
+    let out = "<div class=\"vault${when(!v.chosen.is_empty(), " choosing")}\">"
+    let holds = app.vault_holds()
+    let top = !holds.is_empty() || !v.chosen.is_empty()
+    if top { out.push("<div class=\"vault-top\"><p>$holds</p>") }
     if !v.chosen.is_empty() {
         let types = option("", "Set type…", "")
         for (value, name) in invoice.CATEGORIES { types.push(option(value, name, "")) }
         out.push("<div class=\"vault-chosen\" role=\"toolbar\" aria-label=\"Selected documents\">${picker("vault.type", "", "Set the type of the selected documents", types)}${busy_button("secondary", "vault.save", "", v.saving, "download", "Download")}${button("secondary", "vault.delete", "", "${icon("trash")}Delete")}${icon_button("ghost", "vault.unpick", "", "x", "Clear the selection")}</div>")
     }
-    out.push("</div><section class=\"vault-panel\">")
+    if top { out.push("</div>") }
+    out.push("<section class=\"vault-panel\">")
     if papers.server_state is .Failed || app.library.me is .Failed {
         out.push(alert("bad", "Your account's documents couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}"))
     }
@@ -171,7 +165,7 @@ fn App.vault_view(app: App) -> str {
     if unread > 0 && v.reading == 0 && app.papers_settled() {
         out.push(alert("", "${plural(unread, "document isn't", "documents aren't")} searchable yet", "Read them to find them by the words inside. Their files are opened in this browser and sent to nobody. ${button("xs", "vault.readall", "", "Read now")}"))
     }
-    if total > 0 || !v.sending.is_empty() || v.filter.narrows() { out.push(app.vault_tools(rows.len())) }
+    if total > 0 || !v.sending.is_empty() || v.filter.narrows() { out.push(app.vault_tools()) }
 
     if !rows.is_empty() || !v.sending.is_empty() {
         if v.grid {
@@ -181,7 +175,7 @@ fn App.vault_view(app: App) -> str {
             out.push("</div>")
         } else {
             let every = !rows.is_empty() && v.chosen.len() == rows.len()
-            out.push("<div class=\"paper-list\"><table><thead><tr><th scope=\"col\" class=\"mark${when(!every && !v.chosen.is_empty(), " some")}\">${tick("all", "Select all", every)}</th>${app.paper_column("name", "Document Name")}${app.paper_column("category", "Document Type")}${app.paper_column("amount", "Amount")}<th scope=\"col\">Uploaded By</th>${app.paper_column("created", "Uploaded On")}<th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>")
+            out.push("<div class=\"paper-list\"><table><thead><tr><th scope=\"col\" class=\"mark${when(!every && !v.chosen.is_empty(), " some")}\">${tick("all", "Select all", every)}</th>${app.paper_column("name", "Name")}${app.paper_column("category", "Type")}${app.paper_column("amount", "Amount")}${app.paper_column("created", "Uploaded")}<th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>")
             for s in v.sending { out.push(s.row()) }
             for i in start..end { out.push(app.paper_row(rows[i])) }
             out.push("</tbody></table></div>")
@@ -190,9 +184,9 @@ fn App.vault_view(app: App) -> str {
     } else if !app.papers_settled() {
         out.push(bones("Loading documents…"))
     } else if v.filter.narrows() {
-        out.push(empty("search", "No results found", "No document matches these filters.", button("secondary", "vault.unfilter", "clear", "${icon("refresh-cw")}Reset Filters")))
+        out.push(empty("No documents match", "", button("outline", "vault.unfilter", "clear", "Clear filters")))
     } else {
-        out.push(blank(vault_art(), "Your vault is empty", "Keep receipts, statements and contracts beside your invoices. Drop files anywhere on this page, or choose them.", upload_button(waiting)))
+        out.push(blank(vault_art(), "Your vault is empty", "Keep receipts, statements and contracts with your invoices, and find them by the words inside. You can also drop files here.", upload_button(waiting)))
     }
     out.push("</section></div>")
     out
@@ -212,18 +206,16 @@ fn Vault.progress(v: Vault) -> str {
 }
 
 fn upload_button(waiting: bool) -> str {
-    "<label class=\"button${when(waiting, " waiting")}\">${icon("upload")}Upload Document<input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload documents\"${when(waiting, " disabled")}></label>"
+    "<label class=\"button${when(waiting, " waiting")}\">${icon("upload")}Upload documents<input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload documents\"${when(waiting, " disabled")}></label>"
 }
 
-/// How much is in the vault, and how much of the account's room it takes.
+/// How much of the account's room the vault takes.
 fn App.vault_holds(app: App) -> str {
     if !app.papers_settled() { return "" }
     let papers = app.library.papers
     let used: i64 = 0
     for d in papers.server { used += d.size }
-    let count = plural(papers.server.len() + papers.local.len(), "document", "documents")
-    if papers.server.is_empty() && !app.library.syncs() { return "$count, kept in this browser" }
-    "$count · ${invoice.size_text(used)} of ${invoice.size_text(invoice.MAX_VAULT)} used"
+    when(!papers.server.is_empty(), "${invoice.size_text(used)} of ${invoice.size_text(invoice.MAX_VAULT)} used")
 }
 
 /// What's about to be deleted, by name, as far as there's room to say.
@@ -274,12 +266,12 @@ fn App.paper_details(app: App, d: invoice.Document) -> str {
     let count: u64 = 0
     for found in [hints.category is .Some(_), hints.day is .Some(_), hints.party is .Some(_), hints.amount is .Some(_)] { if found { count += 1 } }
     let out = when(count > 1, button("secondary", "vault.take", "all", "${icon("eye-scanner")}Use all $count suggestions"))
-    out.push(detail("Document Type", picker("vault.edit", "category", "Document type", types), suggestion("category", hints.category is .Some(_), esc(invoice.category_name(hints.category.clone() ?? "")))))
-    out.push(detail("Document Date", "<input type=\"date\" data-commit=\"vault.edit\" data-key=\"day\" value=\"${esc(d.day)}\">", suggestion("day", hints.day is .Some(_), day_text(hints.day.clone() ?? ""))))
-    out.push(detail("From or To", "<input type=\"text\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"party\" value=\"${esc(d.party)}\" placeholder=\"Who it's from or for\">", suggestion("party", hints.party is .Some(_), esc(hints.party.clone() ?? ""))))
+    out.push(detail("Type", picker("vault.edit", "category", "Document type", types), suggestion("category", hints.category is .Some(_), esc(invoice.category_name(hints.category.clone() ?? "")))))
+    out.push(detail("Date", "<input type=\"date\" data-commit=\"vault.edit\" data-key=\"day\" value=\"${esc(d.day)}\">", suggestion("day", hints.day is .Some(_), day_text(hints.day.clone() ?? ""))))
+    out.push(detail("From or to", "<input type=\"text\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"party\" value=\"${esc(d.party)}\" placeholder=\"Who it's from or for\">", suggestion("party", hints.party is .Some(_), esc(hints.party.clone() ?? ""))))
     let total = paper_amount(invoice.Document { id: "", file_name: "", amount: hints.amount.clone() ?? "", currency: hints.currency.clone() ?? d.currency.clone() })
     out.push(detail("Amount", "<span class=\"paper-amount\">${picker("vault.edit", "currency", "Currency", currencies)}<input type=\"text\" inputmode=\"decimal\" data-commit=\"vault.edit\" data-key=\"amount\" aria-label=\"Amount\" value=\"${if number_in(d.amount) is .Some(x) { invoice.write_number(x, app.point) } else { "" }}\" placeholder=\"0.00\"></span>", suggestion("amount", hints.amount is .Some(_), total)))
-    out.push("<div class=\"detail field\"><span>Goes With</span>${app.paper_invoice(d)}</div>")
+    out.push("<div class=\"detail field\"><span>Goes with</span>${app.paper_invoice(d)}</div>")
     if d.format is .Pdf && app.vault.opened.key == paper_place(d).key() && app.vault.opened.text is .Some(t) && t.is_empty() {
         out.push("<small>There's no text in this PDF. It may be a scan, so it's only found by what you write here.</small>")
     }
@@ -308,7 +300,7 @@ fn App.paper_invoice(app: App, d: invoice.Document) -> str {
 
 /// The documents that go with the open invoice.
 fn App.papers_fold(app: App, form: Form) -> str {
-    let .Some(place) = form.saved else { return fold("vault", "Documents", "<small>Save this invoice first. Then you can attach receipts, orders and contracts to it.</small>") }
+    let .Some(place) = form.saved else { return fold("Documents", "<small>Save this invoice first. Then you can attach receipts, orders and contracts to it.</small>") }
     let rows = app.attached(place.id)
     let out = "<ul class=\"attached-list\">"
     for d in rows {
@@ -317,27 +309,27 @@ fn App.papers_fold(app: App, form: Form) -> str {
     }
     out.push("</ul>")
     if rows.is_empty() { out.push("<small>${if app.papers_settled() { "Drop files here, or choose from your vault." } else { "Loading documents…" }}</small>") }
-    out.push(button("outline", "vault.choose", "", "${icon("plus")}Attach from vault"))
+    out.push(button("outline", "vault.choose", "", "Attach from vault"))
     if !rows.is_empty() {
         out.push(busy_button("outline", "download-bundle", "", app.vault.saving, "download", "Download with ${plural(rows.len(), "document", "documents")}"))
     }
-    fold("vault", "Documents", out)
+    fold("Documents", out)
 }
 
-/// `Receipt · Mar 12, 2026 · RM 1,250.50`, as far as it's known.
+/// Its type, its day and its amount, as far as they're known.
 fn paper_line(d: invoice.Document) -> str {
     let parts: Vec<str> = []
     if !d.category.is_empty() { parts.push(esc(invoice.category_name(d.category))) }
     parts.push(day_text(if d.day.is_empty() { d.created_day } else { d.day }))
     if !d.amount.is_empty() { parts.push(paper_amount(d)) }
-    std.text.join(parts, " · ")
+    apart(parts)
 }
 
 /// Documents to attach to an invoice, those that seem to go with it first.
 fn App.attach_view(app: App, place: Place) -> str {
     let papers = app.library.papers
     if papers.server.is_empty() && papers.local.is_empty() {
-        return empty("vault", if app.papers_settled() { "Your vault is empty" } else { "Loading documents..." }, "", "")
+        return if app.papers_settled() { empty("Your vault is empty", "", "") } else { loading("Loading documents…") }
     }
     let words = invoice.search_words(app.prompt.find)
     let likely = ""
@@ -352,12 +344,12 @@ fn App.attach_view(app: App, place: Place) -> str {
             count += 1
             if count > PAGE { continue }
         }
-        let mark = if match_found { badge("green", "Mentions this invoice") } else { when(!d.invoice.is_empty(), badge("yellow", if app.library.purchases.by_id(d.invoice) is .Some(_) { "On an expense" } else { "On another invoice" })) }
+        let mark = if match_found { "<small>Mentions this invoice</small>" } else { when(!d.invoice.is_empty(), badge("yellow", if app.library.purchases.by_id(d.invoice) is .Some(_) { "On an expense" } else { "On another invoice" })) }
         let row = "<li><button type=\"button\" data-on=\"vault.attach\" data-key=\"${esc(key)}\"><strong>${esc(d.name())}</strong><span>${paper_line(d)}</span>$mark</button></li>"
         if match_found { likely.push(row) } else { rest.push(row) }
     }
     let out = app.find_field("Search documents")
-    if likely.is_empty() && rest.is_empty() { out.push(empty("search", "No documents to attach", "", "")) }
+    if likely.is_empty() && rest.is_empty() { out.push(empty("No documents to attach", "", "")) }
     out.push("<ul class=\"import\">$likely$rest</ul>")
     if count > PAGE { out.push("<small>And ${count - PAGE} more. Search to find them.</small>") }
     out
@@ -376,16 +368,16 @@ fn viewer(d: invoice.Document) -> str {
 
 /// One document. `viewer.js` fills the preview and runs the buttons beside it.
 fn App.paper_view(app: App, place: Place) -> str {
-    let back = "<a class=\"button secondary\" href=\"${esc(app.vault.filter.address())}\">${icon("arrow-left")}Back to Vault</a>"
+    let back = "<a class=\"button secondary\" href=\"${esc(app.vault.filter.address())}\">${icon("arrow-left")}Back to vault</a>"
     let .Some(d) = app.library.papers.find(place) else {
-        if !app.papers_settled() { return empty("loader-circle", "Loading document...", "", "") }
-        return empty("file-ban", "Document not found", "It may have been deleted, or it's in another account or browser.", back)
+        if !app.papers_settled() { return loading("Loading the document…") }
+        return empty("Document not found", "It may have been deleted, or it's in another account or browser.", back)
     }
     let save = busy_button("secondary", "vault.save", place.key(), app.vault.saving, "download", "Download")
 
 
     let words = "<div class=\"paper-words\"><textarea class=\"paper-title\" rows=\"1\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"title\" data-line aria-label=\"Title\" placeholder=\"${esc(d.file_name)}\">${esc(d.title)}</textarea><textarea rows=\"2\" maxlength=\"${invoice.MAX_SUMMARY}\" data-commit=\"vault.edit\" data-key=\"summary\" aria-label=\"Summary\" placeholder=\"Add summary…\">${esc(d.summary)}</textarea>${app.paper_details(d)}</div>"
-    let facts = "<dl class=\"paper-facts\"><h2>File Info</h2>${fact("Original File Name", esc(d.file_name))}${fact("File Size", invoice.size_text(d.size))}${fact("Uploaded By", app.uploader(d.storage))}${fact("Uploaded On", day_text(d.created_day))}${fact("File Type", esc(d.label()))}</dl>"
+    let facts = "<dl class=\"paper-facts\"><h2>File</h2>${fact("Name", esc(d.file_name))}${fact("Size", invoice.size_text(d.size))}${fact("Uploaded", day_text(d.created_day))}${when(d.storage is .Local && app.library.user is .Some(_), fact("Kept", "Only in this browser"))}</dl>"
     let folded = app.vault.folded
     "<div class=\"paper-view${when(folded, " folded")}\"><header>$back<span></span>${app.paper_steps(place.key())}<button type=\"button\" class=\"button ghost square\" data-on=\"vault.fold\" aria-expanded=\"${!folded}\" aria-label=\"Details\" title=\"Details\">${icon("panel-right")}</button>${icon_button("ghost", "vault.delete", place.key(), "trash", "Delete document")}$save</header><div class=\"paper-main\">${viewer(d)}<aside aria-label=\"Details\"${when(folded, " hidden")}>$words$facts</aside></div></div>"
 }
