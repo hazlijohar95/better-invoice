@@ -34,4 +34,22 @@ Three migrations need care:
 
 Neon takes a snapshot of production every day at 19:00 UTC and keeps it for 14 days. It can also go back to any moment in the last day. Both are under **Backup & Restore** in its console.
 
-Restoring a snapshot gives the database a new password, so update the Worker's `DATABASE_URL` secret afterwards.
+Going back also brings back what was deleted since: API keys, sessions, connected apps and webhooks that someone removed work again. So after either one:
+
+1. Run the files in `migrations/` that are newer than the data.
+2. Log everyone out, and take away all access given to programs:
+
+   ```sql
+   BEGIN;
+   DELETE FROM sessions;
+   DELETE FROM api_keys;
+   DELETE FROM connections;
+   DELETE FROM claims;
+   DELETE FROM webhooks;
+   COMMIT;
+   ```
+
+3. After a snapshot, update the Worker's `DATABASE_URL` secret, since the database has a new password. The site doesn't work until then, so do this last.
+4. Tell people to log in again, make new API keys, connect their apps and add their webhooks again.
+
+Accounts, invoices and shared links that were deleted since are back too. The database can't tell which, so ask people to check theirs. Taking away every link would also break the ones that customers still use.
