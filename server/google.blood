@@ -8,11 +8,13 @@ pub struct Config {
     pub google_secret: str = ""
 }
 
-/// Reaches Google's servers.
-pub service Google {
+/// Reaches other servers.
+pub service Web {
     /// Posts `form`, or gets the page when it's empty, with `token` as proof of who asks when there
     /// is one. Answers with the body, or `.None` if Google refused or couldn't be reached.
-    fn ask(url: str, form: str, token: str) -> Option<str>
+    fn google(url: str, form: str, token: str) -> Option<str>
+    /// The page where an app says who it is, or `.None` when there's nothing to read.
+    fn page(url: str) -> Option<str>
 }
 
 pub fn Config.can_sign_in(c: Config) -> bool { !c.google_id.is_empty() && !c.google_secret.is_empty() }
@@ -83,7 +85,7 @@ struct TokenReply { access_token: str }
 
 /// Trades the code Google sent back for the person's profile. Both requests go straight to Google
 /// over TLS, so the reply needs no signature check.
-fn Config.fetch_profile(c: Config, code: str, trip: Trip) -> Option<Profile> needs { Google } {
+fn Config.fetch_profile(c: Config, code: str, trip: Trip) -> Option<Profile> needs { Web } {
     let form: str = ""
     push_field(mut form, "client_id", c.google_id)
     push_field(mut form, "client_secret", c.google_secret)
@@ -91,6 +93,6 @@ fn Config.fetch_profile(c: Config, code: str, trip: Trip) -> Option<Profile> nee
     push_field(mut form, "code_verifier", trip.verifier)
     push_field(mut form, "grant_type", "authorization_code")
     push_field(mut form, "redirect_uri", c.callback())
-    let token = (try std.json.decode<TokenReply>(Google.ask("https://oauth2.googleapis.com/token", form, "")?)).ok()?
-    (try std.json.decode<Profile>(Google.ask("https://openidconnect.googleapis.com/v1/userinfo", "", token.access_token)?)).ok()
+    let token = (try std.json.decode<TokenReply>(Web.google("https://oauth2.googleapis.com/token", form, "")?)).ok()?
+    (try std.json.decode<Profile>(Web.google("https://openidconnect.googleapis.com/v1/userinfo", "", token.access_token)?)).ok()
 }

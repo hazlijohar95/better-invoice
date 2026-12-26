@@ -29,6 +29,7 @@ type Cell = { n?: number | null; s?: string | null };
 type Ask =
 	| { Sql: { queries: { text: string; values: Cell[] }[] } }
 	| { Google: { url: string; form: string; token: string } }
+	| { Page: { url: string } }
 	| { Store: { name: string; size: number; head: number } }
 	| { Drop: { names: string[] } }
 	| { Deliver: { webhooks: string[] } };
@@ -38,6 +39,9 @@ const MAX_BODY = 2 * 1024 * 1024;
 /** How long Postgres or Google may take to answer. */
 const WAIT_MS = 10_000;
 
+/** The largest page an app may have to say who it is, and how long that may take. */
+const MAX_PAGE = 64 * 1024;
+const PAGE_MS = 5_000;
 /** How long a file may take to arrive. */
 const UPLOAD_MS = 600_000;
 /** How the API says which kept file to answer with. */
@@ -87,13 +91,13 @@ function isFile(request: Request): boolean {
 	return request.body !== null && request.headers.get("Content-Type") === "application/octet-stream";
 }
 
-/** The body, or nothing as soon as it turns out to be larger than `MAX_BODY`. */
-async function read(request: Request): Promise<Uint8Array | undefined> {
+/** The body, or nothing as soon as it turns out to be larger than `most`. */
+async function read(from: Request | Response, most = MAX_BODY): Promise<Uint8Array | undefined> {
 	const parts: Uint8Array[] = [];
 	let size = 0;
-	for await (const part of request.body ?? []) {
+	for await (const part of from.body ?? []) {
 		size += part.length;
-		if (size > MAX_BODY) return undefined;
+		if (size > most) return undefined;
 		parts.push(part);
 	}
 	return new Uint8Array(await new Blob(parts).arrayBuffer());
@@ -157,6 +161,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 async function carryOut(ask: Ask, request: Request): Promise<object> {
 	if ("Sql" in ask) return runQueries(ask.Sql.queries);
 	if ("Google" in ask) return askGoogle(ask.Google);
+	if ("Page" in ask) return readPage(ask.Page.url);
 	if ("Store" in ask) return storeFile(ask.Store, request);
 	if ("Drop" in ask) await dropFiles(ask.Drop.names);
 	else ring(ask.Deliver.webhooks);
@@ -291,6 +296,17 @@ async function askGoogle({ url, form, token }: { url: string; form: string; toke
 			signal: AbortSignal.timeout(WAIT_MS),
 		});
 		return { body: reply.ok ? await reply.text() : null };
+	} catch {
+		return { body: null };
+	}
+}
+
+/** The page of an app, whose address came from outside: nothing goes along with it, and it leads nowhere else. */
+async function readPage(url: string): Promise<object> {
+	try {
+		const reply = await fetch(url, { headers: { Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(PAGE_MS) });
+		const body = reply.ok ? await read(reply, MAX_PAGE) : undefined;
+		return { body: body ? decoder.decode(body) : null };
 	} catch {
 		return { body: null };
 	}

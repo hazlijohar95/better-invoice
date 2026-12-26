@@ -13,6 +13,7 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0008_api_keys.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0009_webhooks.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0010_links.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0011_connected_apps.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY); CREATE TABLE told (id TEXT)")?
 }
 
@@ -44,8 +45,8 @@ layer Shelf: Files needs { sql.Db } {
 fn form_value(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
 
 /// Google, for one sign-in with the code "c". It reads the form as strictly as the real one.
-layer GoogleSays: Google {
-    fn ask(url: str, form: str, token: str) -> Option<str> {
+layer GoogleSays: Web {
+    fn google(url: str, form: str, token: str) -> Option<str> {
         if url.ends_with("/userinfo") {
             assert form.is_empty() && token == "t"
             return .Some(r#"{"sub":"7","email":"ada@example.com","email_verified":true,"name":"Ada"}"#)
@@ -57,6 +58,15 @@ layer GoogleSays: Google {
         assert form_value(form, "redirect_uri").ends_with("/api/auth/callback/google")
         assert form_value(form, "code_verifier").len() >= 43
         .Some(r#"{"access_token":"t","expires_in":3599}"#)
+    }
+    /// Two apps: one on a site, and one on people's computers. The third lies about its address.
+    fn page(url: str) -> Option<str> {
+        match url {
+            "https://ai.test/client.json" => .Some(r#"{"client_id":"https://ai.test/client.json","client_name":"Some AI","redirect_uris":["https://ai.test/back?x=1"],"token_endpoint_auth_method":"private_key_jwt"}"#)
+            "https://code.test/client.json" => .Some(r#"{"client_id":"https://code.test/client.json","client_name":"Code","redirect_uris":["http://localhost/callback","http://127.0.0.1/callback"]}"#)
+            "https://liar.test/client.json" => .Some(r#"{"client_id":"https://ai.test/client.json","client_name":"Some AI","redirect_uris":["https://liar.test/back"]}"#)
+            _ => .None
+        }
     }
 }
 
@@ -679,6 +689,8 @@ test "a key that reads can't write, and no key can touch the account" {
         assert http.call(.Post, "/api/invoices", writes, new).status == 201
         assert http.call(.Get, "/api/invoices/a", reads).status == 200
         for e in ROUTES {
+            // Those that are open don't look at a key at all.
+            if e.open { continue }
             let path = e.path.replace("{id}", "a").replace("{event}", "p")
             if !e.keys { assert http.call(e.method, path, writes).status == 403 }
             if !(e.method is .Get) && !e.reads { assert http.call(e.method, path, reads).status == 403 }

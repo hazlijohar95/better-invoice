@@ -720,7 +720,7 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 9
+    assert invoice.SCREENS.len() == 10
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
@@ -1472,4 +1472,79 @@ test "logging out says how many drafts it deletes" {
     tell(mut app, "drafts", "", std.json.encode(Draft { id: "d", owner: "a@example.com", invoice: new_invoice("2026-01-01") }))
     tell(mut app, "sign-out", "", "")
     assert app.view().contains("2 invoices for your account aren't saved yet")
+}
+
+/// Whether the line of the consent screen with this text is out of sight.
+fn folded(page: str, text: str) -> bool {
+    let parts = page.splitn(text, 2)
+    assert parts.len() == 2
+    let lines = parts[0].split("<li class=")
+    lines[lines.len() - 1].contains("folded")
+}
+
+const ASKED: str = "client_id=https%3A%2F%2Fai.test%2Fa&state=1"
+
+test "an app that asks is shown as it is, and gets the answer" {
+    let app = App.new()
+    tell(mut app, "start", "/connect?$ASKED", "")
+    // Nothing of the account is asked for before it's known who's there.
+    assert app.commands.len() == 1 && (asked(app, "http") ?? { return assert false }).key == "GET /api/connect?$ASKED"
+    assert app.address() == "/connect?$ASKED"
+    tell(mut app, "connect.asked", "", r#"{"name":"<b>AI","site":"ai.test","writes":true,"email":"a@example.com","syncs":false}"#)
+    let page = app.view()
+    assert page.contains("&lt;b&gt;AI wants to use your invoices") && page.contains("ai.test") && page.contains("a@example.com") && !page.contains("sidebar")
+    // It starts with the least.
+    assert !folded(page, "It can't change anything") && folded(page, "Create and edit invoices") && folded(page, "Save to your account") && folded(page, "It can't delete")
+    tell(mut app, "connect.access", "", "write")
+    let more = app.view()
+    assert folded(more, "It can't change anything") && !folded(more, "Create and edit invoices") && !folded(more, "Save to your account") && !folded(more, "It can't delete")
+
+    tell(mut app, "connect.answer", "allow", "")
+    let said = asked(app, "http") ?? { return assert false }
+    assert said.key == "POST /api/connect" && said.value.contains("\"access\":\"write\"")
+    tell(mut app, "connect.answer", "allow", "")
+    assert app.commands.is_empty()
+    refuse(mut app, "connect.answered", "", "Down")
+    assert !app.connect.busy && asked(app, "leave") is .None
+    tell(mut app, "connect.answer", "cancel", "")
+    assert !(asked(app, "http") ?? { return assert false }).value.contains("\"access\":\"")
+    tell(mut app, "connect.answered", "", r#"{"to":"https://ai.test/back?error=access_denied"}"#)
+    assert (asked(app, "leave") ?? { return assert false }).key == "https://ai.test/back?error=access_denied"
+}
+
+test "an app on this computer is pointed out, and one that only reads gets no choice" {
+    let app = App.new()
+    tell(mut app, "start", "/connect?$ASKED", "")
+    tell(mut app, "connect.asked", "", r#"{"name":"Code","site":"","writes":false,"email":"a@example.com","syncs":true}"#)
+    assert app.view().contains("On this computer") && app.view().contains("Did you just start this yourself?") && !app.view().contains("Read and write")
+}
+
+test "whoever isn't logged in comes back to the question, and a wrong one leads nowhere" {
+    let app = App.new()
+    tell(mut app, "start", "/connect?$ASKED", "")
+    app.handle(Event { name: "connect.asked", ok: false, code: "401", value: "Log in" })
+    assert app.view().contains("Log in to connect an app") && app.view().contains("back=%2Fconnect%3Fclient_id")
+    refuse(mut app, "connect.asked", "", "This app is <odd>")
+    assert app.view().contains("This app is &lt;odd&gt;") && !app.view().contains("Allow")
+}
+
+test "connected apps are listed, and disconnected" {
+    let app = started("/settings/apps", true)
+    assert app.view().contains("Loading your apps")
+    tell(mut app, "apps.load", "", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/apps"
+    tell(mut app, "apps", "", r#"{"address":"https://ours.test/api/mcp","apps":[{"id":"c","name":"<AI>","site":"ai.test","access":"write","createdAt":5,"createdDay":"2026-12-20"},{"id":"d","name":"Code","site":"","access":"read","createdAt":5,"createdDay":"2026-12-20","usedAt":6,"usedDay":"2026-12-24"}]}"#)
+    let page = app.view()
+    assert page.contains("&lt;AI&gt;") && page.contains("On a computer") && page.contains("never used") && page.contains("last used Dec 24, 2026")
+    tell(mut app, "apps.copy", "", "")
+    assert (asked(app, "clip") ?? { return assert false }).value == "https://ours.test/api/mcp"
+    tell(mut app, "apps.drop", "c", "")
+    assert app.view().contains("Disconnect &lt;AI&gt;?")
+    tell(mut app, "confirm", "", "")
+    let gone = asked(app, "http") ?? { return assert false }
+    assert gone.key == "DELETE /api/apps/c"
+    tell(mut app, gone.then, gone.tag, "")
+    assert app.prompt.dialog is .None && (asked(app, "http") ?? { return assert false }).key == "GET /api/apps"
+    tell(mut app, "signed-out", "", "")
+    assert app.apps.list.is_empty()
 }

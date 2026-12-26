@@ -494,12 +494,49 @@ tbody :is(td, th) { padding: 9px 12px; white-space: nowrap; }
 .setting p { max-width: 460px; color: var(--muted-foreground); font-size: 13px; }
 .setting > .button { flex: none; }
 
+/* Letting an app in */
+
+.connect { position: fixed; inset: 0; overflow-y: auto; display: grid; padding: 24px 12px; background: radial-gradient(var(--border) 1px, transparent 1.5px) 0 0 / 14px 14px, var(--card); }
+.connect > main { width: min(420px, 100%); margin: auto; display: flex; flex-direction: column; gap: 16px; padding: 32px 28px 22px; border-radius: 24px; background: var(--popover); box-shadow: var(--floating); animation: open 0.3s var(--out); }
+.connect h1 { font: 500 23px/1.2 var(--display); letter-spacing: -0.02em; text-align: center; text-wrap: balance; overflow-wrap: anywhere; }
+.meet { display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }
+.meet i { width: 44px; height: 2px; background: radial-gradient(circle, var(--field) 1px, transparent 1.4px) 0 0 / 7px 2px repeat-x; animation: reach 1.1s linear infinite; }
+.tile-app { display: grid; place-items: center; width: 60px; height: 60px; border-radius: 18px; background: var(--background); box-shadow: var(--raised); font: 500 26px/1 var(--display); }
+.meet .tile-app:first-child:not(:last-child) { background: var(--key); color: var(--key-foreground); }
+.connect .from, .connect .lead, .connect .later { color: var(--muted-foreground); text-align: center; }
+.connect .from { display: flex; align-items: center; gap: 6px; align-self: center; max-width: 100%; margin-top: -8px; padding: 4px 11px; border-radius: 99px; background: var(--accent); color: var(--foreground); font: 500 12.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+.connect .from .icon { width: 14px; height: 14px; }
+.connect .lead { margin-top: -10px; }
+.connect .later { font-size: 12.5px; }
+.as { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-width: 1px; border-radius: var(--radius); }
+.as > :nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.as a { color: var(--muted-foreground); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.as a:hover { color: var(--foreground); }
+.connect .choices { display: grid; }
+.connect .choices label { height: 32px; }
+/* Its top stays where it is, so what's under the pointer does too when the list grows. */
+.connect.asks > main { margin-top: max(0px, 50dvh - 300px); }
+.may { margin-bottom: -10px; padding: 2px 4px; }
+.may li { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.45s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease 0.12s, visibility 0.45s; }
+.may .folded { grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition-duration: 0.45s, 0.18s, 0.45s; transition-delay: 0s; }
+.may div { display: flex; gap: 10px; min-height: 0; overflow: hidden; }
+.may div > * { margin-bottom: 10px; }
+.may .icon { margin-top: 1px; color: var(--green); stroke-width: 2; }
+.may .cannot { color: var(--muted-foreground); }
+.may .cannot .icon { color: inherit; }
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
+.answers .button { height: 42px; font-size: 14px; }
+.connect .button.google { height: 42px; font-size: 14px; }
+.connect .empty { padding: 20px 0 14px; }
+@keyframes reach { to { background-position: 7px 0; } }
+
 /* API keys */
 
 .group > p a { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
 .key-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .key-form .field { flex: 1 1 200px; }
 .new-key { padding: 14px 16px; border-width: 1px; border-radius: var(--radius); background: color-mix(in oklab, var(--green) 9%, transparent); }
+.new-key.plain { background: none; }
 .new-key p { color: var(--muted-foreground); font-size: 13px; }
 .new-key div { display: flex; gap: 8px; margin-top: 10px; }
 .new-key input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; }

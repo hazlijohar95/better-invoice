@@ -1,0 +1,160 @@
+/// Letting an app, such as an AI, into the account: the screen that asks, where the app sends people, and
+/// the list under Settings of those that are in.
+namespace web
+
+pub struct Connect {
+    /// What the app sent along. The server reads it.
+    query: str = ""
+    ask: Option<invoice.AppAsk> = .None
+    /// Whether nobody is logged in.
+    logged_out: bool = false
+    /// Why there's nothing to allow.
+    lost: str = ""
+    access: invoice.Access = .Read
+    /// The answer is on its way.
+    busy: bool = false
+}
+
+pub struct Apps {
+    list: Vec<invoice.ConnectedApp> = []
+    /// What an app has to be given to connect.
+    address: str = ""
+    state: Load = .Waiting
+}
+
+fn App.ask_about(mut app: App, query: str) {
+    app.connect = Connect { query: query.clone() }
+    app.commands.push(http("GET /api/connect?$query", "").then("connect.asked", ""))
+}
+
+/// Asks for the connected apps, on the screen that shows them.
+fn App.load_apps(mut app: App) {
+    if app.route == Route.Settings(.Apps) && app.library.user is .Some(_) { app.commands.push(http("GET /api/apps", "").then("apps", "")) }
+}
+
+fn App.on_connect(mut app: App, e: Event) -> bool {
+    match e.name {
+        "connect.asked" => {
+            app.connect.ask = e.read<invoice.AppAsk>()
+            app.connect.logged_out = !e.ok && e.code == "401"
+            app.connect.lost = if app.connect.ask.is_some() || app.connect.logged_out { "" } else if e.ok { "The answer could not be read." } else { e.value.clone() }
+        }
+        "connect.access" => { app.connect.access = invoice.Access.parse(e.value) ?? .Read }
+        "connect.answer" => {
+            if app.connect.busy || app.connect.ask is .None { return true }
+            app.connect.busy = true
+            let access: Option<invoice.Access> = if e.key == "allow" { .Some(app.connect.access) } else { .None }
+            app.commands.push(http("POST /api/connect", std.json.encode(invoice.AppAnswer { query: app.connect.query.clone(), access })).then("connect.answered", ""))
+        }
+        "connect.answered" => {
+            if e.read<invoice.AppReply>() is .Some(reply) {
+                app.commands.push(Command { name: "leave", key: reply.to.clone() })
+            } else {
+                app.connect.busy = false
+                app.connect.logged_out = e.code == "401"
+                if !app.connect.logged_out { app.bad("Could not connect the app", e.value) }
+            }
+        }
+        "apps" => {
+            let found = e.read<invoice.ConnectedApps>()
+            app.apps.state = load_of(found.is_some())
+            if move found is .Some(f) {
+                app.apps.address = f.address.clone()
+                app.apps.list = f.apps.clone()
+            }
+        }
+        "apps.load" => app.load_apps()
+        "apps.copy" => app.commands.push(Command { name: "clip", value: app.apps.address.clone(), then: "apps.copied" })
+        "apps.copied" => { if e.ok { app.good("Address copied", "") } else { app.bad("Could not copy the address", "Select it and copy it yourself.") } }
+        "apps.drop" => { app.prompt.dialog = .DropApp(e.key.clone()) }
+        "apps.dropped" => {
+            app.prompt.busy = false
+            if e.ok {
+                app.prompt.dialog = .None
+                app.good("App disconnected", "It can't reach your account any more.")
+            } else {
+                app.bad("Could not disconnect the app", e.value)
+            }
+            app.load_apps()
+        }
+        _ => return false
+    }
+    true
+}
+
+fn drop_app(id: str) -> Command { http("DELETE /api/apps/$id", "").then("apps.dropped", id) }
+
+/// The first letter or digit of a name, for an app's tile. Its own logo could be anyone's.
+fn first_letter(name: str) -> str {
+    for c in name.trim().chars() {
+        let out: str = ""
+        std.text.push_scalar(mut out, c)
+        return std.text.upper(out)
+    }
+    "?"
+}
+
+/// What an app may do with some access. Each line is something the tools in `server/mcp.blood` do or can't.
+/// The lines of the other choice are there too, folded, so that they can open and close.
+fn may_do(access: invoice.Access, syncs: bool) -> str {
+    let writes = access is .Write
+    let out = "<ul class=\"may\">"
+    out.push(may_line(true, true, "See your invoices, clients, payments and totals"))
+    out.push(may_line(true, true, "Search the documents in your vault"))
+    out.push(may_line(true, writes, "Create and edit invoices, and mark them as sent, paid or void"))
+    if !syncs { out.push(may_line(true, writes, "Save to your account. This turns on data sync, which is off now")) }
+    out.push(may_line(false, writes, "It can't delete or share invoices, or change your account"))
+    out.push(may_line(false, !writes, "It can't change anything"))
+    out.push("</ul>")
+    out
+}
+
+fn may_line(can: bool, shown: bool, text: str) -> str {
+    let picture: str = if can { "tick" } else { "x" }
+    "<li class=\"${if can { "can" } else { "cannot" }}${when(!shown, " folded")}\"><div>${icon(picture)}<span>$text</span></div></li>"
+}
+
+fn App.connect_view(app: App) -> str {
+    let mark = "<img src=\"/official/mark.svg\" alt=\"Invoice by Better-Accountant\" width=\"34\" height=\"34\">"
+    let c = app.connect
+    let inner = if c.logged_out {
+        "<div class=\"meet\"><span class=\"tile-app\">$mark</span></div><h1>Log in to connect an app</h1><p class=\"lead\">Then you choose what it may do.</p>${app.google_button()}"
+    } else if c.ask is .Some(ask) {
+        let here = ask.site.is_empty()
+        let from = if here { "${icon("computer")}On this computer (localhost)" } else { esc(ask.site) }
+        let warning = when(here, alert("warn", "Did you just start this yourself?", "We can't check which program on this computer is asking. If it wasn't you, cancel."))
+        let choice = when(ask.writes, segments("connect.access", "What it may do", ACCESS, c.access.name()))
+        let off = when(c.busy, " disabled")
+        "<div class=\"meet\"><span class=\"tile-app\" aria-hidden=\"true\">${esc(first_letter(ask.name))}</span><i></i><span class=\"tile-app\">$mark</span></div><h1>${esc(ask.name)} wants to use your invoices</h1><p class=\"from\">$from</p>$warning<div class=\"as\"><span class=\"avatar\">${esc(first_letter(ask.email))}</span><span>${esc(ask.email)}</span><a href=\"${app.sign_in_address()}\">Switch account</a></div>$choice${may_do(c.access, ask.syncs)}<div class=\"answers\"><button type=\"button\" class=\"button outline\" data-on=\"connect.answer\" data-key=\"cancel\"$off>Cancel</button><button type=\"button\" class=\"button\" data-on=\"connect.answer\" data-key=\"allow\"$off>${when(c.busy, icon("loader-circle"))}Allow</button></div><p class=\"later\">You can disconnect it any time in Settings.</p>"
+    } else if c.lost.is_empty() {
+        empty("loader-circle", "Opening…", "", "")
+    } else {
+        empty("triangle-alert", "This app can't be connected", c.lost, "<a class=\"button outline\" href=\"/dashboard\">Go to your invoices</a>")
+    }
+    "<div class=\"connect${when(c.ask.is_some(), " asks")}\"><main data-id=\"connect\">$inner</main></div>"
+}
+
+fn App.connect_title(app: App) -> str { if app.connect.ask is .Some(ask) { "Connect ${ask.name}" } else { "Connect an app" } }
+
+fn App.apps_settings(app: App) -> str {
+    let about = "Let an AI app work with the invoices in your account."
+    if app.library.user is .None { return group("Connected Apps", about, app.account_settings()) }
+    let body = match app.apps.state {
+        .Waiting => return group("Connected Apps", about, bones("Loading your apps"))
+        .Failed => return group("Connected Apps", about, setting("Your apps couldn't be loaded", "The server didn't answer.", button("outline", "apps.load", "", "Retry")))
+        .Ready => "<div class=\"new-key plain\"><strong>Connect an app</strong><p>In the app's settings, add a connector or MCP server with this address. It then sends you here to allow it.</p><div><input readonly aria-label=\"The address to give the app\" value=\"${esc(app.apps.address)}\">${button("", "apps.copy", "", "Copy")}</div></div>"
+    }
+    let rows = std.text.join([app_view(a) for a in app.apps.list], "")
+    "${group("Connected Apps", about, body)}${when(!rows.is_empty(), group("Your apps", "", rows))}"
+}
+
+fn app_view(a: invoice.ConnectedApp) -> str {
+    let used = if a.used_day.is_empty() { "never used" } else { "last used ${day_text(a.used_day)}" }
+    let site: str = if a.site.is_empty() { "On a computer" } else { a.site.clone() }
+    setting("${esc(a.name)} ${badge(if a.access is .Write { "blue" } else { "gray" }, if a.access is .Write { "Read and write" } else { "Read only" })}", "${esc(site)} · connected ${day_text(a.created_day)} · $used", button("outline", "apps.drop", a.id, "Disconnect"))
+}
+
+fn App.drop_app_dialog(app: App, id: str) -> str {
+    let name = if app.apps.list.find_index({ a => a.id == id }) is .Some(i) { app.apps.list[i].name.clone() } else { "this app" }
+    app.modal("trash", "Disconnect ${esc(name)}?", "It can't reach your account any more. Your invoices stay.", "", app.actions("danger", "Disconnect", true))
+}

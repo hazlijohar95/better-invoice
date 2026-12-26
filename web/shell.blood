@@ -19,7 +19,7 @@ fn App.path(app: App) -> str {
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
-        .Edit(_) | .Shared(_) | .Missing => ""
+        .Edit(_) | .Shared(_) | .Connect | .Missing => ""
     }
 }
 
@@ -32,6 +32,7 @@ fn App.address(app: App) -> str {
         .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
         .Shared(link) => "${invoice.LINK}$link"
+        .Connect => "${invoice.CONNECT}?${app.connect.query}"
         _ => app.path()
     }
 }
@@ -48,12 +49,15 @@ fn App.heading(app: App) -> (str, str) {
 
 fn App.title(app: App) -> str {
     if app.route is .Shared(_) { return app.shared_title() }
+    if app.route is .Connect { return app.connect_title() }
     let (_, name) = app.heading()
     "$name - Invoice by Better-Accountant"
 }
 
 fn App.view(app: App) -> str {
     if app.route is .Shared(_) { return app.shared_view() }
+    // A dialog can't be open here, but its messages can.
+    if app.route is .Connect { return app.connect_view() }
     let (picture, name) = app.heading()
     let main = match app.route {
         .Dashboard => app.dashboard_view()
@@ -62,7 +66,7 @@ fn App.view(app: App) -> str {
         .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
-        .Shared(_) | .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
+        .Shared(_) | .Connect | .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
     "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${icon(picture)}$name</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
 }
@@ -134,11 +138,13 @@ fn App.sidebar(app: App) -> str {
 }
 
 /// Goes to Google, and comes back to the open screen.
-fn App.google_button(app: App) -> str {
+fn App.google_button(app: App) -> str { "<a class=\"button google\" href=\"${app.sign_in_address()}\">${icon("google")}Continue with Google</a>" }
+
+fn App.sign_in_address(app: App) -> str {
     let back: str = ""
     let at = app.address()
     std.url.push_query(mut back, "back", if at.is_empty() { "/dashboard" } else { at })
-    "<a class=\"button google\" href=\"/api/auth/google?${esc(back)}\">${icon("google")}Continue with Google</a>"
+    "/api/auth/google?${esc(back)}"
 }
 
 fn initials(name: str, email: str) -> str {
@@ -202,6 +208,7 @@ fn App.dialog_view(app: App) -> str {
         .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
         .Share(place) => app.share_dialog(place)
         .DropKey(id) => app.drop_key_dialog(id)
+        .DropApp(id) => app.drop_app_dialog(id)
         .DropWebhook(id) => app.drop_webhook_dialog(id)
         .SignOut => if app.library.owned_drafts().is_empty() {
             app.modal("log-out", "Log out without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Log out", true))

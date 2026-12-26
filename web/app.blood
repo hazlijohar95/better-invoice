@@ -14,6 +14,8 @@ pub enum Route {
     Edit(Place)
     /// Somebody's invoice, for whoever has its link.
     Shared(str)
+    /// Where an app asks to be let in.
+    Connect
     Missing
 }
 
@@ -55,6 +57,8 @@ pub struct App {
     keys: Keys = Keys {}
     webhooks: Webhooks = Webhooks {}
     shared: Shared = Shared {}
+    connect: Connect = Connect {}
+    apps: Apps = Apps {}
 
     months: u64 = 6
     currency: str = ""
@@ -85,6 +89,7 @@ fn route_of(address: str) -> Route {
         "/invoices" => .Invoices
         "/vault" => .Vault
         "/create/invoice" => .Create
+        "/connect" => .Connect
         _ => {
             if Section.at(path) is .Some(section) { return .Settings(section) }
             if after(path, invoice.LINK) is .Some(link) && invoice.is_id(link) { return .Shared(link.clone()) }
@@ -152,7 +157,7 @@ fn App.handle(mut app: App, e: Event) {
     match e.name {
         "start" => {
             app.theme = e.value.clone()
-            if route_of(e.key) is .Shared(_) { return app.arrive(e.key) }
+            if route_of(e.key) is .Shared(_) | .Connect { return app.arrive(e.key) }
             app.load_account()
             app.load_local()
             app.commands.push(list_pictures(.Local).then("images", ""))
@@ -230,7 +235,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         _ if e.name.starts_with("vault.") => app.on_vault(e)
         _ if e.name.starts_with("search") => app.on_search(e)
-        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_editor(e) { app.on_prompt(e) } }
+        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     match e.name {
         "papers" => {
@@ -241,6 +246,7 @@ fn App.handle(mut app: App, e: Event) {
         "me" => {
             app.load_keys()
             app.load_webhooks()
+            app.load_apps()
         }
         // They name people that a document may be from.
         "local" | "server" | "defaults" => app.interpret()
@@ -273,6 +279,7 @@ fn App.forget(mut app: App, storage: invoice.Storage) {
     if storage is .Server {
         app.keys = Keys {}
         app.webhooks = Webhooks {}
+        app.apps = Apps {}
     }
     app.vault.sending.retain({ s => s.paper.storage != storage })
     app.vault.chosen = []
@@ -293,6 +300,7 @@ fn App.arrive(mut app: App, address: str) {
         app.start = Start.read(query)
         if app.start is .Sample(_) { app.commands.push(Command { name: "recall", key: "sample", then: "sample.recalled" }) }
     }
+    if route is .Connect { app.ask_about(query) }
     app.open(route)
 }
 
@@ -311,8 +319,10 @@ fn App.open(mut app: App, route: Route) {
         app.commands.push(fetch_shared(link))
         return
     }
+    if route is .Connect { return }
     app.load_keys()
     app.load_webhooks()
+    app.load_apps()
     if keep { return }
     app.editor.close()
     app.read_open()
