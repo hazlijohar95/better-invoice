@@ -56,6 +56,7 @@ const decoder = new TextDecoder();
 
 export default {
 	async fetch(request) {
+		if (await isCrowding(request)) return Response.json({ error: "rate_limited", message: "Too many registrations from here. Wait a minute." }, { status: 429, headers: { "Retry-After": "60" } });
 		if (await isTooMuch(request)) return refuse(429, "This API key is used too often. Wait a minute.", { "Retry-After": "60" });
 		// A file goes to R2 without passing through the API, which only says where to.
 		if (isFile(request)) return handle(request, new Uint8Array());
@@ -83,6 +84,13 @@ async function isTooMuch(request: Request): Promise<boolean> {
 	// Counted by a hash, so that the key itself is handed to nothing else.
 	const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(shown)));
 	return !(await env.KEY_LIMIT.limit({ key: hex(sum) })).success;
+}
+
+/** Whether someone registers agents too often. It takes no key and no session, so it's counted by where it comes from. */
+async function isCrowding(request: Request): Promise<boolean> {
+	const from = request.headers.get("CF-Connecting-IP");
+	if (!from || !new URL(request.url).pathname.startsWith("/api/agent/")) return false;
+	return !(await env.AGENT_LIMIT.limit({ key: from })).success;
 }
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");

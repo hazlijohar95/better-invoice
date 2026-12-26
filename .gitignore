@@ -15,6 +15,7 @@ build/
 /public/blog/
 /public/samples/
 /public/_redirects
+/public/auth.md
 /public/robots.txt
 /public/sitemap.xml
 /worker/api.wasm

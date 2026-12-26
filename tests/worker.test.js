@@ -12,8 +12,9 @@ import { build } from "vite"
 const ROOT = new URL("..", import.meta.url)
 const SITE = "https://vault.test"
 const DAY = 86_400_000
-/** How often one key may be used here in a minute. */
+/** How often one key may be used here in a minute, and how often agents may register from one address. */
 const KEY_LIMIT = 40
+const AGENT_LIMIT = 5
 
 /** Invoices from before 0006, one with each status there was. */
 const OLD_STATUSES = `
@@ -135,6 +136,7 @@ before(async () => {
             GOOGLE_CLIENT_SECRET: text(""),
             DOCUMENTS: { type: "r2", name: "documents" },
             KEY_LIMIT: { type: "rate-limit", namespace: "1001", simple: { limit: KEY_LIMIT, period: 60 } },
+            AGENT_LIMIT: { type: "rate-limit", namespace: "1002", simple: { limit: AGENT_LIMIT, period: 60 } },
           },
         },
         dev: { outboundService: { type: "fetcher", handler: outside } },
@@ -520,4 +522,39 @@ test("a code that's traded twice at once ends the connection", async () => {
   const answers = await Promise.all([trade(), trade(), trade()])
   assert.ok(answers.filter((status) => status === 200).length <= 1)
   assert.equal((await db.query("SELECT * FROM connections")).rows.length, 0)
+})
+
+test("an agent registers, is let in with its code, and can't register without end", async () => {
+  await db.exec("UPDATE users SET email = 'ada@example.com' WHERE id = 'ada'; DELETE FROM claims")
+  const { agent_auth, token_endpoint } = await (await worker.dispatchFetch(`${SITE}/.well-known/oauth-authorization-server`)).json()
+  const post = (url, body, headers) => worker.dispatchFetch(url, { method: "POST", body, headers })
+  const register = (from) => post(agent_auth.identity_endpoint, JSON.stringify({ type: "service_auth", login_hint: "ada@example.com" }), { "Content-Type": "application/json", "CF-Connecting-IP": from })
+  const trade = async (form) => (await post(token_endpoint, new URLSearchParams(form).toString(), { "Content-Type": "application/x-www-form-urlencoded" })).json()
+
+  const { claim_token, claim } = await (await register("192.0.2.1")).json()
+  const ask = { grant_type: "urn:workos:agent-auth:grant-type:claim", claim_token }
+  assert.equal((await trade(ask)).error, "authorization_pending")
+  assert.equal((await trade(ask)).error, "slow_down")
+  const query = new URL(claim.verification_uri).search.slice(1)
+  assert.equal((await api("eve", "GET", `/connect?${query}`)).status, 403)
+  assert.equal((await (await api("ada", "GET", `/connect?${query}`)).json()).byCode, true)
+  assert.equal((await api("ada", "POST", "/connect", { query, access: "read", code: "x" })).status, 422)
+  assert.equal((await api("ada", "POST", "/connect", { query, access: "read", code: claim.user_code })).status, 200)
+  assert.equal((await db.query("SELECT * FROM claims")).rows.length, 0)
+
+  const first = await trade(ask)
+  assert.equal(first.scope, "read")
+  const second = await trade({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: first.identity_assertion })
+  const list = await post(`${SITE}/api/mcp`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), { Authorization: `Bearer ${second.access_token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" })
+  assert.equal((await list.json()).result.tools.length, 4)
+
+  // The count starts again with each minute of the clock, which may turn once on the way.
+  let last = 200
+  for (let i = 0; i < 2 * AGENT_LIMIT + 1 && last === 200; i++) {
+    const answer = await register("192.0.2.2")
+    await answer.text()
+    last = answer.status
+  }
+  assert.equal(last, 429)
+  assert.equal((await register("192.0.2.3")).status, 200)
 })

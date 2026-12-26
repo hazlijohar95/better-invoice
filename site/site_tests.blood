@@ -90,3 +90,12 @@ test "the page for developers has its text, headings and this site's address" {
         assert html.contains("<table>") && html.contains("href=\"/settings/keys\"") && html.contains("id=\"webhooks\"") && html.contains("https://x.test/api/mcp")
     }
 }
+
+test "agents are told how to get in, with this site's address" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("content/auth.md")?.replace("{origin}", "https://x.test")
+        // What the metadata in server/connect.blood names has to be here too.
+        for part in ["https://x.test/api/agent/identity", "https://x.test/api/agent/identity/claim", "https://x.test/api/oauth/token", "https://x.test/api/oauth/revoke", "urn:workos:agent-auth:grant-type:claim", "urn:ietf:params:oauth:grant-type:jwt-bearer", "service_auth"] { assert text.contains(part) }
+        assert text.starts_with("# auth.md") && !text.contains("{origin}")
+    }
+}

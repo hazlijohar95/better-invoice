@@ -1554,14 +1554,49 @@ test "whoever isn't logged in comes back to the question, and a wrong one leads 
     assert app.view().contains("This app is &lt;odd&gt;") && !app.view().contains("Allow")
 }
 
+test "an agent is let in with the code it shows" {
+    let app = App.new()
+    let about = r#"{"name":"An agent","site":"","writes":true,"email":"a@example.com","syncs":true,"byCode":true}"#
+    tell(mut app, "start", "/connect?claim=clv_1", "")
+    assert (asked(app, "http") ?? { return assert false }).key == "GET /api/connect?claim=clv_1"
+    tell(mut app, "connect.asked", "", about)
+    assert app.view().contains("The 6 digits your agent shows you") && app.view().contains("If someone else sent you the link or the code, cancel.") && !app.view().contains("On this computer")
+    assert app.view().contains("data-key=\"allow\" disabled")
+    tell(mut app, "connect.code", "", "12345")
+    tell(mut app, "connect.answer", "allow", "")
+    assert asked(app, "http") is .None
+    tell(mut app, "connect.code", "", "123 456")
+    assert !app.view().contains("data-key=\"allow\" disabled")
+    tell(mut app, "connect.answer", "allow", "")
+    assert (asked(app, "http") ?? { return assert false }).value.contains("\"code\":\"123456\"")
+    // A wrong code can be typed again.
+    refuse(mut app, "connect.answered", "", "That isn't the code")
+    assert !app.connect.busy && app.view().contains("The 6 digits your agent shows you")
+    tell(mut app, "connect.answer", "allow", "")
+    tell(mut app, "connect.answered", "", r#"{"to":""}"#)
+    // There's nowhere to go: the agent finds out by itself.
+    assert asked(app, "leave") is .None && app.view().contains("Your agent is connected") && !app.view().contains("Allow")
+
+    tell(mut app, "start", "/connect?claim=clv_2", "")
+    tell(mut app, "connect.asked", "", about)
+    tell(mut app, "connect.answer", "cancel", "")
+    assert asked(app, "http") is .Some(_)
+    tell(mut app, "connect.answered", "", r#"{"to":""}"#)
+    assert app.view().contains("Your agent wasn't let in")
+
+    tell(mut app, "start", "/connect?claim=clv_3", "")
+    app.handle(Event { name: "connect.asked", ok: false, code: "403", value: "It asked for <ada>" })
+    assert app.view().contains("It asked for &lt;ada&gt;") && app.view().contains("Switch account") && app.view().contains("back=%2Fconnect%3Fclaim")
+}
+
 test "connected apps are listed, and disconnected" {
     let app = started("/settings/apps", true)
     assert app.view().contains("Loading your apps")
     tell(mut app, "apps.load", "", "")
     assert (asked(app, "http") ?? { return assert false }).key == "GET /api/apps"
-    tell(mut app, "apps", "", r#"{"address":"https://ours.test/api/mcp","apps":[{"id":"c","name":"<AI>","site":"ai.test","access":"write","createdAt":5,"createdDay":"2026-12-20"},{"id":"d","name":"Code","site":"","access":"read","createdAt":5,"createdDay":"2026-12-20","usedAt":6,"usedDay":"2026-12-24"}]}"#)
+    tell(mut app, "apps", "", r#"{"address":"https://ours.test/api/mcp","apps":[{"id":"c","name":"<AI>","site":"ai.test","access":"write","createdAt":5,"createdDay":"2026-12-20"},{"id":"d","name":"Code","site":"","access":"read","createdAt":5,"createdDay":"2026-12-20","usedAt":6,"usedDay":"2026-12-24"},{"id":"e","name":"Agent","site":"","byCode":true,"access":"read","createdAt":5,"createdDay":"2026-12-20"}]}"#)
     let page = app.view()
-    assert page.contains("&lt;AI&gt;") && page.contains("On a computer") && page.contains("never used") && page.contains("last used Dec 24, 2026")
+    assert page.contains("With a code") && page.contains("&lt;AI&gt;") && page.contains("On a computer") && page.contains("never used") && page.contains("last used Dec 24, 2026")
     tell(mut app, "apps.copy", "", "")
     assert (asked(app, "clip") ?? { return assert false }).value == "https://ours.test/api/mcp"
     tell(mut app, "apps.drop", "c", "")
