@@ -38,10 +38,12 @@ pub enum Dialog {
     Erase(invoice.Storage, str)
     /// Deleting the purchase at this place.
     DropPurchase(Place)
+    /// Deleting the adjustment at this place.
+    DropAdjustment(Place)
     /// Closing the books up to this month, and opening the last closed ones again.
     Close(str)
     Reopen(str)
-    /// The open invoice or purchase was changed somewhere else since it was opened here.
+    /// What's open was changed somewhere else since it was opened here.
     Conflict
     /// Leaving what's being written for this address, with changes that can be neither saved nor kept.
     Leave(str)
@@ -137,6 +139,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         "reopen" => {
             app.prompt.dialog = .None
             if app.buying.form is .Some(_) { return app.reopen_purchase() }
+            if app.adjusting.form is .Some(_) { return app.reopen_adjustment() }
             let form = std.mem.take(mut app.editor.form) ?? { return }
             // What was typed goes, or it would come back as a draft.
             app.library.drop_draft(form.draft_id(), mut app.commands)
@@ -253,6 +256,7 @@ fn App.confirm(mut app: App, e: Event) {
         .Conflict => {
             app.prompt.dialog = .None
             if app.buying.form is .Some(_) { return app.replace_purchase(e) }
+            if app.adjusting.form is .Some(_) { return app.replace_adjustment(e) }
             let form = std.mem.take(mut app.editor.form) ?? { return }
             form.from = .None
             // A new one is stored already, so now it's an edit of that.
@@ -261,7 +265,11 @@ fn App.confirm(mut app: App, e: Event) {
             app.save(e)
         }
         .DropPurchase(place) => {
-            let ask = delete_purchase(place).then("purchase.deleted", place.key())
+            let ask = delete_kept(PURCHASES, place).then("purchase.deleted", place.key())
+            app.wait_for(move ask)
+        }
+        .DropAdjustment(place) => {
+            let ask = delete_kept(ADJUSTMENTS, place).then("adjustment.deleted", place.key())
             app.wait_for(move ask)
         }
         .Close(month) => {

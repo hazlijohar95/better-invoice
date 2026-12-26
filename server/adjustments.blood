@@ -1,0 +1,55 @@
+/// The entries that an account's owner wrote in the books themselves.
+namespace server
+
+const NO_ADJUSTMENT: str = "This adjustment isn't there any more."
+const UNREADABLE_ADJUSTMENT: str = "This adjustment is stored, but it can't be read."
+const NO_ROOM_FOR_ADJUSTMENT: str = "There's no room left in your account for more adjustments."
+
+const ADJUSTMENTS: Table = Table { name: "adjustments", created: .AdjustmentCreated, edited: .AdjustmentEdited, deleted: .AdjustmentDeleted, most: 2_000, bytes: 1_000_000 }
+
+fn TextRow.adjustment(row: TextRow) -> Option<invoice.Adjustment> needs { std.sys.Stdio } { row.read<invoice.Adjustment>("adjustment") }
+
+/// None for each that can't be read, so that its owner is told about it.
+fn list_adjustments(who: Caller) -> Asked<Vec<Option<invoice.Adjustment>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let asked = who.rows<TextRow>(who.texts(ADJUSTMENTS))?
+    Asked { user: asked.user.clone(), found: [row.adjustment() for row in asked.found] }
+}
+
+/// Saves an adjustment, new or changed, under the id its owner chose. The same one again, after an answer
+/// that got lost, changes nothing.
+fn save_adjustment(who: Caller, id: str, move body: invoice.SaveAdjustment) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if !invoice.is_id(id) { return refuse(422, BAD_ID) }
+    let from = body.from.clone()
+    let a = (move body.adjustment).clean()
+    let issues = a.issues()
+    if !issues.is_empty() { return refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    a.id = id.clone()
+    a.storage = .Server
+    a.updated_at = who.now
+    let given = invoice.is_id(a.revision)
+    if !given { a.revision = new_id()? }
+    for _ in 0..TRIES {
+        let row = find_row(who, ADJUSTMENTS, id)?.known()?
+        let was: Option<str> = .None
+        if row is .Some(r) {
+            let now = r.adjustment() ?? { return refuse(500, UNREADABLE_ADJUSTMENT) }
+            let again = given && now.revision == a.revision
+            if from is .Some(f) && f != now.revision && !again { return adjustment_changed() }
+            a.created_at = now.created_at
+            let same = invoice.Adjustment { updated_at: now.updated_at, ..a.clone() }
+            if again && same == now { return json(200, now) }
+            was = .Some(r.document.clone())
+        } else if from is .Some(_) {
+            return refuse(404, NO_ADJUSTMENT)
+        } else if a.created_at <= 0 || a.created_at > who.now { a.created_at = who.now }
+        let asked = store_row(who, ADJUSTMENTS, id, std.json.encode(a), was, .None)?
+        match if was is .None { asked.allowed()? } else { asked.known()? } {
+            .Done => return json(if was is .None { 201 } else { 200 }, a)
+            .Full => return refuse(403, NO_ROOM_FOR_ADJUSTMENT)
+            .Raced => {}
+        }
+    }
+    adjustment_changed()
+}
+
+fn adjustment_changed() -> http.Response { http.Response.error_json(409, invoice.CHANGED, "This adjustment was changed somewhere else since you opened it.") }

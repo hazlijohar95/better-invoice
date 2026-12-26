@@ -155,23 +155,3 @@ pub fn Purchase.excess(p: Purchase) -> decimal.Decimal fails { std.Overflow } {
     let (_, purse) = p.terms(total).count_money(p.events)
     above_zero(purse.owed(total).neg())
 }
-
-/// The purchases in both places, newest first. One in both is the account's.
-pub fn merge_purchases(local: [Purchase], server: [Purchase]) -> Vec<view Purchase> {
-    let out: Vec<view Purchase> = []
-    let synced: Set<str> = Set.new<str>()
-    for p in server {
-        let one: view Purchase = p
-        out.push(one)
-        synced.insert(p.id.clone())
-    }
-    for p in local {
-        let one: view Purchase = p
-        if !synced.contains(p.id) { out.push(one) }
-    }
-    out.sort_by { a, b =>
-        let by_day = std.text.cmp(b.date, a.date)
-        if !(by_day is .Equal) { by_day } else if a.created_at == b.created_at { std.text.cmp(a.id, b.id) } else if a.created_at > b.created_at { .Less } else { .Greater }
-    }
-    out
-}

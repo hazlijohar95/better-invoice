@@ -1,0 +1,180 @@
+/// The purchases, or the adjustments, that are kept in this browser and in the account: loading them, showing
+/// what changed, and moving this browser's to the account. Both work the same way.
+namespace web
+
+pub struct Kept<T> {
+    /// The browser's store, which `store.blood` knows the account's place by.
+    pub store: str
+    /// What to call one of them, and several.
+    pub one: str
+    pub many: str
+    pub local: Vec<T> = []
+    pub local_state: Load = .Waiting
+    pub server: Vec<T> = []
+    pub server_state: Load = .Waiting
+    /// Stored ones that can't be read.
+    pub local_odd: u64 = 0
+    pub server_odd: u64 = 0
+    /// Which request for the account's list counts, and whether it's still on its way.
+    pub turn: u64 = 0
+    pub asked: bool = false
+    /// The ids of this browser's that are still to be moved to the account, and how many were.
+    pub moving: Vec<str> = []
+    pub moved: u64 = 0
+}
+
+fn place_in<T: invoice.Stored>(x: T) -> Place { Place { storage: x.kept_in(), id: x.key() } }
+
+/// All of them, newest first. One in both places is the account's.
+fn Kept.all<T: invoice.Stored>(k: Kept<T>) -> Vec<view T> { invoice.merge_stored(k.local, k.server) }
+
+fn Kept.find<T: invoice.Stored>(k: Kept<T>, place: Place) -> Option<view T> {
+    let rows: [T] = if place.storage is .Local { k.local } else { k.server }
+    for each in rows { if each.key() == place.id { return .Some(each) } }
+    .None
+}
+
+fn Kept.by_id<T: invoice.Stored>(k: Kept<T>, id: str) -> Option<view T> {
+    for each in k.server { if each.key() == id { return .Some(each) } }
+    for each in k.local { if each.key() == id { return .Some(each) } }
+    .None
+}
+
+fn Kept.count<T>(k: Kept<T>, storage: invoice.Storage) -> u64 { if storage is .Local { k.local.len() + k.local_odd } else { k.server.len() + k.server_odd } }
+
+fn Kept.unreadable<T>(k: Kept<T>) -> u64 { k.local_odd + k.server_odd }
+
+fn Kept.failed<T>(k: Kept<T>) -> bool { k.local_state is .Failed || k.server_state is .Failed }
+
+/// Whether both lists are in, or won't be coming.
+fn Kept.settled<T>(k: Kept<T>, signed_in: bool) -> bool { !(k.local_state is .Waiting) && (!signed_in || !(k.server_state is .Waiting)) }
+
+/// Asks for the ones in one place.
+fn Kept.load<T>(mut k: Kept<T>, storage: invoice.Storage, mut out: Vec<Command>) {
+    if storage is .Local {
+        out.push(list_kept(k.store, .Local).then(name_of(k.store), "local"))
+        return
+    }
+    k.turn += 1
+    k.asked = true
+    out.push(list_kept(k.store, .Server).then(name_of(k.store), "server/${k.turn}"))
+}
+
+/// Takes a list. One that failed leaves what's here, and one that can't be read doesn't hide the others.
+fn Kept.fill<T: invoice.Stored + std.Json>(mut k: Kept<T>, e: Event) {
+    let rows: Vec<T> = []
+    let odd: u64 = 0
+    if e.key == "local" {
+        k.local_state = load_of(e.ok)
+        if !e.ok { return }
+        for line in e.value.split("\n") {
+            if line.is_empty() { continue }
+            if move (try std.json.decode<T>(line)).ok() is .Some(found) { rows.push(found.moved_to(.Local)) } else { odd += 1 }
+        }
+        k.local = move rows
+        k.local_odd = odd
+    } else if e.key == "server/${k.turn}" && k.asked {
+        k.asked = false
+        let list = e.read<Vec<Option<T>>>()
+        k.server_state = load_of(list.is_some())
+        let found = move list ?? { return }
+        for each in move found { if move each is .Some(found) { rows.push(move found) } else { odd += 1 } }
+        k.server = move rows
+        k.server_odd = odd
+    }
+}
+
+fn put_in<T: invoice.Stored + std.Clone>(mut rows: Vec<T>, new: T) {
+    let id = new.key()
+    match rows.find_index({ x => x.key() == id }) {
+        .Some(i) => { rows[i] = new.clone() }
+        .None => rows.push(new.clone())
+    }
+}
+
+/// Shows one as it's stored now.
+fn Kept.put<T: invoice.Stored + std.Clone>(mut k: Kept<T>, new: T, mut out: Vec<Command>) {
+    let here = new.kept_in() is .Local
+    if here { put_in(mut k.local, new) } else { put_in(mut k.server, new) }
+    // A list that's still on its way was read before this.
+    if !here && k.asked { k.load(.Server, mut out) }
+}
+
+fn Kept.drop<T: invoice.Stored>(mut k: Kept<T>, place: Place, mut out: Vec<Command>) {
+    let id = place.id.clone()
+    if place.storage is .Local {
+        k.local.retain({ x => x.key() != id })
+        return
+    }
+    k.server.retain({ x => x.key() != id })
+    if k.asked { k.load(.Server, mut out) }
+}
+
+fn Kept.forget<T>(mut k: Kept<T>, storage: invoice.Storage) {
+    k.moving = []
+    if storage is .Local {
+        k.local = []
+        k.local_odd = 0
+    } else {
+        k.server = []
+        k.server_odd = 0
+        k.server_state = .Waiting
+        // An answer that's still on its way is about someone who has left.
+        k.turn += 1
+        k.asked = false
+    }
+}
+
+/// Reads the list in one place again, with nothing to show until it's there.
+fn Kept.reload<T>(mut k: Kept<T>, storage: invoice.Storage, mut out: Vec<Command>) {
+    if storage is .Local { k.local_state = .Waiting } else { k.server_state = .Waiting }
+    k.load(storage, mut out)
+}
+
+/// Starts moving this browser's to the account.
+fn Kept.move_all<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) {
+    if !k.moving.is_empty() { return }
+    k.moving = [x.key() for x in k.local]
+    k.move_next(mut out)
+}
+
+/// Moves the next one. Each goes from here once it's there.
+fn Kept.move_next<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, mut out: Vec<Command>) {
+    if k.moving.is_empty() {
+        if k.moved > 0 { out.push(good("${plural(k.moved, k.one, k.many)} moved to your account", "")) }
+        k.moved = 0
+        return
+    }
+    let id = k.moving[0].clone()
+    let from = Place { storage: .Local, id: id.clone() }
+    let i = k.local.find_index({ x => x.key() == id }) ?? {
+        k.moving = []
+        return
+    }
+    let new = k.local[i].clone().moved_to(.Server)
+    // The account's own copy is the newer one.
+    if k.find(Place { storage: .Server, id: id.clone() }) is .Some(_) {
+        out.push(delete_kept(k.store, from).then("${noun_of(k.store)}.cleared", id))
+    } else {
+        out.push(save_kept(k.store, new, .None).then("${noun_of(k.store)}.moved", id))
+    }
+}
+
+/// The answer to one step of that: it was `moved` to the account, or `cleared` from this browser.
+fn Kept.on_moved<T: invoice.Stored + std.Json + std.Clone>(mut k: Kept<T>, e: Event, mut out: Vec<Command>) {
+    if k.moving.is_empty() || k.moving[0] != e.key { return }
+    let from = Place { storage: .Local, id: e.key.clone() }
+    if e.name.ends_with(".moved") && e.read<T>() is .Some(x) {
+        k.put(x, mut out)
+        k.moved += 1
+        out.push(delete_kept(k.store, from).then("${noun_of(k.store)}.cleared", e.key))
+    } else if e.name.ends_with(".cleared") && e.ok {
+        k.drop(from, mut out)
+        k.moving.retain({ id => id != e.key })
+        k.move_next(mut out)
+    } else {
+        k.moving = []
+        k.moved = 0
+        out.push(bad("Could not move everything", "${e.value} What's left is still in this browser."))
+    }
+}

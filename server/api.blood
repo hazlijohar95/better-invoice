@@ -49,6 +49,10 @@ enum Route {
     DeletePurchase
     AddPayment
     RemovePayment
+    Adjustments
+    Adjustment
+    SaveAdjustment
+    DeleteAdjustment
     Entries
     Closings
     Close
@@ -89,7 +93,7 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 64] = [
+const ROUTES: [Entry; 68] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
@@ -123,6 +127,10 @@ const ROUTES: [Entry; 64] = [
     Entry { method: .Delete, path: "/api/purchases/{id}", route: .DeletePurchase, keys: true },
     Entry { method: .Post, path: "/api/purchases/{id}/events", route: .AddPayment, keys: true },
     Entry { method: .Delete, path: "/api/purchases/{id}/events/{event}", route: .RemovePayment, keys: true },
+    Entry { method: .Get, path: "/api/adjustments", route: .Adjustments, keys: true },
+    Entry { method: .Get, path: "/api/adjustments/{id}", route: .Adjustment, keys: true },
+    Entry { method: .Put, path: "/api/adjustments/{id}", route: .SaveAdjustment, keys: true },
+    Entry { method: .Delete, path: "/api/adjustments/{id}", route: .DeleteAdjustment, keys: true },
     Entry { method: .Get, path: "/api/entries", route: .Entries, keys: true },
     Entry { method: .Get, path: "/api/closings", route: .Closings, keys: true },
     Entry { method: .Put, path: "/api/closings/{id}", route: .Close, keys: true },
@@ -296,17 +304,24 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             json(200, list)
         }
         .Purchase => {
-            let row = find_purchase(caller(req)?, id)?.known()? ?? { return refuse(404, NO_PURCHASE) }
+            let row = find_row(caller(req)?, PURCHASES, id)?.known()? ?? { return refuse(404, NO_PURCHASE) }
             if row.purchase() is .Some(p) { json(200, ShownPurchase.new(p.clone(), today)) } else { refuse(500, UNREADABLE_PURCHASE) }
         }
         .SavePurchase => save_purchase(caller(req)?, id, req.json<invoice.SavePurchase>()?, today)?
-        .DeletePurchase => deleted(delete_purchase(caller(req)?, id)?.known()?, NO_PURCHASE)
+        .DeletePurchase => deleted(delete_row(caller(req)?, PURCHASES, id)?.known()?, NO_PURCHASE)
         .AddPayment => {
             let who = caller(req)?
             let event = req.json<invoice.Event>()?
             change_payment(who, id, event.id.clone(), .Some(event.clone()), today)?
         }
         .RemovePayment => change_payment(caller(req)?, id, req.param(1) ?? "", .None, today)?
+        .Adjustments => json(200, list_adjustments(caller(req)?)?.known()?)
+        .Adjustment => {
+            let row = find_row(caller(req)?, ADJUSTMENTS, id)?.known()? ?? { return refuse(404, NO_ADJUSTMENT) }
+            if row.adjustment() is .Some(a) { json(200, a.clone()) } else { refuse(500, UNREADABLE_ADJUSTMENT) }
+        }
+        .SaveAdjustment => save_adjustment(caller(req)?, id, req.json<invoice.SaveAdjustment>()?)?
+        .DeleteAdjustment => deleted(delete_row(caller(req)?, ADJUSTMENTS, id)?.known()?, NO_ADJUSTMENT)
         .Entries => list_entries(caller(req)?, query_value(req, "basis"), query_value(req, "after"), query_value(req, "period"))?
         .Closings => json(200, list_closings(caller(req)?)?.known()?)
         .Close => close_months(caller(req)?, id, today)?

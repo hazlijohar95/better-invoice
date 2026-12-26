@@ -103,7 +103,7 @@ It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with 
 
 ## Load the books into other software
 
-`GET /api/entries` gives the books: every invoice, credit note, purchase and payment as a double entry, oldest first. It asks nothing of the ledger or the database you load them into. What someone keeps only in their browser isn't in it.
+`GET /api/entries` gives the books: every invoice, credit note, purchase, payment and [adjustment](#adjust-the-books) as a double entry, oldest first. It asks nothing of the ledger or the database you load them into. What someone keeps only in their browser isn't in it.
 
 ```json
 {
@@ -139,8 +139,10 @@ An `amount` is a debit when it's more than zero, and otherwise a credit. The lin
 | `tax`, `withheld`, `claimable` | Tax charged, held back by clients, and to claim back |
 | `sales`, `refunds` | Sales, and money given back on a settled invoice |
 | `expenses`, `returns` | Expenses, and money back on a settled purchase |
+| `income` | Money earned in other ways, such as interest |
+| `assets`, `debts`, `equity` | Things that last, loans and other debts, and what belongs to the owner |
 
-The `label` is the name of the tax, or the category of the expense. Give each of these an account in your ledger. Three things can be asked for:
+The `label` says which one: the name of the tax, the category of the expense, or the loan. The accounts in the last two rows are only used by adjustments. Give each of these an account in your ledger. Three things can be asked for:
 
 - `?basis=cash` counts sales and expenses when they're paid. Otherwise it's `accrual`: by the date of the invoice.
 - `?period=2026-11` gives one month, and `?period=2026` one year.
@@ -158,6 +160,23 @@ An entry keeps its `id` for as long as it's there, so a ledger that can only add
 
 `problems` lists what the owner has to put right, whatever period you ask for. With `undated`, a document or a payment has no date, and with `tooLarge` a total can't be calculated; those are left out of the entries. The others only need a look: `unclear` is a charge that may not be a tax, `paidVoid` a void invoice that was paid, `overpaid` and `paidBack` too much money, and `taxKept` a refund whose tax still counts. If a document can't be read at all you get an error instead of books with a hole in them.
 
+## Adjust the books
+
+Opening balances, payroll and depreciation don't follow from an invoice or a purchase. `PUT /api/adjustments/{id}` saves an entry for one of those, new or changed, under an id you choose:
+
+```sh
+curl -X PUT {origin}/api/adjustments/payroll-2026-12 \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"adjustment": {"title": "Payroll", "date": "2026-12-31", "currency": "EUR", "lines": [
+    {"account": "expenses", "label": "Wages", "amount": "3000"},
+    {"account": "debts", "label": "Payroll tax", "amount": "-600"},
+    {"account": "bank", "amount": "-2400"}]}}'
+```
+
+An `amount` is a debit when it's more than zero, and otherwise a credit, and they have to add up to zero. Any `account` in the table above can be used. It counts on its `date`, both by invoice and by payment, and its entry has the id `adjustment:` followed by yours. To change it only if nobody else has, send the `revision` you read as `from`, beside `adjustment`: you get a `409` if it's another one by now.
+
+`GET /api/adjustments` lists them all and `GET /api/adjustments/{id}` gives one. In the list, `null` stands for one that can't be read. `DELETE /api/adjustments/{id}` deletes one for good.
+
 ## Close a month
 
 Once someone has filed a month's figures or loaded them into other software, close it. Its entries in the books then stay as they are, whatever changes later:
@@ -168,7 +187,7 @@ curl -X PUT {origin}/api/closings/2026-11 -H "Authorization: Bearer $KEY"
 
 This closes every month up to that one, for sales and expenses counted by invoice (`accrual`) and by payment (`cash`). The answer has the entries of the months that weren't closed yet. The same request again changes nothing. A month that isn't over can't be closed.
 
-Invoices and purchases can still be changed. What that does to a closed month is an entry in the first open one, with the cause `corrected`. So you never have to load a closed month twice.
+Invoices, purchases and adjustments can still be changed. What that does to a closed month is an entry in the first open one, with the cause `corrected`. So you never have to load a closed month twice.
 
 `GET /api/closings` lists them all, oldest first. `DELETE /api/closings/{month}` opens the last one again.
 
@@ -186,15 +205,15 @@ They see it as it is at that moment, with whether it's paid, and can download th
 
 ## What changed
 
-`GET /api/changes?after=0` lists what happened to the account's invoices, purchases and books, oldest first, up to 100 at a time:
+`GET /api/changes?after=0` lists what happened to the account's invoices, purchases, adjustments and books, oldest first, up to 100 at a time:
 
 ```json
-[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "month": null, "eventId": "bank-8841" } }]
+[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "adjustmentId": null, "month": null, "eventId": "bank-8841" } }]
 ```
 
-`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited`, `purchase.deleted`, `books.closed` or `books.reopened`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
+`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited`, `purchase.deleted`, `adjustment.created`, `adjustment.edited`, `adjustment.deleted`, `books.closed` or `books.reopened`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
 
-A change says which invoice or purchase to read, by its `invoiceId` or `purchaseId`, or which `month` was closed or reopened, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
+A change says which invoice, purchase or adjustment to read, by its `invoiceId`, `purchaseId` or `adjustmentId`, or which `month` was closed or reopened, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
 
 ## Webhooks
 

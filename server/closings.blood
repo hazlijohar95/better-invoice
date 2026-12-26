@@ -35,9 +35,11 @@ fn close_months(who: Caller, through: str, today: str) -> http.Response needs { 
         let wrong = invoice.closing_problem(through, last, today)
         if !wrong.is_empty() { return refuse(422, wrong) }
 
-        let accrual = facts.books(.Accrual) ?? { return refuse(422, INCOMPLETE) }
-        let cash = facts.books(.Cash) ?? { return refuse(422, INCOMPLETE) }
-        let made = std.json.encode(invoice.close_books(move accrual, move cash, closings, .Server, through, who.now))
+        // One way of counting after the other, since a Worker may not have room for both whole books.
+        let accrual = (facts.books(.Accrual) ?? { return refuse(422, INCOMPLETE) }).to_close(closings, .Accrual, .Server, through)
+        if std.json.encode(accrual).len().to_i64() > MAX_CLOSED { return refuse(403, NO_ROOM_FOR_CLOSING) }
+        let cash = (facts.books(.Cash) ?? { return refuse(422, INCOMPLETE) }).to_close(closings, .Cash, .Server, through)
+        let made = std.json.encode(invoice.Closing { through: through.clone(), storage: .Server, closed_at: who.now, accrual: move accrual, cash: move cash })
         match store_closing(who, through, made, facts.last_change)? {
             .Done => return http.Response.text(201, made).with_content_type("application/json").with_header("Cache-Control", "no-store")
             .Full => return refuse(403, NO_ROOM_FOR_CLOSING)

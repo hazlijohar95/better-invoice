@@ -1,0 +1,83 @@
+/// What's stored as one text for each: purchases and adjustments. A change is made to the text that was read,
+/// and stored only over that one. When someone else was first it's done again with theirs, so two devices
+/// that each change something both keep it.
+namespace server
+
+/// A table of them: an account's own, each by its id.
+struct Table {
+    name: str
+    created: invoice.ChangeKind
+    edited: invoice.ChangeKind
+    deleted: invoice.ChangeKind
+    /// The most of them that an account may have, and the most bytes they may take together, since they're
+    /// all listed at once.
+    most: i64
+    bytes: i64
+}
+
+const BAD_ID: str = "id: Choose an id of up to 64 letters, digits, - and _."
+
+/// How often a change is made again because someone else was first.
+const TRIES: u64 = 5
+
+@derive(sql.Row, std.Json)
+struct TextRow { id: str, document: str }
+
+/// What it holds, or None when that can't be read.
+fn TextRow.read<T: std.Json>(row: TextRow, what: str) -> Option<T> needs { std.sys.Stdio } {
+    let found = (try std.json.decode<T>(row.document)).ok()
+    if found is .None { std.sys.Stdio.eprintln("$what ${row.id} can't be read") }
+    found
+}
+
+fn Caller.texts(who: Caller, t: Table) -> sql.Query { sql"SELECT id, document FROM ${sql.frag(t.name)} WHERE user_id = ${who.id()} ORDER BY id" }
+
+fn find_row(who: Caller, t: Table, id: str) -> Asked<Option<TextRow>> needs { sql.Db } fails { sql.Error } {
+    who.row<TextRow>(sql"SELECT id, document FROM ${sql.frag(t.name)} WHERE user_id = ${who.id()} AND id = $id")?
+}
+
+enum Outcome {
+    Done
+    /// Someone else changed it since it was read.
+    Raced
+    Full
+}
+
+/// Stores a text over the one that `was`, or as a new one when there's none. `event` is the payment that
+/// this is about, if it is.
+fn store_row(who: Caller, t: Table, id: str, text: str, was: Option<str>, event: Option<str>) -> Asked<Outcome> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let table = sql.frag(t.name)
+    let size = text.len().to_i64() + ROW
+    let room = sql"((SELECT count(*) FROM $table WHERE user_id = ${who.id()} AND id <> $id) < ${t.most}
+        AND (SELECT COALESCE(SUM(octet_length(document) + $ROW), 0) FROM $table WHERE user_id = ${who.id()} AND id <> $id) + $size <= ${t.bytes})"
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let (told, done) = match was {
+        .None => {
+            let may = sql"syncs = 1 AND NOT EXISTS (SELECT 1 FROM $table WHERE user_id = ${who.id()} AND id = $id) AND $room"
+            let told = who.note(mut b, t.created, id, .None, may)
+            (told, b.exec(sql"INSERT INTO $table(user_id, id, document) SELECT id, $id, $text FROM users WHERE id = ${who.id()} AND $may"))
+        }
+        .Some(old) => {
+            let may = sql"EXISTS (SELECT 1 FROM $table WHERE user_id = ${who.id()} AND id = $id AND document = $old) AND $room"
+            let told = who.note(mut b, t.edited, id, event.clone(), may)
+            (told, b.exec(sql"UPDATE $table SET document = $text WHERE user_id = ${who.id()} AND id = $id AND $may"))
+        }
+    }
+    let fits = b.query_one<Count>(sql"SELECT CASE WHEN $room THEN 1 ELSE 0 END AS n")
+    let out = b.run()?
+    tell(out.rows(told)?)
+    let stored: Outcome = if out.exec(done)? > 0 { .Done } else if out.one(fits)?.n == 0 { .Full } else { .Raced }
+    Asked { user: out.opt(user)?, found: stored }
+}
+
+fn delete_row(who: Caller, t: Table, id: str) -> Asked<bool> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let table = sql.frag(t.name)
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let told = who.note(mut b, t.deleted, id, .None, sql"EXISTS (SELECT 1 FROM $table WHERE user_id = users.id AND id = $id)")
+    let gone = b.exec(sql"DELETE FROM $table WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    tell(out.rows(told)?)
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+}

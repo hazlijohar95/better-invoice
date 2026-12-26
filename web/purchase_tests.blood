@@ -13,7 +13,10 @@ fn bought(path: str, account: bool, rows: [invoice.Purchase]) -> App {
 
 fn receipt(id: str, more: str) -> str { "{\"id\":\"$id\",\"storage\":\"local\",\"fileName\":\"$id.pdf\",\"format\":\"pdf\",\"size\":10,\"createdAt\":1$more}" }
 
-fn sent_purchase(app: App) -> LocalPurchase fails { std.json.Bad } { std.json.decode<LocalPurchase>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
+@derive(std.Json)
+struct SentPurchase { from: Option<str>, record: invoice.Purchase }
+
+fn sent_purchase(app: App) -> SentPurchase fails { std.json.Bad } { std.json.decode<SentPurchase>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
 
 test "a receipt is saved paid, and a bill isn't" {
     let app = started("/expenses/new", false)

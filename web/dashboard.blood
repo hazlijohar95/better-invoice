@@ -45,7 +45,7 @@ fn App.dashboard_view(app: App) -> str {
 fn App.trouble(app: App) -> str {
     let out = ""
     if app.library.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
-    if app.library.purchases.local_state is .Failed || app.library.purchases.server_state is .Failed { out.push("Some expenses couldn’t be loaded. ") }
+    if app.library.purchases.failed() { out.push("Some expenses couldn’t be loaded. ") }
     if app.library.purchases.unreadable() > 0 { out.push("${plural(app.library.purchases.unreadable(), "saved expense", "saved expenses")} can't be read, so not everything is counted. ") }
     if app.library.local.state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
     if app.library.server.state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }

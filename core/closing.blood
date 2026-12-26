@@ -49,19 +49,19 @@ pub fn closing_problem(month: str, last: str, today: str) -> str {
 /// Closes the months up to `through` in one place, on top of the earlier closings. These are its books for
 /// both ways of counting, as they'd be without any. What comes from the other place isn't in it.
 pub fn close_books(move accrual: Books, move cash: Books, closings: [Closing], storage: Storage, through: str, now: i64) -> Closing {
-    let last = closed_through(closings, storage)
     Closing {
         through: through.clone()
         storage
         closed_at: now
-        accrual: accrual.keep(closings, .Accrual).of_months(storage, last, through)
-        cash: cash.keep(closings, .Cash).of_months(storage, last, through)
+        accrual: accrual.to_close(closings, .Accrual, storage, through)
+        cash: cash.to_close(closings, .Cash, storage, through)
     }
 }
 
-/// The entries from one place in the months after `last`, up to `through`.
-fn Books.of_months(move b: Books, storage: Storage, last: str, through: str) -> Vec<Posting> {
-    let Books { postings, .. } = move b
+/// The entries from one place that closing the months up to `through` would keep: those after the last closed one.
+pub fn Books.to_close(move b: Books, closings: [Closing], basis: Basis, storage: Storage, through: str) -> Vec<Posting> {
+    let last = closed_through(closings, storage)
+    let Books { postings, .. } = (move b).keep(closings, basis)
     postings.retain({ p => p.about.storage == storage && is_after(p.month(), last) && !is_after(p.month(), through) })
     postings.sort_by { x, y => std.text.cmp(x.day, y.day) }
     postings

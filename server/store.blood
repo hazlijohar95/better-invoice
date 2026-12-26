@@ -165,7 +165,10 @@ struct Everything {
     documents: Vec<invoice.Document>
     purchases: Vec<invoice.Purchase>
     @std.Json(rename: "unreadablePurchases")
-    unreadable_purchases: Vec<PurchaseRow>
+    unreadable_purchases: Vec<TextRow>
+    adjustments: Vec<invoice.Adjustment>
+    @std.Json(rename: "unreadableAdjustments")
+    unreadable_adjustments: Vec<TextRow>
     closings: Vec<invoice.Closing>
     @std.Json(rename: "unreadableClosings")
     unreadable_closings: Vec<ClosingRow>
@@ -180,12 +183,16 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let images = b.query_all<ImageInfo>(sql"SELECT id, kind FROM images WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
     let events = b.query_all<EventRow>(who.events())
     let papers = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-    let bought = b.query_all<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} ORDER BY id")
+    let bought = b.query_all<TextRow>(who.texts(PURCHASES))
+    let adjusted = b.query_all<TextRow>(who.texts(ADJUSTMENTS))
     let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
     let out = b.run()?
     let purchases: Vec<invoice.Purchase> = []
-    let odd: Vec<PurchaseRow> = []
+    let odd: Vec<TextRow> = []
     for row in out.rows(bought)? { if row.purchase() is .Some(p) { purchases.push(p.clone()) } else { odd.push(row.clone()) } }
+    let adjustments: Vec<invoice.Adjustment> = []
+    let strange: Vec<TextRow> = []
+    for row in out.rows(adjusted)? { if row.adjustment() is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
     let closings: Vec<invoice.Closing> = []
     let torn: Vec<ClosingRow> = []
     for row in out.rows(closed)? { if row.closing() is .Some(c) { closings.push(c.clone()) } else { torn.push(row.clone()) } }
@@ -199,7 +206,7 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     let owner = out.opt(user)?
     Asked {
         user: owner.clone()
-        found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?], purchases: move purchases, unreadable_purchases: move odd, closings: move closings, unreadable_closings: move torn }
+        found: Everything { account: (move owner).map({ move u => u.account() }), invoices: move found, unreadable: move unreadable, pictures: out.rows(pictures)?, images: out.rows(images)?, documents: [row.document() for row in out.rows(papers)?], purchases: move purchases, unreadable_purchases: move odd, adjustments: move adjustments, unreadable_adjustments: move strange, closings: move closings, unreadable_closings: move torn }
     }
 }
 

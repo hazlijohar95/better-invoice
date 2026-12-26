@@ -5,7 +5,7 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 7)
+    const request = indexedDB.open("invoicelygg", 8)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
@@ -15,7 +15,7 @@ function open() {
       }
       // What's written about a document, and apart from it the file and its text, so that listing stays quick.
       // Drafts are invoices that aren't saved yet.
-      for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts", "inv_purchases"]) {
+      for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts", "inv_purchases", "inv_adjustments"]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
       // The months that were closed, each by the last one in it.
@@ -71,8 +71,8 @@ export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id)
 
 /** What every store holds, with invoices the app can't read too. Of the drafts only those that `email` may see. */
 export async function everything(email = "") {
-  const [invoices, images, defaultDetails, documents, purchases, closings, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_purchases", "inv_closings", "inv_drafts"].map(all))
-  return { invoices, images, defaultDetails, documents, purchases, closings, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
+  const [invoices, images, defaultDetails, documents, purchases, adjustments, closings, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_purchases", "inv_adjustments", "inv_closings", "inv_drafts"].map(all))
+  return { invoices, images, defaultDetails, documents, purchases, adjustments, closings, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */
@@ -144,7 +144,7 @@ export async function clear() {
 }
 
 /**
- * Stores an invoice or a purchase, unless the one it replaces has been changed since revision `from`. Looking and
+ * Stores an invoice, a purchase or an adjustment, unless the one it replaces has been changed since revision `from`. Looking and
  * storing are one transaction, so another tab can't come in between. Without `from` it always does.
  */
 export const save = (store, { from, record }) =>
@@ -158,7 +158,7 @@ export const save = (store, { from, record }) =>
         return refuse("This was changed in another tab. Try again.", "changed")
       }
       // What happened to it is only ever changed by `changeEvents`, which may have been since it was opened.
-      stored = found ? { ...record, events: eventsOf(found) } : record
+      stored = found && store !== "inv_adjustments" ? { ...record, events: eventsOf(found) } : record
       records.put(stored)
     }
     return () => stored

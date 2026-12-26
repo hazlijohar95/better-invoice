@@ -1,0 +1,61 @@
+namespace invoice
+
+/// An adjustment of these accounts, each with a label and an amount.
+fn adjusted(lines: [(BookAccount, str, str)]) -> Adjustment {
+    let a = Adjustment { id: "a", storage: .Local, title: "Depreciation", date: "2026-11-30", currency: "USD" }
+    for (account, label, amount) in lines { a.lines.push(Line { account, label: label.clone(), amount: num(amount) }) }
+    a
+}
+
+fn worn(amount: str) -> Adjustment { adjusted([(.Expenses, "Depreciation", amount.clone()), (.Assets, "Equipment", "-$amount")]) }
+
+fn flaws(a: Adjustment) -> str { std.text.join([i.path.clone() for i in a.issues()], " ") }
+
+test "an adjustment has to say what it's for, and add up to zero" {
+    assert flaws(Adjustment {}) == "title currency date lines"
+    assert flaws(worn("20")).is_empty()
+    let off = adjusted([(.Expenses, "Wages", "100"), (.Bank, "", "-80")])
+    assert flaws(off) == "lines" && off.issues()[0].message.starts_with("Debits are $$20.00 more")
+    // It's the amounts as they're paid that have to agree.
+    assert flaws(adjusted([(.Expenses, "Wages", "10.004"), (.Bank, "", "-10")])).is_empty()
+    let huge = "79228162514264337593543950335"
+    assert flaws(adjusted([(.Expenses, "Wages", huge.clone()), (.Expenses, "Rent", huge.clone()), (.Bank, "", "-$huge")])) == "lines"
+}
+
+test "an adjustment is stored tidy" {
+    let a = Adjustment { title: " Wages\nMay ", currency: " usd", ..adjusted([(.Expenses, "software", "5"), (.Bank, "", "0"), (.Bank, " Main ", "-5")]) }
+    let c = a.clean()
+    assert c.title == "Wages May" && c.currency == "USD" && c.lines.len() == 2 && c.lines[0].label == "Software" && c.lines[1].label == "Main"
+}
+
+test "an adjustment counts the same both ways, beside a document with its id" {
+    let r = booked(.Invoice, [], [])
+    r.id = "a"
+    let a = worn("20")
+    for basis in [Basis.Accrual, Basis.Cash] {
+        let b = Books.of([], [], basis).adjusted([a])
+        assert told(b) == "11-30 Expenses: Depreciation 20, Assets: Equipment -20" && balances(b) && b.currencies == ["USD"]
+    }
+    let b = Books.of([r], [], .Accrual).adjusted([a])
+    assert b.postings[0].id == "adjustment:a" && b.postings[0].title() == "Depreciation" && b.postings[1].id == "a"
+    // The same account twice is one line.
+    assert told(Books.of([], [], .Accrual).adjusted([adjusted([(.Bank, "", "5"), (.Bank, "", "6"), (.Equity, "", "-11")])])) == "11-30 Bank 11, Equity -11"
+    // What cancels out within an account isn't a line, and there has to be something left.
+    assert told(Books.of([], [], .Accrual).adjusted([adjusted([(.Bank, "", "5"), (.Bank, "", "-5"), (.Equity, "", "7"), (.Debts, "", "-7")])])) == "11-30 Equity 7, Loans and debts -7"
+    assert flaws(adjusted([(.Bank, "", "5"), (.Bank, "", "-5")])) == "lines"
+    // One that can't be right isn't in the books, and that's said.
+    let bad = Books.of([], [], .Accrual).adjusted([adjusted([(.Bank, "", "5")])])
+    assert bad.postings.is_empty() && bad.findings.len() == 1 && bad.findings[0].about.kind is .Adjustment
+}
+
+test "an adjustment in a closed month is corrected in the next one" {
+    let was = Books.of([], [], .Accrual).adjusted([worn("20")])
+    let kept = [close_books(was.clone(), was, [], .Local, "2026-11", 7)]
+    let b = Books.of([], [], .Accrual).adjusted([worn("25")]).keep(kept, .Accrual)
+    assert told(b) == "11-30 Expenses: Depreciation 20, Assets: Equipment -20\n12-01 Expenses: Depreciation 5, Assets: Equipment -5"
+    assert b.postings[1].id == "adjustment:a/correction:2026-11:USD" && b.postings[1].title() == "Correction of Depreciation"
+}
+
+test "the end of a month goes to the end of the next" {
+    for (day, next) in [("2026-11-30", "2026-12-31"), ("2026-12-31", "2027-01-31"), ("2027-01-31", "2027-02-28"), ("2027-02-28", "2027-03-31"), ("2026-11-15", "2026-12-15"), ("2027-01-30", "2027-02-28"), ("", "")] { assert next_month(day) == next }
+}

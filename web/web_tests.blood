@@ -42,6 +42,7 @@ fn started(path: str, account: bool) -> App {
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Acme\"},\"clientDetails\":{\"name\":\"John Doe\"},\"updatedAt\":0}]")
     tell(mut app, "papers", "local", "[]")
     tell(mut app, "purchases", "local", "")
+    tell(mut app, "adjustments", "local", "")
     tell(mut app, "closings", "local", "[]")
     if account {
         tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}")
@@ -49,6 +50,7 @@ fn started(path: str, account: bool) -> App {
         tell(mut app, "images.server", "", "[]")
         tell(mut app, "papers", "server/1", "[]")
         tell(mut app, "purchases", "server/1", "[]")
+        tell(mut app, "adjustments", "server/1", "[]")
         tell(mut app, "closings", "server/1", "[]")
     } else {
         tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
@@ -730,7 +732,11 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 14
+    // It's served at all of the others too, or a reload there finds nothing.
+    for address in ["/expenses/new", "/expenses/local/a", "/books/adjustments/new", "/books/adjustments/server/a", "/vault/file/local/a", "/settings/keys", "/edit/local/a", "/i/abc"] {
+        assert !(route_of(address) is .Missing)
+        assert std.slice.any(invoice.SCREENS, { s => s.ends_with("/*") && address.starts_with(s[0..s.len() - 1]) })
+    }
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 

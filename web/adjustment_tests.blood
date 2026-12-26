@@ -1,0 +1,116 @@
+namespace web
+
+fn worn(id: str, storage: invoice.Storage) -> invoice.Adjustment {
+    invoice.Adjustment { id: id.clone(), storage, title: "Depreciation", date: "2026-11-30", currency: "USD", revision: "r", created_at: 1, lines: [invoice.Line { account: .Expenses, label: "Depreciation", amount: dec("20") }, invoice.Line { account: .Assets, label: "Laptop", amount: dec("-20") }] }
+}
+
+fn adjusting(path: str, account: bool, rows: [invoice.Adjustment]) -> App {
+    let app = started("/books", account)
+    tell(mut app, "adjustments", "local", std.text.join([std.json.encode(a) for a in rows], "\n"))
+    tell(mut app, "go", path, "")
+    app
+}
+
+@derive(std.Json)
+struct SentAdjustment { from: Option<str>, record: invoice.Adjustment }
+
+fn sent_adjustment(app: App) -> SentAdjustment fails { std.json.Bad } { std.json.decode<SentAdjustment>((asked(app, "db.save") ?? Command { name: "none" }).value)? }
+
+fn written_lines(a: invoice.Adjustment) -> str { std.text.join([("${l.name()} ${l.amount.normalize().to_str()}") for l in a.lines], ", ") }
+
+test "whoever starts enters what they have, and the last line gets the rest" {
+    let app = adjusting("/books/adjustments/new", false, [])
+    assert app.view().contains("Opening balance") && app.view().contains("Leave out invoices and bills")
+    tell(mut app, "adjustment.save", "", "")
+    assert asked(app, "db.save") is .None && app.view().contains("Enter the amounts")
+    tell(mut app, "adjustment.field", "lines.0.debit", "5,000")
+    tell(mut app, "adjustment.field", "lines.2.credit", "1200.50")
+    assert app.view().contains("placeholder=\"3799.50\"") || app.view().contains("placeholder=\"3799.5\"")
+    assert app.adjusting.unsaved() && !app.may_leave()
+    tell(mut app, "adjustment.save", "", "")
+    let s = sent_adjustment(app)?
+    let a = s.record.clone()
+    assert s.from is .None && a.title == "Opening balances" && a.date == "2026-12-24" && a.created_at == 1000
+    assert written_lines(a) == "Bank 5000, Loans and debts: Loan -1200.5, Equity: Opening balance -3799.5"
+    tell(mut app, "adjustment.save", "", "")
+    assert asked(app, "db.save") is .None
+    tell(mut app, "adjustment.saved", a.id, std.json.encode(a))
+    assert (asked(app, "go") ?? { return assert false }).key == "/books" && app.may_leave()
+    tell(mut app, "go", "/books", "")
+    assert app.view().contains("/books/adjustments/local/${a.id}") && app.view().contains("Equity: Opening balance")
+}
+
+test "each starter lays out its lines, and leaves what's typed" {
+    let app = adjusting("/books/adjustments/new?as=payroll", false, [])
+    tell(mut app, "adjustment.field", "lines.0.debit", "1000")
+    tell(mut app, "adjustment.starter", "", "depreciation")
+    let form = app.adjusting.form.clone() ?? { return assert false }
+    assert form.adjustment.title == "Depreciation" && form.rows.len() == 3 && form.rows[0].label == "Wages" && form.rows[0].debit == "1000"
+    tell(mut app, "adjustment.field", "title", "Mine")
+    tell(mut app, "adjustment.starter", "", "payroll")
+    let form = app.adjusting.form.clone() ?? { return assert false }
+    assert form.adjustment.title == "Mine" && form.rows.len() == 3 && form.rows[2].account is .Bank
+    // A new line goes before the one that gets the rest, and an amount is on one side only.
+    tell(mut app, "adjustment.add", "", "")
+    tell(mut app, "adjustment.field", "lines.0.credit", "5")
+    let form = app.adjusting.form.clone() ?? { return assert false }
+    assert form.rows.len() == 4 && form.rows[3].account is .Bank && form.rows[0].debit.is_empty()
+    for _ in 0..4 { tell(mut app, "adjustment.remove", "0", "") }
+    assert (app.adjusting.form.clone() ?? { return assert false }).rows.len() == 2
+}
+
+test "an adjustment that doesn't add up isn't saved" {
+    let app = adjusting("/books/adjustments/new?as=depreciation", false, [])
+    tell(mut app, "adjustment.field", "lines.0.debit", "20")
+    tell(mut app, "adjustment.field", "lines.1.credit", "19")
+    assert app.view().contains("Debits are $$1.00 more than credits")
+    tell(mut app, "adjustment.field", "lines.1.credit", "abc")
+    tell(mut app, "adjustment.save", "", "")
+    assert asked(app, "db.save") is .None && !app.view().contains("more than credits")
+}
+
+test "a saved one is edited from its revision, repeated a month later, and deleted" {
+    let app = adjusting("/books/adjustments/local/a", false, [worn("a", .Local)])
+    assert !app.adjusting.unsaved() && app.view().contains("copy=local%2Fa")
+    tell(mut app, "adjustment.field", "lines.0.debit", "25")
+    tell(mut app, "adjustment.field", "lines.1.credit", "")
+    tell(mut app, "adjustment.save", "", "")
+    let s = sent_adjustment(app)?
+    assert s.from == .Some("r") && s.record.id == "a" && written_lines(s.record) == "Expenses: Depreciation 25, Assets: Laptop -25" && s.record.created_at == 1
+
+    let app = adjusting("/books/adjustments/new?copy=local/a", false, [worn("a", .Local)])
+    assert !app.adjusting.unsaved()
+    tell(mut app, "adjustment.save", "", "")
+    let s = sent_adjustment(app)?
+    assert s.record.id != "a" && s.record.date == "2026-12-31" && written_lines(s.record) == written_lines(worn("a", .Local))
+
+    let app = adjusting("/books/adjustments/local/a", false, [worn("a", .Local)])
+    tell(mut app, "adjustment.delete", "local/a", "")
+    assert app.view().contains("Delete adjustment?")
+    tell(mut app, "confirm", "", "")
+    assert (asked(app, "db.delete") ?? { return assert false }).key == "inv_adjustments"
+    tell(mut app, "adjustment.deleted", "local/a", "")
+    assert app.library.adjustments.all().is_empty() && (asked(app, "go") ?? { return assert false }).key == "/books"
+}
+
+test "an adjustment is found, counted in the profit, and one that's gone says so" {
+    let interest = invoice.Adjustment { title: "Bank interest", date: "2026-12-02", lines: [invoice.Line { account: .Bank, amount: dec("7") }, invoice.Line { account: .Income, label: "Interest", amount: dec("-7") }], ..worn("i", .Local) }
+    let app = adjusting("/books", false, [interest])
+    assert app.view().contains("Sales and other income, less expenses") && app.view().contains("Bank interest")
+    tell(mut app, "search", "", "")
+    tell(mut app, "search.text", "", "interest")
+    assert std.slice.any(app.hits(), { h => h.group == "Adjustments" && h.address == "/books/adjustments/local/i" })
+    let app = adjusting("/books/adjustments/local/x", false, [])
+    assert app.view().contains("Adjustment not found")
+}
+
+test "this browser's adjustments move to the account" {
+    let app = adjusting("/books", true, [worn("a", .Local)])
+    tell(mut app, "adjustment.move", "", "")
+    let ask = asked(app, "http") ?? { return assert false }
+    assert ask.key == "PUT /api/adjustments/a" && ask.value.starts_with("{\"adjustment\":{") && ask.then == "adjustment.moved"
+    tell(mut app, "adjustment.moved", "a", std.json.encode(worn("a", .Server)))
+    assert app.library.adjustments.server.len() == 1 && app.library.adjustments.local.len() == 1 && app.library.adjustments.all().len() == 1
+    tell(mut app, "adjustment.cleared", "a", "")
+    assert app.library.adjustments.local.is_empty() && app.library.adjustments.moving.is_empty()
+}

@@ -87,7 +87,7 @@ const TOOLS: [Tool; 13] = [
     Tool {
         name: "read_books"
         title: "Read the books"
-        text: "Gives the books in double entry, worked out from the invoices and purchases. `accounts` has the debit, credit and balance of each account over the period, for each currency by itself, and `entries` what's in them, oldest first. An `amount` in an entry is a debit when it's more than zero, and otherwise a credit; so are `balance`s. `closed` is the last month that's closed: what changes in one until then is in a later entry with the cause `corrected`. Tell the user about each of the `problems`: `tooLarge` and `undated` leave something out of the books. `count` says how many entries there are."
+        text: "Gives the books in double entry, worked out from the invoices, the purchases and the adjustments their owner wrote, such as opening balances and payroll. `accounts` has the debit, credit and balance of each account over the period, for each currency by itself, and `entries` what's in them, oldest first. An `amount` in an entry is a debit when it's more than zero, and otherwise a credit; so are `balance`s. `closed` is the last month that's closed: what changes in one until then is in a later entry with the cause `corrected`. Tell the user about each of the `problems`: `tooLarge` and `undated` leave something out of the books. `count` says how many entries there are."
         input: r#"{"type":"object","properties":{"basis":{"type":"string","enum":["accrual","cash"],"description":"When a sale or an expense counts: on the day of its invoice, unless this is cash, and then when it's paid."},"period":{"type":"string","description":"A month as YYYY-MM or a year as YYYY. Without it, all time."},"currency":{"type":"string"},"skip":{"type":"integer","minimum":0,"description":"How many entries to leave out, to read on."},"limit":{"type":"integer","minimum":0,"maximum":100,"description":"20 unless you say otherwise."}},"additionalProperties":false}"#
     },
     Tool {
@@ -327,7 +327,7 @@ fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response nee
         }
         "save_purchase" => {
             let patch = std.json.decode<Patch>(input)?
-            let row = find_purchase(who, patch.id)?.known()?
+            let row = find_row(who, PURCHASES, patch.id)?.known()?
             let now: Option<invoice.Purchase> = if row is .Some(r) { r.purchase() } else { .None }
             if row is .Some(_) && now is .None { return refuse(500, UNREADABLE_PURCHASE) }
             let from: Option<str> = if !patch.revision.is_empty() { .Some(patch.revision.clone()) } else if now is .Some(p) { .Some(p.revision.clone()) } else { .None }
@@ -381,7 +381,7 @@ struct Figures { today: str, currencies: Vec<invoice.CurrencyFigures>, spending:
 struct Spent { currency: str, this_month: invoice.Spending, this_year: invoice.Spending, to_pay: decimal.Decimal, overdue: decimal.Decimal }
 
 fn spent(purchases: [invoice.Purchase], today: str) -> Vec<Spent> {
-    let all = invoice.merge_purchases([], purchases)
+    let all = invoice.merge_stored([], purchases)
     let books = invoice.Books.of([], all, .Accrual)
     let out: Vec<Spent> = []
     for code in books.currencies {
@@ -447,7 +447,7 @@ fn Wanted.pick_purchases(w: Wanted, list: [Option<invoice.Purchase>], today: str
     let words = invoice.search_words(w.query)
     let stored: Vec<invoice.Purchase> = []
     for each in list { if each is .Some(p) { stored.push(p.clone()) } else { out.unreadable += 1 } }
-    for p in invoice.merge_purchases([], stored) {
+    for p in invoice.merge_stored([], stored) {
         if !w.currency.is_empty() && p.currency != std.text.upper(w.currency.trim()) { continue }
         if !w.from.is_empty() && std.text.cmp(p.date, w.from) is .Less { continue }
         if !w.to.is_empty() && std.text.cmp(p.date, w.to) is .Greater { continue }
@@ -517,7 +517,7 @@ fn saved_plain(move kept: Kept, today: str) -> http.Response needs { std.sys.Std
 
 /// A new document, begun as the app begins one: with the next number, and what the last one had.
 fn create_from_last(who: Caller, patch: Patch, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno, invoice.Unfit } {
-    if !invoice.is_id(patch.id) { return refuse(422, "id: Choose an id of up to 64 letters, digits, - and _.") }
+    if !invoice.is_id(patch.id) { return refuse(422, BAD_ID) }
     // The first try may have worked, with only its answer lost. Its number is used up then, so it isn't saved again.
     if find_invoice(who, patch.id)?.known()? is .Some(_) { return refuse(409, "There's an invoice with this id already. Read it, or change it with edit_invoice.") }
     let (stored, unreadable) = readable(list_invoices(who)?.known()?)

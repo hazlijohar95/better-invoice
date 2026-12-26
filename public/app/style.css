@@ -174,8 +174,10 @@ small.error { color: var(--destructive); animation: arrive var(--calm) var(--out
 /* A few choices side by side. The chosen one's plate slides from place to place. */
 .choices { --n: 2; --at: 0; position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; padding: 2px; border-radius: 99px; background: var(--accent); }
 .choices:has(label:nth-child(3)) { --n: 3; }
+.choices:has(label:nth-child(4)) { --n: 4; }
 .choices:has(label:nth-child(2) :checked) { --at: 1; }
 .choices:has(label:nth-child(3) :checked) { --at: 2; }
+.choices:has(label:nth-child(4) :checked) { --at: 3; }
 .choices::before { content: ""; position: absolute; inset: 2px auto 2px 2px; width: calc((100% - 4px) / var(--n)); border-radius: 99px; background: var(--background); box-shadow: var(--raised); translate: calc(var(--at) * 100%); transition: translate var(--calm) var(--out); }
 .dark .choices::before { background: rgb(255 255 255 / 14%); }
 .choices label { position: relative; display: grid; place-items: center; height: 26px; padding: 0 12px; border-radius: 99px; color: var(--muted-foreground); font-size: 13px; white-space: nowrap; cursor: pointer; transition: color var(--quick); }
@@ -753,6 +755,14 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 .cost + .cost { padding-top: 14px; border-top-width: 1px; }
 .cost > .button { align-self: flex-start; }
 .costs footer strong { font-weight: 550; }
+.entry-rows { display: flex; flex-direction: column; gap: 10px; }
+.entry-row { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) 32px; align-items: start; gap: 8px; }
+.entry-row > .button { align-self: end; }
+.entry-row + .entry-row .field > span { display: none; }
+.entry-row.rest input::placeholder { color: var(--foreground); opacity: 0.75; }
+.adjustment .note { padding: 0; }
+.adjustment .choices { align-self: flex-start; max-width: 100%; }
+.blank-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .settled { display: grid; grid-template-columns: auto minmax(0, 200px); align-items: end; gap: 18px; }
 .settled .choices { height: 34px; }
 .settled .choices label { height: 30px; }
@@ -783,6 +793,17 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
   .bills .row-actions .ghost { display: none; }
   .bills .table-wrap { margin-inline: -4px; padding-inline: 4px; }
   .expenses .table-wrap :is(td, th):nth-child(2) { display: none; }
+  .entry-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px; }
+  .entry-row > :nth-child(3) { grid-area: 2 / 1; }
+  .entry-row > :nth-child(4) { grid-area: 2 / 2; }
+  .entry-row > .button { grid-area: 2 / 3; }
+  .entry-row + .entry-row { padding-top: 12px; border-top-width: 1px; }
+  .entry-row + .entry-row .field > span { display: flex; }
+  /* Four don't fit beside each other, and what's behind the chosen one only slides sideways. */
+  .adjustment .choices { grid-auto-flow: row; grid-template-columns: 1fr 1fr; align-self: stretch; border-radius: 16px; }
+  .adjustment .choices::before { display: none; }
+  .adjustment .choices label:has(:checked) { background: var(--background); box-shadow: var(--raised); }
+  .dark .adjustment .choices label:has(:checked) { background: rgb(255 255 255 / 14%); }
   .settled { grid-template-columns: minmax(0, 1fr); }
   .settled .choices { justify-self: start; }
 }
