@@ -367,6 +367,25 @@ test("a program adds an invoice, notes a payment and uploads a file with only a 
   assert.equal((await eve.use("DELETE", "/invoices/order-1")).status, 404)
 })
 
+test("a purchase keeps every payment that two devices note at once, in Postgres", async () => {
+  const bill = { vendor: "Ñandú", date: "2026-12-01", currency: "USD", lines: [{ category: "Travel", amount: "100" }] }
+  const put = (purchase, from) => api("ada", "PUT", "/purchases/b", { purchase, from })
+  // Both at once, as when an answer got lost: one stores it, and the other finds it there.
+  const made = await Promise.all([1, 2].map(() => put({ ...bill, revision: "1" })))
+  assert.deepEqual((await Promise.all(made.map(async (r) => (await r.text(), r.status)))).sort(), [200, 201])
+  const paid = await Promise.all(["p1", "p2", "p3"].map((id) => api("ada", "POST", "/purchases/b/events", { id, type: "paid", day: "2026-12-02", amount: "20" })))
+  for (const r of paid) assert.equal(r.status, 200, await r.text())
+  const { standing, events } = await (await api("ada", "GET", "/purchases/b")).json()
+  assert.deepEqual([standing.state, standing.left, events.length], ["partPaid", "40", 3])
+  assert.equal((await put({ ...bill, revision: "2" }, "0")).status, 409)
+  assert.equal((await put({ ...bill, note: "Two", revision: "2" }, "1")).status, 200)
+  assert.equal((await (await api("ada", "GET", "/purchases")).json())[0].events.length, 3)
+  assert.equal((await api("ada", "DELETE", "/purchases/b")).status, 204)
+  const changes = await (await api("ada", "GET", "/changes")).json()
+  assert.deepEqual(changes.map((c) => c.type), ["purchase.created", ...Array(4).fill("purchase.edited"), "purchase.deleted"])
+  assert.ok(changes.every((c) => c.data.purchaseId === "b" && c.data.invoiceId === null))
+})
+
 test("a key can only read, is counted by itself, and stops at once when it's deleted", async () => {
   const { key, secret, use } = await withKey("ada", "read")
   const other = await withKey("ada", "read")
@@ -476,10 +495,11 @@ test("a webhook gets each change once, in order and signed, as the API lists the
   assert.equal((await api("eve", "POST", "/invoices", { id: "e", revision: "1", invoiceFields: valid })).status, 201)
   await Promise.all(["p1", "p2", "p3"].map(async (id) => (await api("ada", "POST", "/invoices/a/events", { id, type: "paid", amount: "0.1" })).text()))
   assert.equal((await api("ada", "DELETE", "/invoices/a")).status, 204)
-  await until(() => posts.length >= 5)
+  assert.equal((await api("ada", "PUT", "/purchases/b", { purchase: { vendor: "Acme", date: "2026-12-01", currency: "USD", lines: [{ amount: "1" }] } })).status, 201)
+  await until(() => posts.length >= 6)
 
   const listed = await (await api("ada", "GET", "/changes")).json()
-  assert.deepEqual(listed.map((c) => c.type), ["invoice.created", "event.added", "event.added", "event.added", "invoice.deleted"])
+  assert.deepEqual(listed.map((c) => c.type), ["invoice.created", "event.added", "event.added", "event.added", "invoice.deleted", "purchase.created"])
   assert.deepEqual(posts.map((p) => JSON.parse(p.body)), listed)
   for (const { headers, body } of posts) {
     assert.equal(headers["webhook-id"], `${webhook.id}-${JSON.parse(body).data.number}`)
@@ -549,7 +569,7 @@ test("an AI client reads and writes through MCP, in the newer version and an old
 
   assert.deepEqual((await (await modern("server/discover")).json()).result.supportedVersions, ["2026-07-28", "2025-11-25", "2025-06-18"])
   const { tools } = (await (await modern("tools/list")).json()).result
-  assert.equal(tools.length, 8)
+  assert.equal(tools.length, 12)
   for (const { inputSchema } of tools) for (const name of inputSchema.required ?? []) assert.ok(inputSchema.properties[name])
   // The Worker lets the headers through that the body is checked against.
   assert.equal((await mcp("tools/list", { _meta: meta }, { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "ping" })).status, 400)
@@ -607,7 +627,7 @@ test("an app is let in, renews its access and is disconnected", async () => {
   const first = await (await ask(code)).json()
   assert.equal(first.token_type, "Bearer")
   const list = (token) => site("/api/mcp", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
-  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 8)
+  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 12)
   const second = await (await ask({ grant_type: "refresh_token", refresh_token: first.refresh_token })).json()
   assert.equal((await list(second.access_token)).status, 200)
 
@@ -728,7 +748,7 @@ test("an agent registers, is let in with its code, and can't register without en
   assert.equal(first.scope, "read")
   const second = await trade({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: first.identity_assertion })
   const list = await post(`${SITE}/api/mcp`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), { Authorization: `Bearer ${second.access_token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" })
-  assert.equal((await list.json()).result.tools.length, 4)
+  assert.equal((await list.json()).result.tools.length, 5)
 
   // The count starts again with each minute of the clock, which may turn once on the way.
   let last = 200

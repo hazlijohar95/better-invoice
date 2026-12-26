@@ -165,6 +165,9 @@ pub const CATEGORIES: [(str, str); 25] = [
     ("other", "Other"),
 ]
 
+/// Whether a document of this category is something that was bought.
+pub fn is_spending(category: str) -> bool { category == "bill" || category == "receipt" }
+
 /// The shown name of a category, or "" for one that isn't in the list.
 pub fn category_name(category: str) -> str {
     for (each, name) in CATEGORIES { if each == category { return name.clone() } }
@@ -319,7 +322,7 @@ pub struct Document {
     /// Its total, as `clean_amount` writes one, and the code of its currency. Either may be "".
     pub amount: str = ""
     pub currency: str = ""
-    /// The id of the invoice it goes with, or "". An invoice keeps its id when it moves to the account.
+    /// The id of the invoice or purchase it goes with, or "". Either keeps its id when it moves to the account.
     pub invoice: str = ""
     /// Whether its text has been read and stored. There may have been none.
     pub read: bool = false

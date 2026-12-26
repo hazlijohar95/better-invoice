@@ -4,7 +4,8 @@ namespace web
 fn App.dashboard_view(app: App) -> str {
     let out = "<div class=\"page-body dashboard\">"
     let trouble = app.trouble()
-    if !trouble.is_empty() { out.push(alert("warn", "Some invoice data is unavailable", trouble)) }
+    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
+    out.push(app.due_note())
     if !app.library.records_settled() {
         out.push("<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>")
         return out
@@ -44,6 +45,8 @@ fn App.dashboard_view(app: App) -> str {
 fn App.trouble(app: App) -> str {
     let out = ""
     if app.library.me is .Failed { out.push("We couldn’t check your sign-in status. ") }
+    if app.library.purchases.local_state is .Failed || app.library.purchases.server_state is .Failed { out.push("Some expenses couldn’t be loaded. ") }
+    if app.library.purchases.unreadable() > 0 { out.push("${plural(app.library.purchases.unreadable(), "saved expense", "saved expenses")} can't be read, so not everything is counted. ") }
     if app.library.local.state is .Failed { out.push("Invoices on this device couldn’t be loaded. ") }
     if app.library.server.state is .Failed { out.push("Saved server invoices couldn’t be refreshed. ") }
     if !app.library.unreadable().is_empty() { out.push("${app.library.unreadable()} ") }

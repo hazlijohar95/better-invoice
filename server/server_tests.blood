@@ -20,6 +20,7 @@ fn migrate() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, st
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0010_links.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0011_connected_apps.sql")?)?
     sql.Db.exec_script(std.sys.Fs.read_text("migrations/0012_agents.sql")?)?
+    sql.Db.exec_script(std.sys.Fs.read_text("migrations/0014_purchases.sql")?)?
     sql.Db.exec_script("CREATE TABLE kept (name TEXT PRIMARY KEY); CREATE TABLE told (id TEXT)")?
 }
 
@@ -887,7 +888,7 @@ test "each change to an invoice is noted once, in order, for whoever it belongs 
         let all = changes_in(http.call(.Get, "/api/changes", who))?
         assert std.text.join([c.kind.clone() for c in all], " ") == "invoice.created invoice.edited event.added event.added event.removed invoice.deleted"
         for i in 1..all.len() { assert all[i].data.number > all[i - 1].data.number }
-        assert all[2].data.event_id == .Some("p1") && all[2].data.invoice_id == "a" && all[0].data.event_id is .None
+        assert all[2].data.event_id == .Some("p1") && all[2].data.invoice_id == .Some("a") && all[0].data.event_id is .None
         assert all[0].timestamp.len() == 20 && all[0].timestamp.ends_with("Z")
         let rest = changes_in(http.call(.Get, "/api/changes?after=${all[3].data.number}", who))?
         assert rest.len() == 2 && rest[0].kind == "event.removed"

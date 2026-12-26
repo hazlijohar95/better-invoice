@@ -8,14 +8,7 @@ pub struct Unfit { pub why: str }
 /// everything else are replaced, and `null` clears a field. Whatever would quietly come out as something
 /// else is refused: a misspelled name, a field that can't be empty, a line without a price.
 pub fn Invoice.patched(inv: Invoice, fields: std.json.Value) -> Invoice fails { Unfit } {
-    if !fields.is_object() { fail Unfit { why: "Give the fields as an object." } }
-    let old = std.json.Value.parse(std.json.encode(inv)) ?? fail Unfit { why: "This document can't be read." }
-    let out = try { std.json.decode<Invoice>(merged(old, fields).encode())? } catch { bad =>
-        fail Unfit { why: "${bad.path() ?? "fields"}: This isn't right. Expected ${bad.expected}." }
-    }
-    let now = std.json.Value.parse(std.json.encode(out)) ?? fail Unfit { why: "This document can't be read." }
-    let wrong = misfit(fields, now, "")
-    if !wrong.is_empty() { fail Unfit { why: wrong } }
+    let out = patch_of(inv, fields)?
     if fields.get_view("items") is .Some(items) {
         need_all(items, "items", ["name", "quantity", "unitPrice"])?
         // Lines have nothing to tell them apart by, so nobody can say whose data one that lacks it had.
@@ -24,6 +17,29 @@ pub fn Invoice.patched(inv: Invoice, fields: std.json.Value) -> Invoice fails { 
     if fields.get_view("invoiceDetails") is .Some(details) && details.get_view("billingDetails") is .Some(rates) {
         need_all(rates, "invoiceDetails.billingDetails", ["id", "role", "label", "type", "value"])?
     }
+    out
+}
+
+/// What a purchase's own programs can't change: who chose it, and what happened to it.
+const FIXED: [str; 7] = ["id", "type", "events", "createdAt", "updatedAt", "revision", "storage"]
+
+/// The same for a purchase. Its payments aren't part of it here, since each is noted by itself.
+pub fn Purchase.patched(p: Purchase, fields: std.json.Value) -> Purchase fails { Unfit } {
+    for name in FIXED { if fields.get_view(name) is .Some(_) { fail Unfit { why: "$name: There's no such field." } } }
+    let out = patch_of(p, fields)?
+    if fields.get_view("lines") is .Some(lines) { need_all(lines, "lines", ["amount"])? }
+    out
+}
+
+fn patch_of<T: std.Json>(old: T, fields: std.json.Value) -> T fails { Unfit } {
+    if !fields.is_object() { fail Unfit { why: "Give the fields as an object." } }
+    let before = std.json.Value.parse(std.json.encode(old)) ?? fail Unfit { why: "This document can't be read." }
+    let out = try { std.json.decode<T>(merged(before, fields).encode())? } catch { bad =>
+        fail Unfit { why: "${bad.path() ?? "fields"}: This isn't right. Expected ${bad.expected}." }
+    }
+    let now = std.json.Value.parse(std.json.encode(out)) ?? fail Unfit { why: "This document can't be read." }
+    let wrong = misfit(fields, now, "")
+    if !wrong.is_empty() { fail Unfit { why: wrong } }
     out
 }
 

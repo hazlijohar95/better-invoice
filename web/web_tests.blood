@@ -41,11 +41,13 @@ fn started(path: str, account: bool) -> App {
     tell(mut app, "drafts", "", "")
     tell(mut app, "defaults", "", "[{\"id\":\"default\",\"companyDetails\":{\"name\":\"Acme\"},\"clientDetails\":{\"name\":\"John Doe\"},\"updatedAt\":0}]")
     tell(mut app, "papers", "local", "[]")
+    tell(mut app, "purchases", "local", "")
     if account {
         tell(mut app, "me", "", "{\"user\":{\"email\":\"a@example.com\",\"name\":\"Ann Lee\",\"syncs\":true},\"canSignIn\":true}")
         tell(mut app, "server", "1", "")
         tell(mut app, "images.server", "", "[]")
         tell(mut app, "papers", "server/1", "[]")
+        tell(mut app, "purchases", "server/1", "[]")
     } else {
         tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
     }
@@ -726,7 +728,7 @@ test "the app has a screen at every address it's served at" {
     for screen in invoice.SCREENS {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
-    assert invoice.SCREENS.len() == 11
+    assert invoice.SCREENS.len() == 14
     for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
@@ -754,7 +756,7 @@ test "a browser's data goes only once the word is typed, and the account's stays
     let app = with_data()
     tell(mut app, "field", "defaults.companyDetails.name", "Mine")
     tell(mut app, "erase", "local", "")
-    assert app.view().contains("1 invoice, 1 image and 0 documents")
+    assert app.view().contains("1 invoice, 0 expenses, 1 image and 0 documents")
     tell(mut app, "confirm", "", "")
     assert app.commands.is_empty()
     tell(mut app, "erase.field", "", " Delete ")
@@ -1106,7 +1108,7 @@ test "documents go with an invoice, from either side" {
     // An invoice that has gone leaves its documents where they are.
     tell(mut app, "go", "/vault/file/local/ccc", "")
     app.library.local.rows = []
-    assert app.view().contains("An invoice that isn't here")
+    assert app.view().contains("Something that isn't here")
 }
 
 test "files dropped on a saved invoice go with it, even ones that were in the vault" {

@@ -2,7 +2,8 @@
 
 - Images are stored in the database, not in R2, and invoices keep theirs when the image is deleted. Links to images on other sites are refused.
 - Nobody sets a status. What happened to an invoice is noted, such as that it was sent or that part of it was paid, and whether it's open, part paid, paid or overdue follows from that. Editing it changes none of this.
-- There are books: each invoice and payment as a double entry, by month, to download as CSV. They follow from the invoices, and nobody writes them.
+- Bills and receipts are kept too, with what's due, what was spent on what, and the document each came from.
+- There are books: each invoice, expense and payment as a double entry, by month, to download as CSV. They follow from those, and nobody writes them.
 - Quotes and credit notes are written on the same form, each with numbers of its own. A quote can be turned into an invoice, which then refers to it.
 - A tax can be left off a line, or be in the prices already. A line can be free or take money off.
 - Theme, data sync, default details, logos and signatures are together under Settings. People can download what's saved in their browser or account as JSON, and delete either. Neon's snapshots still hold a deleted account until they expire.

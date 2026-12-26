@@ -200,7 +200,7 @@ fn App.vault_view(app: App) -> str {
 
 /// What shows over any screen while files are dragged there, uploaded or read.
 fn App.drop_view(app: App) -> str {
-    let hint: str = if app.open_invoice().is_empty() { "Drop files to add them to your vault" } else { "Drop files to attach them to this invoice" }
+    let hint: str = if app.route is .Bills | .Expenses | .NewPurchase { "Drop a bill or receipt to add it" } else if app.route is .Purchase(_) { "Drop a file to keep it with this expense" } else if app.open_invoice().is_empty() { "Drop files to add them to your vault" } else { "Drop files to attach them to this invoice" }
     "<div class=\"vault-drop\" aria-hidden=\"true\">${icon("file-plus")}<strong>$hint</strong></div><div class=\"vault-progress\" role=\"status\">${app.vault.progress()}</div>"
 }
 
@@ -279,30 +279,31 @@ fn App.paper_details(app: App, d: invoice.Document) -> str {
     out.push(detail("From or To", "<input type=\"text\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"party\" value=\"${esc(d.party)}\" placeholder=\"Who it's from or for\">", suggestion("party", hints.party is .Some(_), esc(hints.party.clone() ?? ""))))
     let total = paper_amount(invoice.Document { id: "", file_name: "", amount: hints.amount.clone() ?? "", currency: hints.currency.clone() ?? d.currency.clone() })
     out.push(detail("Amount", "<span class=\"paper-amount\">${picker("vault.edit", "currency", "Currency", currencies)}<input type=\"text\" inputmode=\"decimal\" data-commit=\"vault.edit\" data-key=\"amount\" aria-label=\"Amount\" value=\"${esc(d.amount)}\" placeholder=\"0.00\"></span>", suggestion("amount", hints.amount is .Some(_), total)))
-    out.push("<div class=\"detail field\"><span>Invoice</span>${app.paper_invoice(d)}</div>")
+    out.push("<div class=\"detail field\"><span>Goes With</span>${app.paper_invoice(d)}</div>")
     if d.format is .Pdf && app.vault.opened.key == paper_place(d).key() && app.vault.opened.text is .Some(t) && t.is_empty() {
         out.push("<small>There's no text in this PDF. It may be a scan, so it's only found by what you write here.</small>")
     }
     out
 }
 
-/// The invoice a document goes with, or ways to choose one.
+/// The invoice or expense a document goes with, or ways to choose one.
 fn App.paper_invoice(app: App, d: invoice.Document) -> str {
     let rows = app.library.records()
     if !d.invoice.is_empty() {
-        let name: str = "An invoice that isn't here"
+        let name: str = "Something that isn't here"
+        if app.library.purchases.by_id(d.invoice) is .Some(p) { name = "<a href=\"/expenses/${esc(purchase_place(p).key())}\">${esc(purchase_name(p))}</a>" }
         for i in 0..rows.len() {
             if rows[i].id == d.invoice { name = "<a href=\"/edit/${esc(record_place(rows[i]).key())}\">${esc(rows[i].invoice_fields.number())}</a>" }
         }
-        return "<div class=\"attached\">${icon("versions")}<span>$name</span>${icon_button("ghost", "vault.detach", paper_place(d).key(), "x", "Detach from the invoice")}</div>"
+        return "<div class=\"attached\">${icon("versions")}<span>$name</span>${icon_button("ghost", "vault.detach", paper_place(d).key(), "x", "Detach")}</div>"
     }
-    let out = ""
+    let out = if invoice.is_spending(d.category) || (app.vault.opened.key == paper_place(d).key() && invoice.is_spending(app.vault.opened.says.category)) { "<a class=\"button suggestion\" href=\"/expenses/new?document=${esc(paper_place(d).key())}\">${icon("wallet")}<span>Add to expenses</span></a>" } else { "" }
     if app.vault.opened.key == paper_place(d).key() {
         for r in app.likely_invoices() {
             out.push(button("suggestion", "vault.link", record_place(r).key(), "${icon("versions")}<span>Attach to ${esc(r.invoice_fields.number())}, ${esc(r.invoice_fields.client_details.name)}</span>"))
         }
     }
-    if rows.is_empty() { "<small>No invoices yet</small>" } else { "$out${button("outline", "vault.linking", "", "${icon("versions")}Choose an invoice…")}" }
+    if rows.is_empty() { if out.is_empty() { "<small>No invoices yet</small>" } else { out } } else { "$out${button("outline", "vault.linking", "", "${icon("versions")}Choose an invoice…")}" }
 }
 
 /// The documents that go with the open invoice.
@@ -366,6 +367,13 @@ fn tool(name: str, act: str, picture: str) -> str {
     "<button type=\"button\" data-view=\"$act\" aria-label=\"$name\" title=\"$name\" disabled>${icon(picture)}</button>"
 }
 
+/// A document as it is, which `viewer.js` draws.
+fn viewer(d: invoice.Document) -> str {
+    let place = paper_place(d)
+    let key = esc(place.key())
+    "<div class=\"viewer\" data-keep data-id=\"$key\" data-viewer=\"$key\" data-format=\"${d.format.name()}\" data-name=\"${esc(d.file_name)}\"><div class=\"viewer-tools\"><div data-zoom hidden>${tool("Zoom in", "in", "plus")}${tool("Fit to width", "fit", "maximize")}${tool("Zoom out", "out", "minus")}</div><div data-pages hidden>${tool("Previous page", "previous", "arrow-up")}<output></output>${tool("Next page", "next", "arrow-down")}</div></div><div class=\"viewer-body\" tabindex=\"0\" role=\"region\" aria-label=\"Preview\"></div><div class=\"viewer-wait\">${icon("loader-circle")}</div><div class=\"viewer-none\" hidden>${file_icon(d)}<p></p>${button("", "vault.save", place.key(), "${icon("download")}Download")}</div></div>"
+}
+
 /// One document. `viewer.js` fills the preview and runs the buttons beside it.
 fn App.paper_view(app: App, place: Place) -> str {
     let back = "<a class=\"button secondary\" href=\"${esc(app.vault.filter.address())}\">${icon("arrow-left")}Back to Vault</a>"
@@ -373,13 +381,11 @@ fn App.paper_view(app: App, place: Place) -> str {
         if !app.papers_settled() { return empty("loader-circle", "Loading document...", "", "") }
         return empty("file-ban", "Document not found", "It may have been deleted, or it's in another account or browser.", back)
     }
-    let key = esc(place.key())
     let save = busy_button("secondary", "vault.save", place.key(), app.vault.saving, "download", "Download")
 
-    let viewer = "<div class=\"viewer\" data-keep data-id=\"$key\" data-viewer=\"$key\" data-format=\"${d.format.name()}\" data-name=\"${esc(d.file_name)}\"><div class=\"viewer-tools\"><div data-zoom hidden>${tool("Zoom in", "in", "plus")}${tool("Fit to width", "fit", "maximize")}${tool("Zoom out", "out", "minus")}</div><div data-pages hidden>${tool("Previous page", "previous", "arrow-up")}<output></output>${tool("Next page", "next", "arrow-down")}</div></div><div class=\"viewer-body\" tabindex=\"0\" role=\"region\" aria-label=\"Preview\"></div><div class=\"viewer-wait\">${icon("loader-circle")}</div><div class=\"viewer-none\" hidden>${file_icon(d)}<p></p>${button("", "vault.save", place.key(), "${icon("download")}Download")}</div></div>"
 
     let words = "<div class=\"paper-words\"><textarea class=\"paper-title\" rows=\"1\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"title\" data-line aria-label=\"Title\" placeholder=\"${esc(d.file_name)}\">${esc(d.title)}</textarea><textarea rows=\"2\" maxlength=\"${invoice.MAX_SUMMARY}\" data-commit=\"vault.edit\" data-key=\"summary\" aria-label=\"Summary\" placeholder=\"Add summary…\">${esc(d.summary)}</textarea>${app.paper_details(d)}</div>"
     let facts = "<dl class=\"paper-facts\"><h2>File Info</h2>${fact("Original File Name", esc(d.file_name))}${fact("File Size", invoice.size_text(d.size))}${fact("Uploaded By", app.uploader(d.storage))}${fact("Uploaded On", day_text(d.created_day))}${fact("File Type", esc(d.label()))}</dl>"
     let folded = app.vault.folded
-    "<div class=\"paper-view${when(folded, " folded")}\"><header>$back<span></span>${app.paper_steps(place.key())}<button type=\"button\" class=\"button ghost square\" data-on=\"vault.fold\" aria-expanded=\"${!folded}\" aria-label=\"Details\" title=\"Details\">${icon("panel-right")}</button>${icon_button("ghost", "vault.delete", place.key(), "trash", "Delete document")}$save</header><div class=\"paper-main\">$viewer<aside aria-label=\"Details\"${when(folded, " hidden")}>$words$facts</aside></div></div>"
+    "<div class=\"paper-view${when(folded, " folded")}\"><header>$back<span></span>${app.paper_steps(place.key())}<button type=\"button\" class=\"button ghost square\" data-on=\"vault.fold\" aria-expanded=\"${!folded}\" aria-label=\"Details\" title=\"Details\">${icon("panel-right")}</button>${icon_button("ghost", "vault.delete", place.key(), "trash", "Delete document")}$save</header><div class=\"paper-main\">${viewer(d)}<aside aria-label=\"Details\"${when(folded, " hidden")}>$words$facts</aside></div></div>"
 }

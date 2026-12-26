@@ -1,0 +1,550 @@
+/// What was bought: the purchases in both places, the one that's being written, and what happens to each.
+/// `purchase_view.blood` draws them.
+namespace web
+
+/// The purchases kept in both places.
+pub struct Purchases {
+    pub local: Vec<invoice.Purchase> = []
+    pub local_state: Load = .Waiting
+    pub server: Vec<invoice.Purchase> = []
+    pub server_state: Load = .Waiting
+    /// Stored ones that can't be read.
+    pub local_odd: u64 = 0
+    pub server_odd: u64 = 0
+    /// Which request for the account's list counts, and whether it's still on its way.
+    pub turn: u64 = 0
+    pub asked: bool = false
+    /// The ids of this browser's that are still to be moved to the account, and how many were.
+    pub moving: Vec<str> = []
+    pub moved: u64 = 0
+}
+
+fn purchase_place(p: invoice.Purchase) -> Place { Place { storage: p.storage, id: p.id.clone() } }
+
+/// What it's called in lists: its vendor and number.
+fn purchase_name(p: invoice.Purchase) -> str { if p.number.is_empty() { p.vendor.clone() } else { "${p.vendor} ${p.number}" } }
+
+/// All of them, newest first. One in both places is the account's.
+fn Purchases.all(p: Purchases) -> Vec<view invoice.Purchase> { invoice.merge_purchases(p.local, p.server) }
+
+fn Purchases.find(p: Purchases, place: Place) -> Option<view invoice.Purchase> {
+    let rows: [invoice.Purchase] = if place.storage is .Local { p.local } else { p.server }
+    for each in rows { if each.id == place.id { return .Some(each) } }
+    .None
+}
+
+fn Purchases.by_id(p: Purchases, id: str) -> Option<view invoice.Purchase> {
+    for each in p.server { if each.id == id { return .Some(each) } }
+    for each in p.local { if each.id == id { return .Some(each) } }
+    .None
+}
+
+fn Purchases.count(p: Purchases, storage: invoice.Storage) -> u64 { if storage is .Local { p.local.len() + p.local_odd } else { p.server.len() + p.server_odd } }
+
+fn Purchases.unreadable(p: Purchases) -> u64 { p.local_odd + p.server_odd }
+
+/// The last one bought from this vendor, however its name was written.
+fn Purchases.from_vendor(p: Purchases, vendor: str) -> Option<invoice.Purchase> {
+    let name = std.text.lower(vendor.trim())
+    if name.is_empty() { return .None }
+    for each in p.all() { if std.text.lower(each.vendor) == name { return .Some(each.to_owned()) } }
+    .None
+}
+
+/// The categories in use, and after them the usual ones.
+fn Purchases.categories(p: Purchases) -> Vec<str> {
+    let out: Vec<str> = []
+    for each in p.all() {
+        for l in each.lines {
+            let known = std.slice.any(out, { c => std.text.lower(c) == std.text.lower(l.category) })
+            if !l.category.is_empty() && !known { out.push(l.category.clone()) }
+        }
+    }
+    for usual in invoice.EXPENSES { if !std.slice.any(out, { c => std.text.lower(c) == std.text.lower(usual) }) { out.push(usual.clone()) } }
+    out
+}
+
+/// Asks for the purchases in one place.
+fn Purchases.load(mut p: Purchases, storage: invoice.Storage, mut out: Vec<Command>) {
+    if storage is .Local {
+        out.push(list_purchases(.Local).then("purchases", "local"))
+        return
+    }
+    p.turn += 1
+    p.asked = true
+    out.push(list_purchases(.Server).then("purchases", "server/${p.turn}"))
+}
+
+/// Takes a list. One that failed leaves what's here, and one bad purchase doesn't hide the others.
+fn Purchases.fill(mut p: Purchases, e: Event) {
+    let rows: Vec<invoice.Purchase> = []
+    let odd: u64 = 0
+    if e.key == "local" {
+        p.local_state = load_of(e.ok)
+        if !e.ok { return }
+        for line in e.value.split("\n") {
+            if line.is_empty() { continue }
+            if (try std.json.decode<invoice.Purchase>(line)).ok() is .Some(found) { rows.push(invoice.Purchase { storage: .Local, ..found.clone() }) } else { odd += 1 }
+        }
+        p.local = move rows
+        p.local_odd = odd
+    } else if e.key == "server/${p.turn}" && p.asked {
+        p.asked = false
+        let list = e.read<Vec<Option<invoice.Purchase>>>()
+        p.server_state = load_of(list.is_some())
+        for each in list ?? { return } { if each is .Some(found) { rows.push(found.clone()) } else { odd += 1 } }
+        p.server = move rows
+        p.server_odd = odd
+    }
+}
+
+/// Shows one as it's stored now.
+fn Purchases.put(mut p: Purchases, new: invoice.Purchase, mut out: Vec<Command>) {
+    let rows = if new.storage is .Local { std.mem.take(mut p.local) } else { std.mem.take(mut p.server) }
+    match rows.find_index({ x => x.id == new.id }) {
+        .Some(i) => { rows[i] = new.clone() }
+        .None => rows.push(new.clone())
+    }
+    if new.storage is .Local { p.local = move rows } else { p.server = move rows }
+    // A list that's still on its way was read before this.
+    if new.storage is .Server && p.asked { p.load(.Server, mut out) }
+}
+
+fn Purchases.drop(mut p: Purchases, place: Place, mut out: Vec<Command>) {
+    let id = place.id.clone()
+    if place.storage is .Local {
+        p.local.retain({ x => x.id != id })
+        return
+    }
+    p.server.retain({ x => x.id != id })
+    if p.asked { p.load(.Server, mut out) }
+}
+
+fn Purchases.forget(mut p: Purchases, storage: invoice.Storage) {
+    p.moving = []
+    if storage is .Local {
+        p.local = []
+        p.local_odd = 0
+    } else {
+        p.server = []
+        p.server_odd = 0
+        p.server_state = .Waiting
+        // An answer that's still on its way is about someone who has left.
+        p.turn += 1
+        p.asked = false
+    }
+}
+
+/// A line of a purchase, with its amounts as typed.
+pub struct CostRow { pub category: str = "", pub description: str = "", pub amount: str = "", pub tax: str = "" }
+
+/// The purchase being written.
+pub struct PurchaseForm {
+    /// All but its lines, which are in `rows` until it's saved.
+    pub purchase: invoice.Purchase
+    pub rows: Vec<CostRow>
+    /// Where it's saved already, if it is, and the revision these edits are made to.
+    pub saved: Option<Place> = .None
+    pub from: Option<str> = .None
+    /// Whether a new one is paid, and on which day. "" is its own date.
+    pub paid: bool = true
+    pub paid_on: str = ""
+    /// The fields that someone filled in. The rest follow the document and the last purchase.
+    pub touched: Set<str> = Set.new<str>()
+    pub changed: bool = false
+    /// Saving was tried, so what's missing is pointed out.
+    pub tried: bool = false
+    pub saving: bool = false
+}
+
+/// What the screens of what was bought have chosen, and the purchase that's open.
+pub struct Buying {
+    pub form: Option<PurchaseForm> = .None
+    /// The document that a new purchase is made from, like `server/9f2c`, or "".
+    pub paper: str = ""
+    /// Whether a new one starts as a bill that's still to be paid.
+    pub later: bool = false
+    /// The category that Expenses is narrowed to, or "".
+    pub category: str = ""
+    pub page: u64 = 0
+    /// The bills that are being marked as paid.
+    pub paying: Vec<str> = []
+}
+
+fn Buying.unsaved(b: Buying) -> bool { if b.form is .Some(f) { f.changed && !f.saving } else { false } }
+
+/// The list that the open purchase was opened from, or belongs to.
+fn Buying.back(b: Buying) -> str { if b.later { "/bills" } else { "/expenses" } }
+
+fn Buying.address(b: Buying) -> str {
+    let query: str = ""
+    push_part(mut query, "document", b.paper)
+    if b.later { push_part(mut query, "as", "bill") }
+    "/expenses/new$query"
+}
+
+/// Takes what the address of a purchase says. What's open now is where it goes back to.
+fn App.start_buying(mut app: App, query: str) {
+    app.buying.paper = std.url.query_param(query, "document") ?? ""
+    app.buying.later = (std.url.query_param(query, "as") ?? "") == "bill" || app.route is .Bills
+}
+
+/// The document that goes with the open purchase, like `server/9f2c`, or "".
+fn App.purchase_paper(app: App) -> str {
+    if app.route is .Purchase(place) {
+        for d in app.library.papers.all() { if d.invoice == place.id { return paper_place(d).key() } }
+        return ""
+    }
+    if app.route is .NewPurchase { app.buying.paper.clone() } else { "" }
+}
+
+fn row_from(l: invoice.Cost, point: str) -> CostRow {
+    CostRow { category: l.category.clone(), description: l.description.clone(), amount: invoice.write_number(l.amount, point), tax: if l.tax.is_zero() { "" } else { invoice.write_number(l.tax, point) } }
+}
+
+fn PurchaseForm.edit(p: invoice.Purchase, revision: str, point: str) -> PurchaseForm {
+    let form = PurchaseForm { purchase: p.clone(), rows: [row_from(l, point) for l in p.lines], saved: .Some(purchase_place(p)), from: .Some(p.revision.clone()) }
+    form.purchase.revision = revision.clone()
+    form
+}
+
+/// Starts the form once everything it's filled from has arrived.
+fn App.settle_purchase(mut app: App) {
+    if app.buying.form is .Some(_) || !(app.route is .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
+    if app.route is .Purchase(place) {
+        let form = if app.library.purchases.find(place) is .Some(p) { PurchaseForm.edit(p, app.fresh, app.point) } else { return }
+        app.buying.form = .Some(move form)
+    } else {
+        if !app.buying.paper.is_empty() && !app.papers_settled() { return }
+        let p = invoice.Purchase { id: app.fresh.clone(), revision: app.fresh.clone(), storage: app.library.target() }
+        app.buying.form = .Some(PurchaseForm { purchase: move p, rows: [CostRow {}] })
+        app.guess_purchase()
+    }
+    app.read_open()
+}
+
+/// Fills in what nobody has typed: from the document, or else from the last purchase of the same vendor.
+fn App.guess_purchase(mut app: App) {
+    if !(app.route is .NewPurchase) { return }
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    let place = place_of(app.buying.paper)
+    let doc: Option<invoice.Document> = if place is .Some(at) && app.library.papers.find(at) is .Some(d) { .Some(d.to_owned()) } else { .None }
+    let (kind, day, vendor, amount, currency) = ("", "", "", "", "")
+    if doc is .Some(d) {
+        let hints = app.suggested(d)
+        kind = if invoice.is_spending(d.category) || hints.category is .None { d.category.clone() } else { hints.category.clone() ?? "" }
+        day = if d.day.is_empty() { hints.day.clone() ?? "" } else { d.day.clone() }
+        vendor = if d.party.is_empty() { hints.party.clone() ?? "" } else { d.party.clone() }
+        amount = if d.amount.is_empty() { hints.amount.clone() ?? "" } else { d.amount.clone() }
+        currency = if d.currency.is_empty() { hints.currency.clone() ?? "" } else { d.currency.clone() }
+    }
+    if !form.touched.contains("vendor") { form.purchase.vendor = move vendor }
+    let last = app.library.purchases.from_vendor(form.purchase.vendor)
+    if !form.touched.contains("date") { form.purchase.date = if day.is_empty() { app.today.clone() } else { move day } }
+    if !form.touched.contains("currency") {
+        form.purchase.currency = if !currency.is_empty() { move currency } else if last is .Some(p) { p.currency.clone() } else { app.usual_currency() }
+    }
+    if !form.touched.contains("lines.0.amount") { form.rows[0].amount = if number_in(amount) is .Some(x) { invoice.write_number(x, app.point) } else { "" } }
+    if !form.touched.contains("lines.0.category") { form.rows[0].category = if last is .Some(p) && !p.lines.is_empty() { p.lines[0].category.clone() } else { "" } }
+    if !form.touched.contains("paid") { form.paid = kind == "receipt" || (kind != "bill" && kind != "invoice" && !app.buying.later) }
+    app.buying.form = .Some(move form)
+}
+
+/// The currency something was last bought in, or else billed in.
+fn App.usual_currency(app: App) -> str {
+    let bought = app.library.purchases.all()
+    if !bought.is_empty() { return bought[0].currency.clone() }
+    let billed = app.library.latest()
+    if !billed.is_empty() { return billed[0].invoice_fields.invoice_details.currency.clone() }
+    invoice.Invoice.starter(app.today).invoice_details.currency.clone()
+}
+
+/// An amount as typed, zero when there's none, or nothing when it isn't one.
+fn typed_amount(text: str, point: str) -> Option<decimal.Decimal> { if text.trim().is_empty() { .Some(decimal.Decimal.ZERO) } else { invoice.read_number(text, point) } }
+
+/// The purchase as it would be stored, and what's wrong with it.
+fn App.written_purchase(app: App, form: PurchaseForm) -> (invoice.Purchase, Vec<invoice.Issue>) {
+    let p = form.purchase.clone()
+    let issues: Vec<invoice.Issue> = []
+    let known = app.library.purchases.categories()
+    p.lines = []
+    for i in 0..form.rows.len() {
+        let row = form.rows[i]
+        let (amount, tax) = (typed_amount(row.amount, app.point), typed_amount(row.tax, app.point))
+        if amount is .None { issues.push(invoice.Issue { path: "lines.$i.amount", message: not_a_number(app.point) }) }
+        if tax is .None { issues.push(invoice.Issue { path: "lines.$i.tax", message: not_a_number(app.point) }) }
+        p.lines.push(invoice.Cost { category: invoice.same_category(row.category.trim(), known), description: row.description.clone(), amount: amount ?? decimal.Decimal.ZERO, tax: tax ?? decimal.Decimal.ZERO })
+    }
+    if form.saved is .None && form.paid {
+        let day: str = if form.paid_on.is_empty() { p.date.clone() } else { form.paid_on.clone() }
+        if invoice.is_day(day) && std.text.cmp(day, app.today) is .Greater { issues.push(invoice.Issue { path: "paidOn", message: "This can't be after today" }) }
+        // Without an amount it's all of it, also when the total is corrected later.
+        p.events = [invoice.Event { id: p.id.clone(), act: .Paid, day: move day }]
+        p.due_date = .None
+    }
+    let p = (move p).clean()
+    for i in p.issues() { issues.push(i.clone()) }
+    (move p, move issues)
+}
+
+/// Another purchase that seems to be the same: the vendor's number is the same, or without one the day and
+/// the total are.
+fn App.twin_purchase(app: App, p: invoice.Purchase) -> Option<invoice.Purchase> {
+    if p.vendor.is_empty() { return .None }
+    let total = (try p.total()).ok()
+    for each in app.library.purchases.all() {
+        if each.id == p.id || std.text.lower(each.vendor) != std.text.lower(p.vendor) { continue }
+        let same = if !p.number.is_empty() && !each.number.is_empty() { std.text.lower(each.number) == std.text.lower(p.number) } else {
+            each.date == p.date && each.currency == p.currency && (try each.total()).ok() == total
+        }
+        if same { return .Some(each.to_owned()) }
+    }
+    .None
+}
+
+fn App.edit_purchase(mut app: App, path: str, value: str) {
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    match path {
+        "vendor" => { form.purchase.vendor = value.clone() }
+        "number" => { form.purchase.number = value.clone() }
+        "date" => { form.purchase.date = value.clone() }
+        "dueDate" => { form.purchase.due_date = if value.is_empty() { .None } else { .Some(value.clone()) } }
+        "currency" => { form.purchase.currency = value.clone() }
+        "note" => { form.purchase.note = value.clone() }
+        "paidOn" => { form.paid_on = value.clone() }
+        "paid" => { form.paid = value == "yes" }
+        "add" => form.rows.push(CostRow {})
+        _ => {
+            if after(path, "remove.") is .Some(rest) && row_of(rest) is .Some((i, _)) && i < form.rows.len() && form.rows.len() > 1 {
+                let _ = try form.rows.remove(i)
+            }
+            if after(path, "lines.") is .Some(rest) && row_of(rest) is .Some((i, name)) && i < form.rows.len() {
+                match name {
+                    "category" => { form.rows[i].category = value.clone() }
+                    "description" => { form.rows[i].description = value.clone() }
+                    "amount" => { form.rows[i].amount = value.clone() }
+                    _ => { form.rows[i].tax = value.clone() }
+                }
+            }
+        }
+    }
+    // Lines change places, so what's typed in one of several stays as it is.
+    if path == "add" || path.starts_with("remove.") { for name in ["lines.0.amount", "lines.0.category"] { form.touched.insert(name.clone()) } }
+    form.touched.insert(path.clone())
+    form.changed = true
+    form.purchase.revision = app.fresh.clone()
+    app.buying.form = .Some(move form)
+    app.guess_purchase()
+}
+
+fn App.store_purchase(mut app: App, e: Event) {
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    if form.saving {
+        app.buying.form = .Some(move form)
+        return
+    }
+    form.tried = true
+    let (p, issues) = app.written_purchase(form)
+    if issues.is_empty() {
+        form.saving = true
+        p.updated_at = e.now
+        if form.saved is .None { p.created_at = e.now }
+        app.commands.push(save_purchase(p, form.from).then("purchase.saved", "${p.id} ${app.purchase_paper()}"))
+    } else {
+        app.bad("Not saved yet", issues[0].message)
+    }
+    app.buying.form = .Some(move form)
+}
+
+/// The answer to saving the purchase that `e.key` names, followed by the document it was made from.
+fn App.on_purchase_saved(mut app: App, e: Event) {
+    let parts = e.key.splitn(" ", 2)
+    let stored = e.read<invoice.Purchase>()
+    let mine = false
+    if app.buying.form is .Some(form) { mine = form.purchase.id == parts[0] && form.saving }
+    if stored is .Some(p) {
+        if p.storage is .Server && app.library.user is .None { return }
+        app.library.purchases.put(p, mut app.commands)
+        if parts.len() == 2 { app.keep_with(parts[1], p) }
+        app.good("Saved", "${purchase_name(p)}, ${invoice.format_money(p.currency, p.total() ?? decimal.Decimal.ZERO)}")
+        if mine {
+            let left = if (try p.standing(app.today)).ok() is .Some(s) { s.left.is_positive() } else { false }
+            app.go(if left { "/bills" } else { "/expenses" })
+        }
+        return
+    }
+    if !mine { return app.bad("Could not save the expense", e.value) }
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    form.saving = false
+    form.changed = true
+    app.buying.form = .Some(move form)
+    if e.code == invoice.CHANGED {
+        app.prompt.dialog = .Conflict
+    } else {
+        app.bad("Could not save the expense", if e.ok { "The answer can't be read. Try again." } else { e.value })
+    }
+}
+
+/// Attaches a document to the purchase it was made from, and writes down what's known now and wasn't there.
+fn App.keep_with(mut app: App, key: str, p: invoice.Purchase) {
+    let place = place_of(key) ?? { return }
+    let d = (app.library.papers.find(place) ?? { return }).to_owned()
+    if !d.invoice.is_empty() && d.invoice != p.id { return }
+    let edit = invoice.DocumentEdit { invoice: .Some(p.id.clone()) }
+    if d.category.is_empty() { edit.category = .Some(if p.events.is_empty() { "bill" } else { "receipt" }) }
+    if d.day.is_empty() { edit.day = .Some(p.date.clone()) }
+    if d.party.is_empty() { edit.party = .Some(p.vendor.clone()) }
+    if d.amount.is_empty() && (try p.total()).ok() is .Some(total) {
+        edit.amount = .Some(total.to_str())
+        edit.currency = .Some(p.currency.clone())
+    }
+    app.change_papers([key.clone()], edit)
+}
+
+/// Makes a purchase from a document, or keeps it with the one that's open.
+fn App.bring_paper(mut app: App, key: str) {
+    let place = place_of(key) ?? { return }
+    // A file that was here before may go with something already.
+    if app.library.papers.find(place) is .Some(d) && app.library.purchases.by_id(d.invoice) is .Some(p) {
+        let at = purchase_place(p)
+        if !(app.route is .Purchase(_)) { app.good("This one is in your expenses", purchase_name(p)) }
+        if app.route is .Bills | .Expenses { app.go("/expenses/${at.key()}") }
+        return
+    }
+    if app.route is .Purchase(open) {
+        let p = (app.library.purchases.find(open) ?? { return }).to_owned()
+        app.keep_with(key, p)
+        app.read_open()
+    } else if app.route is .NewPurchase {
+        app.buying.paper = key.clone()
+        app.commands.push(Command { name: "replace", key: app.buying.address() })
+        app.guess_purchase()
+        app.read_open()
+    } else if app.route is .Bills | .Expenses {
+        app.go(Buying { paper: key.clone(), later: app.route is .Bills }.address())
+    }
+}
+
+/// Saves the open one over whatever is stored.
+fn App.replace_purchase(mut app: App, e: Event) {
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    form.from = .None
+    app.buying.form = .Some(move form)
+    app.store_purchase(e)
+}
+
+/// Drops what was typed for the latest that's stored.
+fn App.reopen_purchase(mut app: App) {
+    app.buying.form = .None
+    if app.route is .Purchase(place) && place.storage is .Server {
+        app.library.purchases.server_state = .Waiting
+        app.library.purchases.load(.Server, mut app.commands)
+    } else {
+        app.library.purchases.local_state = .Waiting
+        app.library.purchases.load(.Local, mut app.commands)
+    }
+}
+
+/// Moves the next of this browser's purchases to the account. Each goes from here once it's there.
+fn App.move_next(mut app: App) {
+    if app.library.purchases.moving.is_empty() {
+        if app.library.purchases.moved > 0 { app.good("${plural(app.library.purchases.moved, "expense", "expenses")} moved to your account", "") }
+        app.library.purchases.moved = 0
+        return
+    }
+    let id = app.library.purchases.moving[0].clone()
+    // The account's own copy is the newer one.
+    let there = app.library.purchases.find(Place { storage: .Server, id: id.clone() }) is .Some(_)
+    let here = if app.library.purchases.find(Place { storage: .Local, id: id.clone() }) is .Some(p) { p.to_owned() } else {
+        app.library.purchases.moving = []
+        return
+    }
+    if there {
+        app.commands.push(delete_purchase(purchase_place(here)).then("purchase.cleared", id))
+    } else {
+        here.storage = .Server
+        app.commands.push(save_purchase(here, .None).then("purchase.moved", id))
+    }
+}
+
+/// The answer to something that happened to a purchase. `e.key` says what, and where it is when the dialog
+/// stays open.
+fn App.on_noted(mut app: App, e: Event) {
+    app.prompt.busy = false
+    let parts = e.key.splitn(" ", 2)
+    if parts[0] == "pay" && parts.len() == 2 { app.buying.paying.retain({ k => k != parts[1] }) }
+    let p = e.read<invoice.Purchase>() ?? {
+        app.bad("Could not save that", if e.ok { "The answer can't be read." } else { e.value })
+        // It may be stored all the same, with only the answer lost.
+        if app.library.user is .Some(_) { app.library.purchases.load(.Server, mut app.commands) }
+        return
+    }
+    if p.storage is .Server && app.library.user is .None { return }
+    app.library.purchases.put(p, mut app.commands)
+    if (try p.standing(app.today)).ok() is .Some(s) { app.good(if parts[0] == "unevent" { "Taken back" } else { "Noted" }, "${purchase_name(p)} is now ${s.state.name()}.") }
+    if parts[0] == "pay" { return }
+    app.prompt.dialog = .None
+    if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(PURCHASES, place) }
+}
+
+/// What happens to purchases. Its events all start with `purchase.`.
+fn App.on_purchases(mut app: App, e: Event) {
+    match e.name {
+        "purchase.field" => app.edit_purchase(e.key, e.value)
+        "purchase.paid" => app.edit_purchase("paid", e.value)
+        "purchase.add" => app.edit_purchase("add", "")
+        "purchase.remove" => app.edit_purchase("remove.${e.key}", "")
+        "purchase.save" => app.store_purchase(e)
+        "purchase.saved" => app.on_purchase_saved(e)
+        "purchase.pay" => {
+            let place = place_of(e.key) ?? { return }
+            if app.buying.paying.contains(e.key) || app.library.purchases.find(place) is .None { return }
+            app.buying.paying.push(e.key.clone())
+            app.commands.push(save_event(PURCHASES, place, invoice.Event { id: e.id.clone(), act: .Paid, day: app.today.clone() }).then("purchase.noted", "pay ${e.key}"))
+        }
+        "purchase.events" => { if place_of(e.key) is .Some(place) { app.open_events(PURCHASES, place) } }
+        "purchase.noted" => app.on_noted(e)
+        "purchase.delete" => { if place_of(e.key) is .Some(place) { app.prompt.dialog = .DropPurchase(place.clone()) } }
+        "purchase.deleted" => {
+            app.prompt.busy = false
+            if !e.ok { return app.bad("Could not delete the expense", e.value) }
+            app.prompt.dialog = .None
+            let place = place_of(e.key) ?? { return }
+            app.library.purchases.drop(place, mut app.commands)
+            let papers = [paper_place(d).key() for d in app.attached(place.id)]
+            app.change_papers(papers, invoice.DocumentEdit { invoice: .Some("") })
+            app.good("Expense deleted", "")
+            if app.route is .Purchase(open) && open == place {
+                app.buying.form = .None
+                app.go(app.buying.back())
+            }
+        }
+        "purchase.move" => {
+            if !app.library.syncs() || !app.library.purchases.moving.is_empty() { return }
+            app.library.purchases.moving = [p.id.clone() for p in app.library.purchases.local]
+            app.move_next()
+        }
+        "purchase.moved" | "purchase.cleared" => {
+            if app.library.purchases.moving.is_empty() || app.library.purchases.moving[0] != e.key { return }
+            if e.name == "purchase.moved" && e.read<invoice.Purchase>() is .Some(p) {
+                app.library.purchases.put(p, mut app.commands)
+                app.library.purchases.moved += 1
+                app.commands.push(delete_purchase(Place { storage: .Local, id: e.key.clone() }).then("purchase.cleared", e.key))
+            } else if e.name == "purchase.cleared" && e.ok {
+                app.library.purchases.drop(Place { storage: .Local, id: e.key.clone() }, mut app.commands)
+                app.library.purchases.moving.retain({ id => id != e.key })
+                app.move_next()
+            } else {
+                app.library.purchases.moving = []
+                app.library.purchases.moved = 0
+                app.bad("Could not move everything", "${e.value} What's left is still in this browser.")
+            }
+        }
+        "purchase.category" => {
+            app.buying.category = if app.buying.category == e.key { "" } else { e.key.clone() }
+            app.buying.page = 0
+        }
+        "purchase.page" => { app.buying.page = std.num.parse_u64(e.key) ?? 0 }
+        _ => {}
+    }
+}

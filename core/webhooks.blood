@@ -1,8 +1,8 @@
-/// What another program is told when an invoice changes.
+/// What another program is told when an invoice or a purchase changes.
 namespace invoice
 
 @derive(Copy, Eq)
-pub enum ChangeKind { Created, Edited, Deleted, EventAdded, EventRemoved }
+pub enum ChangeKind { Created, Edited, Deleted, EventAdded, EventRemoved, PurchaseCreated, PurchaseEdited, PurchaseDeleted }
 
 pub fn ChangeKind.name(k: ChangeKind) -> str {
     match k {
@@ -11,10 +11,13 @@ pub fn ChangeKind.name(k: ChangeKind) -> str {
         .Deleted => "invoice.deleted"
         .EventAdded => "event.added"
         .EventRemoved => "event.removed"
+        .PurchaseCreated => "purchase.created"
+        .PurchaseEdited => "purchase.edited"
+        .PurchaseDeleted => "purchase.deleted"
     }
 }
 
-/// One change, as a webhook gets it and as the API lists it. It says which invoice to read, and not
+/// One change, as a webhook gets it and as the API lists it. It says which document to read, and not
 /// what's in it: by the time it arrives, that may have changed again.
 @derive(std.Json)
 pub struct Change {
@@ -29,7 +32,9 @@ pub struct Change {
 pub struct Changed {
     /// Higher than that of every change before it.
     pub number: i64
-    pub invoice_id: str
+    /// One of these two.
+    pub invoice_id: Option<str> = .None
+    pub purchase_id: Option<str> = .None
     pub event_id: Option<str> = .None
 }
 

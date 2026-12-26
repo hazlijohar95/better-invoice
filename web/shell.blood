@@ -3,9 +3,11 @@ namespace web
 
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
-const PLACES: [(str, str, str); 6] = [
+const PLACES: [(str, str, str); 8] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
+    ("/bills", "bill", "Bills"),
+    ("/expenses", "wallet", "Expenses"),
     ("/books", "book", "Books"),
     ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
@@ -17,6 +19,9 @@ fn App.path(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard"
         .Invoices => "/invoices"
+        .Bills => "/bills"
+        .Expenses => "/expenses"
+        .NewPurchase | .Purchase(_) => app.buying.back()
         .Books => "/books"
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
@@ -30,6 +35,8 @@ fn App.address(app: App) -> str {
     match app.route {
         .Edit(place) => "/edit/${place.key()}"
         .Create => if app.start is .Draft(id) { "/create/invoice?draft=$id" } else { "/create/invoice" }
+        .NewPurchase => app.buying.address()
+        .Purchase(place) => "/expenses/${place.key()}"
         .Vault => app.vault.filter.address()
         .Paper(place) => "/vault/file/${place.key()}"
         .Settings(section) => section.path()
@@ -43,6 +50,8 @@ fn App.heading(app: App) -> (str, str) {
     let kind: str = if app.editor.form is .Some(form) { match form.invoice.invoice_details.kind { .Invoice => "Invoice", .Quote => "Quote", .Credit => "Credit Note" } } else { "Invoice" }
     if app.route is .Edit(_) { return ("file-pen", "Edit $kind") }
     if app.route is .Create { return ("receipt", "Create $kind") }
+    if app.route is .NewPurchase { return if app.buying.later { ("bill", "Add Bill") } else { ("wallet", "Add Expense") } }
+    if app.route is .Purchase(_) { return ("wallet", "Expense") }
     for (path, picture, name) in PLACES {
         if path == app.path() { return (picture.clone(), name.clone()) }
     }
@@ -64,6 +73,9 @@ fn App.view(app: App) -> str {
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
+        .Bills => app.bills_view()
+        .Expenses => app.expenses_view()
+        .NewPurchase | .Purchase(_) => app.purchase_view()
         .Books => app.books_view()
         .Vault => app.vault_view()
         .Paper(place) => app.paper_view(place)
@@ -80,6 +92,7 @@ fn App.screen(app: App) -> str {
     match app.route {
         .Create | .Edit(_) => "editor"
         .Paper(_) => "document"
+        .NewPurchase | .Purchase(_) => "purchase"
         .Missing => "missing"
         _ => after(app.path(), "/") ?? ""
     }
@@ -111,7 +124,10 @@ fn App.bar_actions(app: App) -> str {
     match app.route {
         .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}$create"
         .Invoices => create
-        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(!app.library.records().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
+        .Bills => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new?as=bill\">${icon("plus")}<span>Add bill</span></a>"
+        .Expenses => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>"
+        .NewPurchase | .Purchase(_) => app.purchase_actions()
+        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
         .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
         _ => ""
@@ -122,7 +138,7 @@ fn App.sidebar(app: App) -> str {
     let out = "<aside class=\"sidebar\"><nav aria-label=\"Main\"><h2>Workspace</h2>"
     for (path, picture, name) in PLACES {
         if path == "/create/invoice" { out.push("<h2>Create</h2>") }
-        out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name</a>")
+        out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name${when(path == "/bills", app.late_count())}</a>")
     }
     out.push("</nav><div class=\"sidebar-foot\">")
     if app.library.user is .Some(u) {
@@ -208,18 +224,19 @@ fn App.dialog_view(app: App) -> str {
             let from: str = if place.storage is .Server { "your account" } else { "this browser" }
             app.modal("trash", "Delete Invoice", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "The invoice is removed from $from for good. You will not be able to recover it.")}${app.about(place)}", app.actions("danger", "Delete", true))
         }
-        .Conflict => app.modal("triangle-alert", "This invoice was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
+        .Conflict => app.modal("triangle-alert", "This was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
+        .DropPurchase(place) => app.modal("trash", "Delete expense?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books, with its payments. A document that goes with it stays in the vault.")}${app.about_purchase(place)}", app.actions("danger", "Delete", true))
         .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
         .Share(place) => app.share_dialog(place)
         .DropKey(id) => app.drop_key_dialog(id)
         .DropApp(id) => app.drop_app_dialog(id)
         .DropWebhook(id) => app.drop_webhook_dialog(id)
         .SignOut => if app.library.owned_drafts().is_empty() {
-            app.modal("log-out", "Log out without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Log out", true))
+            app.modal("log-out", "Log out without saving?", "There are changes here that can't be kept as a draft.", "", app.actions("danger", "Log out", true))
         } else {
             app.modal("log-out", "Log out and delete your drafts?", "${plural(app.library.owned_drafts().len(), "invoice for your account isn't", "invoices for your account aren't")} saved yet.", alert("warn", "Drafts stay in this browser", "They're deleted when you log out, so that nobody else here can read them. Save them first to keep them."), app.actions("danger", "Log out", true))
         }
-        .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "This invoice has changes that can't be kept as a draft in this browser.", "", app.actions("danger", "Leave", true))
+        .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "The changes you made here aren't saved.", "", app.actions("danger", "Leave", true))
         .Erase(storage, typed) => app.erase_dialog(storage, typed)
         .DropPapers(keys) => {
             let one = keys.len() == 1

@@ -5,7 +5,7 @@ let opening
 
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("invoicelygg", 5)
+    const request = indexedDB.open("invoicelygg", 6)
     request.onupgradeneeded = () => {
       const db = request.result
       for (const name of ["inv_invoices", "inv_images", "inv_default_details"]) {
@@ -15,7 +15,7 @@ function open() {
       }
       // What's written about a document, and apart from it the file and its text, so that listing stays quick.
       // Drafts are invoices that aren't saved yet.
-      for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts"]) {
+      for (const name of ["inv_documents", "inv_files", "inv_texts", "inv_drafts", "inv_purchases"]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" })
       }
     }
@@ -62,15 +62,15 @@ const run = (store, mode, work) =>
 
 export const all = async (store) => {
   const rows = await run(store, "readonly", (s) => s.getAll())
-  return ["inv_invoices", "inv_documents", "inv_drafts"].includes(store) ? rows : rows.map(plain)
+  return ["inv_invoices", "inv_documents", "inv_drafts", "inv_purchases"].includes(store) ? rows : rows.map(plain)
 }
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
 /** What every store holds, with invoices the app can't read too. Of the drafts only those that `email` may see. */
 export async function everything(email = "") {
-  const [invoices, images, defaultDetails, documents, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_drafts"].map(all))
-  return { invoices, images, defaultDetails, documents, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
+  const [invoices, images, defaultDetails, documents, purchases, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_purchases", "inv_drafts"].map(all))
+  return { invoices, images, defaultDetails, documents, purchases, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */
@@ -142,37 +142,37 @@ export async function clear() {
 }
 
 /**
- * Stores an invoice, unless the one it replaces has been changed since revision `from`. Looking and
+ * Stores an invoice or a purchase, unless the one it replaces has been changed since revision `from`. Looking and
  * storing are one transaction, so another tab can't come in between. Without `from` it always does.
  */
 export const save = (store, { from, record }) =>
   transact(store, "readwrite", (change, refuse) => {
-    const invoices = change.objectStore(store)
+    const records = change.objectStore(store)
     let stored
-    invoices.get(record.id).onsuccess = ({ target: { result: found } }) => {
+    records.get(record.id).onsuccess = ({ target: { result: found } }) => {
       if (from != null && !found) return refuse("It's no longer in this browser.", "gone")
       // The save itself may be there already, when it's tried again.
       if (from != null && ![from, record.revision].includes(found.revision ?? "")) {
-        return refuse("This invoice was changed in another tab. Try again.", "changed")
+        return refuse("This was changed in another tab. Try again.", "changed")
       }
       // What happened to it is only ever changed by `changeEvents`, which may have been since it was opened.
       stored = found ? { ...record, events: eventsOf(found) } : record
-      invoices.put(stored)
+      records.put(stored)
     }
     return () => stored
   })
 
-/** Adds an event to an invoice, or replaces the one with its id where that is, or takes one back. */
+/** Adds an event to an invoice or a purchase, or replaces the one with its id where that is, or takes one back. */
 export const changeEvents = (store, { id, add, remove }) =>
   transact(store, "readwrite", (change, refuse) => {
-    const invoices = change.objectStore(store)
+    const records = change.objectStore(store)
     let now
-    invoices.get(id).onsuccess = ({ target: { result: found } }) => {
+    records.get(id).onsuccess = ({ target: { result: found } }) => {
       if (!found) return refuse("It's no longer in this browser.", "gone")
       const old = eventsOf(found)
       const known = add && old.some((e) => e.id === add.id)
       now = { ...found, events: known ? old.map((e) => (e.id === add.id ? add : e)) : add ? [...old, add] : old.filter((e) => e.id !== remove) }
-      invoices.put(now)
+      records.put(now)
     }
     return () => now
   })

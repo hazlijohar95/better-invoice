@@ -85,6 +85,22 @@ curl {origin}/api/invoices/order-1042/events \
 
 `DELETE /api/invoices/{id}/events/{event}` takes one back.
 
+## Bills and receipts
+
+What was bought is a purchase. `PUT /api/purchases/{id}` saves one, new or changed, under an id you choose:
+
+```sh
+curl -X PUT {origin}/api/purchases/hosting-12 \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{ "purchase": { "vendor": "Acme Hosting", "number": "A-7", "date": "2026-12-01", "dueDate": "2026-12-31", "currency": "EUR", "lines": [{ "category": "Software", "amount": "121.00", "tax": "21.00" }] } }'
+```
+
+An `amount` has every tax in it. `tax` is the part that the owner can claim back, so leave it out if they can't. `from` and `revision` work as they do for invoices, but `revision` goes inside `purchase`: with `from` a purchase that changed since isn't replaced.
+
+It's a bill until it's paid. `POST /api/purchases/{id}/events` notes that, with the type `paid`, or `refunded` for money that came back, and `DELETE /api/purchases/{id}/events/{event}` takes one back. A new purchase can bring its payments along in `events`; after that a `PUT` leaves them alone.
+
+`GET /api/purchases` lists them all and `GET /api/purchases/{id}` gives one, each with a `standing` like an invoice's. In the list, `null` stands for one that can't be read. `DELETE /api/purchases/{id}` deletes one for good.
+
 ## Share a link
 
 `POST /api/invoices/{id}/link` lets anyone who has its link see an invoice. The answer is the invoice with its `link`, which goes at the end of the address to give to your client:
@@ -99,15 +115,15 @@ They see it as it is at that moment, with whether it's paid, and can download th
 
 ## What changed
 
-`GET /api/changes?after=0` lists what happened to the account's invoices, oldest first, up to 100 at a time:
+`GET /api/changes?after=0` lists what happened to the account's invoices and purchases, oldest first, up to 100 at a time:
 
 ```json
-[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "eventId": "bank-8841" } }]
+[{ "type": "event.added", "timestamp": "2026-12-22T09:30:00Z", "data": { "number": 12, "invoiceId": "order-1042", "purchaseId": null, "eventId": "bank-8841" } }]
 ```
 
-`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added` or `event.removed`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
+`type` is `invoice.created`, `invoice.edited`, `invoice.deleted`, `event.added`, `event.removed`, `purchase.created`, `purchase.edited` or `purchase.deleted`. A payment of a purchase is an edit of it, with its `eventId`. Keep the last `number` you've seen, and ask for the ones `after` it next time. Numbers only go up, but some are skipped. Changes are kept for 90 days.
 
-A change says which invoice to read, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
+A change says which invoice or purchase to read, by its `invoiceId` or `purchaseId`, not what's in it, so you always read it as it is now. Nothing is sent when an invoice becomes overdue, since nobody changed it.
 
 ## Webhooks
 
@@ -135,7 +151,7 @@ function isOurs(headers, body, secret) {
 
 ## Connect an AI
 
-An AI can work with your invoices through the [Model Context Protocol](https://modelcontextprotocol.io). The address is `{origin}/api/mcp`.
+An AI can work with your invoices and expenses through the [Model Context Protocol](https://modelcontextprotocol.io). The address is `{origin}/api/mcp`.
 
 Most AI apps have a place in their settings to add a connector or a remote MCP server (Streamable HTTP). Give it that address, with nothing else. The app sends you here, where you choose whether it may only read or also write. Connected apps are under [Settings](/settings/apps), where you can disconnect them.
 
@@ -154,14 +170,18 @@ An agent in a terminal, or anywhere else that people can't be sent back to, can 
 | --- | --- |
 | `find_invoices` | Lists invoices by words, kind, state, currency or date |
 | `read_invoice` | Gives one with its events and where it stands |
-| `get_figures` | What's billed, collected, outstanding and overdue, in each currency |
+| `get_figures` | What's billed, collected, outstanding, spent and still to be paid, in each currency |
+| `find_purchases` | Lists bills and receipts by words, state, currency or date |
 | `search_documents` | Finds documents in the vault by their words |
 | `create_invoice` | Saves a new one, with the next number and the sender, taxes and look of the last |
 | `edit_invoice` | Changes only what it's given |
 | `add_event` | Notes a payment or another event |
 | `remove_event` | Takes one back |
+| `save_purchase` | Saves a bill or receipt, or changes only what it's given |
+| `add_payment` | Notes that a purchase was paid, or that money came back |
+| `remove_payment` | Takes one back |
 
-A **read only** key is offered just the first four. Start with one of those if you only have questions. No tool deletes an invoice or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
+A **read only** key is offered just the first five. Start with one of those if you only have questions. No tool deletes an invoice or a purchase, or sends one to anybody. An AI can be misled by what it reads, such as a document from someone else, so let it ask you before it changes anything.
 
 ## Keep your own data with it
 

@@ -69,13 +69,16 @@ function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
 
 const timers = new Map()
 
+/** A stored record as text. Only an invoice says which day it was created. */
+const dated = (store, record) => JSON.stringify(store === "inv_invoices" ? withDays(record) : record)
+
 const commands = {
   ...documentCommands,
   "db.all": async ({ key }) => JSON.stringify(await all(key)),
   "db.invoices": async ({ key }) => lines(await all(key)),
   "db.lines": async ({ key }) => (await all(key)).map((r) => JSON.stringify(r)).join("\n"),
-  "db.save": async ({ key, value }) => JSON.stringify(withDays(await save(key, JSON.parse(value)))),
-  "db.event": async ({ key, value }) => JSON.stringify(withDays(await changeEvents(key, JSON.parse(value)))),
+  "db.save": async ({ key, value }) => dated(key, await save(key, JSON.parse(value))),
+  "db.event": async ({ key, value }) => dated(key, await changeEvents(key, JSON.parse(value))),
   "db.put": async ({ key, value }) => (await put(key, JSON.parse(value)), value),
   "db.delete": async ({ key, value }) => (await remove(key, value), ""),
   async "db.clear"() {
@@ -432,7 +435,7 @@ document.addEventListener("keydown", (e) => {
     if (root.querySelector("dialog.palette")) send("close")
     else send("search")
   }
-  if (key === "s" && root.querySelector(".editor")) {
+  if (key === "s" && root.querySelector(".editor, .purchase")) {
     e.preventDefault()
     if (!root.querySelector("dialog[open]")) root.querySelector("[data-save]")?.click()
   }

@@ -37,6 +37,17 @@ test("an event is added once, survives an edit, and can be taken back", async ()
   await assert.rejects(changeEvents(STORE, { id: "b", add: paid }), { code: "gone" })
 })
 
+test("a purchase is kept like an invoice, with its payments", async () => {
+  const store = "inv_purchases"
+  const paid = { id: "p", type: "paid", day: "2026-12-20" }
+  // A receipt comes with its payment.
+  await save(store, { from: null, record: saved("1", { vendor: "Acme", events: [paid] }) })
+  assert.deepEqual((await save(store, { from: "1", record: saved("2", { vendor: "Best", events: [] }) })).events, [paid])
+  await assert.rejects(save(store, { from: "1", record: saved("3") }), { code: "changed" })
+  await changeEvents(store, { id: "a", remove: "p" })
+  assert.deepEqual((await everything()).purchases, [saved("2", { vendor: "Best", events: [] })])
+})
+
 test("everything here is given, and emptied, together", async () => {
   await save(STORE, { record: saved("1") })
   assert.equal((await everything()).invoices.length, 1)
@@ -46,5 +57,5 @@ test("everything here is given, and emptied, together", async () => {
   assert.deepEqual((await everything("eve@example.com")).drafts.map((d) => d.id), ["b"])
   assert.deepEqual((await everything("ada@example.com")).drafts.map((d) => d.id), ["a", "b"])
   for (const id of ["a", "b"]) await remove("inv_drafts", id)
-  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], drafts: [] })
+  assert.deepEqual(await everything(), { invoices: [], images: [], defaultDetails: [], documents: [], purchases: [], drafts: [] })
 })

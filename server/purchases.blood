@@ -1,0 +1,158 @@
+/// What people bought. Each is one text, payments included, which is read, changed here and stored back,
+/// but only over the text that was read. When someone else was first it's done again with theirs, so two
+/// devices that each note a payment both keep it.
+namespace server
+
+const NO_PURCHASE: str = "This purchase isn't there any more."
+const UNREADABLE_PURCHASE: str = "This purchase is stored, but it can't be read."
+const NO_ROOM_FOR_PURCHASE: str = "There's no room left in your account for more purchases. Try deleting some, or shortening long notes."
+const TOO_MANY_PAYMENTS: str = "A purchase can have ${invoice.MAX_EVENTS} payments at most."
+
+const MAX_PURCHASES: i64 = 10_000
+/// The most bytes they may take together, since they're all listed at once.
+const MAX_PURCHASED: i64 = 4_000_000
+
+/// How often a change is made again because someone else was first.
+const TRIES: u64 = 5
+
+@derive(sql.Row, std.Json)
+struct PurchaseRow { id: str, document: str }
+
+fn PurchaseRow.purchase(row: PurchaseRow) -> Option<invoice.Purchase> needs { std.sys.Stdio } {
+    let found = (try std.json.decode<invoice.Purchase>(row.document)).ok()
+    if found is .None { std.sys.Stdio.eprintln("purchase ${row.id} can't be read") }
+    found
+}
+
+/// A purchase with where it stands.
+@derive(std.Json)
+struct ShownPurchase {
+    @std.Json(flatten: true)
+    purchase: invoice.Purchase
+    standing: Option<invoice.Standing>
+}
+
+fn ShownPurchase.new(move p: invoice.Purchase, today: str) -> ShownPurchase {
+    let standing = (try p.standing(today)).ok()
+    ShownPurchase { purchase: move p, standing: move standing }
+}
+
+/// None for each that can't be read, so that its owner is told about it.
+fn list_purchases(who: Caller) -> Asked<Vec<Option<invoice.Purchase>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let asked = who.rows<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} ORDER BY id")?
+    Asked { user: asked.user.clone(), found: [row.purchase() for row in asked.found] }
+}
+
+fn find_purchase(who: Caller, id: str) -> Asked<Option<PurchaseRow>> needs { sql.Db } fails { sql.Error } {
+    who.row<PurchaseRow>(sql"SELECT id, document FROM purchases WHERE user_id = ${who.id()} AND id = $id")?
+}
+
+enum Outcome {
+    Done
+    /// Someone else changed it since it was read.
+    Raced
+    Full
+}
+
+/// Stores a purchase over the text `was`, or as a new one when there's none. `event` is the payment that
+/// this is about, if it is.
+fn store_purchase(who: Caller, p: invoice.Purchase, was: Option<str>, event: Option<str>) -> Asked<Outcome> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let text = std.json.encode(p)
+    let size = text.len().to_i64() + ROW
+    let room = sql"((SELECT count(*) FROM purchases WHERE user_id = ${who.id()} AND id <> ${p.id}) < $MAX_PURCHASES
+        AND (SELECT COALESCE(SUM(octet_length(document) + $ROW), 0) FROM purchases WHERE user_id = ${who.id()} AND id <> ${p.id}) + $size <= $MAX_PURCHASED)"
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let (told, done) = match was {
+        .None => {
+            let may = sql"syncs = 1 AND NOT EXISTS (SELECT 1 FROM purchases WHERE user_id = ${who.id()} AND id = ${p.id}) AND $room"
+            let told = who.note(mut b, .PurchaseCreated, p.id, .None, may)
+            (told, b.exec(sql"INSERT INTO purchases(user_id, id, document) SELECT id, ${p.id}, $text FROM users WHERE id = ${who.id()} AND $may"))
+        }
+        .Some(old) => {
+            let may = sql"EXISTS (SELECT 1 FROM purchases WHERE user_id = ${who.id()} AND id = ${p.id} AND document = $old) AND $room"
+            let told = who.note(mut b, .PurchaseEdited, p.id, event.clone(), may)
+            (told, b.exec(sql"UPDATE purchases SET document = $text WHERE user_id = ${who.id()} AND id = ${p.id} AND $may"))
+        }
+    }
+    let fits = b.query_one<Count>(sql"SELECT CASE WHEN $room THEN 1 ELSE 0 END AS n")
+    let out = b.run()?
+    tell(out.rows(told)?)
+    let stored: Outcome = if out.exec(done)? > 0 { .Done } else if out.one(fits)?.n == 0 { .Full } else { .Raced }
+    Asked { user: out.opt(user)?, found: stored }
+}
+
+fn delete_purchase(who: Caller, id: str) -> Asked<bool> needs { sql.Db, Webhooks } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    let told = who.note(mut b, .PurchaseDeleted, id, .None, sql"EXISTS (SELECT 1 FROM purchases WHERE user_id = users.id AND id = $id)")
+    let gone = b.exec(sql"DELETE FROM purchases WHERE user_id = ${who.id()} AND id = $id")
+    let out = b.run()?
+    tell(out.rows(told)?)
+    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+}
+
+/// Saves a purchase, new or changed, under the id its owner chose. The same one again, after an answer that
+/// got lost, changes nothing. Payments come along only when it's new: after that each is noted by itself, so
+/// an edit can't undo one.
+fn save_purchase(who: Caller, id: str, move body: invoice.SavePurchase, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+    if !invoice.is_id(id) { return refuse(422, "id: Choose an id of up to 64 letters, digits, - and _.") }
+    let from = body.from.clone()
+    let p = (move body.purchase).clean()
+    let issues = p.issues()
+    if !issues.is_empty() { return refuse(422, "${issues[0].path}: ${issues[0].message}") }
+    p.id = id.clone()
+    p.storage = .Server
+    p.updated_at = who.now
+    let given = invoice.is_id(p.revision)
+    if !given { p.revision = new_id()? }
+    for _ in 0..TRIES {
+        let row = find_purchase(who, id)?.known()?
+        let was: Option<str> = .None
+        if row is .Some(r) {
+            let now = r.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
+            let again = given && now.revision == p.revision
+            if from is .Some(f) && f != now.revision && !again { return purchase_changed() }
+            p.events = now.events.clone()
+            p.created_at = now.created_at
+            let same = invoice.Purchase { updated_at: now.updated_at, ..p.clone() }
+            if again && same == now { return json(200, ShownPurchase.new(now, today)) }
+            was = .Some(r.document.clone())
+        } else if from is .Some(_) {
+            return refuse(404, NO_PURCHASE)
+        } else if p.created_at <= 0 || p.created_at > who.now { p.created_at = who.now }
+        let asked = store_purchase(who, p, was, .None)?
+        match if was is .None { asked.allowed()? } else { asked.known()? } {
+            .Done => return json(if was is .None { 201 } else { 200 }, ShownPurchase.new(p, today))
+            .Full => return refuse(403, NO_ROOM_FOR_PURCHASE)
+            .Raced => {}
+        }
+    }
+    purchase_changed()
+}
+
+fn purchase_changed() -> http.Response { http.Response.error_json(409, invoice.CHANGED, "This purchase was changed somewhere else since you opened it.") }
+
+/// Notes a payment or a refund, or takes back the one named `id` when there's no `event`.
+fn change_payment(who: Caller, purchase: str, id: str, event: Option<invoice.Event>, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    if event is .Some(e) {
+        let wrong = invoice.payment_problem(e)
+        if !wrong.is_empty() { return refuse(422, wrong) }
+    }
+    for _ in 0..TRIES {
+        let row = find_purchase(who, purchase)?.known()? ?? { return refuse(404, NO_PURCHASE) }
+        let now = row.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
+        let p = now.clone()
+        if event is .Some(e) {
+            if !p.add_event(e) { return refuse(403, TOO_MANY_PAYMENTS) }
+        } else { p.events.retain({ e => e.id != id }) }
+        if p == now { return json(200, ShownPurchase.new(p, today)) }
+        p.updated_at = who.now
+        match store_purchase(who, p, .Some(row.document.clone()), .Some(id.clone()))?.known()? {
+            .Done => return json(200, ShownPurchase.new(p, today))
+            .Full => return refuse(403, NO_ROOM_FOR_PURCHASE)
+            .Raced => {}
+        }
+    }
+    purchase_changed()
+}

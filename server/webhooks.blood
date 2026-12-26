@@ -35,10 +35,12 @@ fn tell(rows: [Id]) needs { Webhooks } {
 struct ChangeRow { number: i64, kind: str, invoice_id: str, event_id: Option<str>, created_at: i64 }
 
 fn ChangeRow.change(row: ChangeRow) -> invoice.Change {
+    let bought = row.kind.starts_with("purchase.")
+    let id = row.invoice_id.clone()
     invoice.Change {
         kind: row.kind.clone()
         timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: row.created_at / 1000 * 1_000_000_000 })
-        data: invoice.Changed { number: row.number, invoice_id: row.invoice_id.clone(), event_id: row.event_id.clone() }
+        data: invoice.Changed { number: row.number, invoice_id: if bought { .None } else { .Some(id.clone()) }, purchase_id: if bought { .Some(id) } else { .None }, event_id: row.event_id.clone() }
     }
 }
 

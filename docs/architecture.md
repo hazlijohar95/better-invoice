@@ -10,13 +10,23 @@ What's typed is kept as a draft in the browser until it's saved, also for an inv
 
 An invoice in the account can be shared: `/i/` and a random link show it to anyone, as it is at that moment, on a page of the app that loads nothing else. `Record.for_others` in `core/model.blood` decides what they don't get: the notes on its events, and what other programs keep with it. The link is a column of the invoice, so it goes when the invoice does.
 
+## Purchases
+
+What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether it came as a receipt or a bill. A receipt is one that's paid already, and a bill is one that isn't: which it is follows from its payments, as an invoice's state does, by the same `Terms` in `core/events.blood`. So nothing is entered twice. `/bills` lists what's still to be paid by when it's due, and `/expenses` shows where the money went. Its figures come from the books, so the two agree.
+
+A line's amount is what was paid, with every tax in it. The core doesn't know which taxes can be claimed back: that's for the owner to say, on each line, and what they say is left out of the expense. Categories are the owner's own words, with a list to start from.
+
+In the account a purchase is one JSON text, with its payments. A change reads it, changes it in Blood and stores it only over the text it read, or starts again (`server/purchases.blood`), so two devices that each note a payment both keep it. An account can have 10,000, of 4 MB together.
+
+A new one is filled in from the vendor's last purchase and from its document in the vault, until someone types something else. The document holds the purchase's id in the field it has for an invoice's.
+
 ## The books
 
-`core/books.blood` turns the invoices, credit notes and payments into double-entry postings. They're worked out each time and never stored, so there's no ledger to keep in step: correcting an invoice corrects the books. The screen at `/books` shows them and hands them over as CSV.
+`core/books.blood` turns the invoices, credit notes, purchases and payments into double-entry postings. They're worked out each time and never stored, so there's no ledger to keep in step: correcting an invoice or a purchase corrects the books. The screen at `/books` shows them and hands them over as CSV.
 
-What a document has in each account follows from what it comes to, the money that moved, and what's owed. A posting is what one event changed in that, so it always balances, and what's receivable is what the invoices have left. When a sale counts, on the day it's invoiced or as it's paid, is a choice between two sets of figures from the same invoices.
+What a document has in each account follows from what it comes to, the money that moved, and what's owed. A posting is what one event changed in that, so it always balances, what's receivable is what the invoices have left, and what's payable is what the bills have left. When a sale or an expense counts, on its own date or as it's paid, is a choice between two sets of figures from the same documents.
 
-A posting's id is the document's, or the document's and the event's. It stays the same when either is edited, so whoever stored it knows what to replace. That also means an edit changes the books of a month that's over: nothing closes a period yet.
+A posting's id is the document's, or the document's and the event's, with `purchase:` before a purchase's. It stays the same when either is edited, so whoever stored it knows what to replace. That also means an edit changes the books of a month that's over: nothing closes a period yet.
 
 Payments and refunds count in the order of their days, not the order they were noted in, both for an invoice's state and in the books. One without a day stays after the one noted before it. Charges from before there were discounts and fees all read as taxes; those that may not be one (`Rate.is_unclear`) count as sales until someone saves the invoice with what they are.
 
@@ -26,9 +36,9 @@ What can't be posted, such as a payment without a day, is a `Finding`, which the
 
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
-The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+The app's state has four parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
-The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice.
+The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice or expense.
 
 ## The server
 
@@ -54,7 +64,7 @@ A document is found by the words inside it. `documents.js` reads PDFs, CSV files
 
 `core/reading.blood` works out from that text what kind of document it is, its date, its total and who it's from. The app only suggests these; nothing is written down until someone takes it. Where a date or a total can be read in two ways there's no suggestion.
 
-A document can go with one invoice. It holds the invoice's id, which stays the same when the invoice moves to the account, so deleting an invoice leaves its documents in the vault.
+A document can go with one invoice or purchase. It holds that one's id, which stays the same when it moves to the account, so deleting either leaves its documents in the vault.
 
 The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if most accounts have more such files than others, since that means something is wrong with the database; the Worker's log then says so.
 
@@ -70,7 +80,7 @@ The core knows no country's rules. An invoice, and each of its lines, has `exten
 
 ### Changes and webhooks
 
-Each change to an invoice is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. A new way to change an invoice has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
+Each change to an invoice or a purchase is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. `invoice_id` there holds a purchase's id where the kind starts with `purchase.`. A new way to change either has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
 
 A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
 

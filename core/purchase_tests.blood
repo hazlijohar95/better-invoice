@@ -1,0 +1,128 @@
+namespace invoice
+
+/// A purchase of these lines, each a category, an amount and the tax in it, with these payments.
+fn bought(lines: [(str, str, str)], acts: [(Act, str, str)]) -> Purchase {
+    let p = Purchase { id: "p", vendor: "Acme", number: "A-7", date: "2026-12-01", currency: "USD" }
+    for (category, amount, tax) in lines { p.lines.push(Cost { category: category.clone(), amount: num(amount), tax: num(tax) }) }
+    for (act, day, amount) in acts { p.events.push(Event { id: "e${p.events.len()}", act, day: day.clone(), amount: (try decimal.Decimal.parse(amount)).ok() }) }
+    p
+}
+
+fn wrong_with(p: Purchase) -> str { std.text.join([i.path.clone() for i in p.issues()], " ") }
+
+test "a purchase says what it lacks, and is stored tidy" {
+    assert wrong_with(Purchase {}) == "vendor currency date lines"
+    assert wrong_with(bought([("Rent", "10", "0")], [])).is_empty()
+    assert wrong_with(bought([("Rent", "0", "0"), ("Rent", "10", "11"), ("Rent", "10", "-1")], [])) == "lines.0.amount lines.1.tax lines.2.tax"
+    assert wrong_with(bought([("Rent", "10", "0"), ("Rent", "-11", "0")], [])) == "lines"
+    assert wrong_with(bought([("Rent", "79228162514264337593543950335", "0"), ("Rent", "79228162514264337593543950335", "0")], [])) == "lines"
+    assert wrong_with(bought([("Rent", "10", "0")], [(.Voided, "2026-12-02", ""), (.Paid, "soon", "")])) == "events events"
+    let early = bought([("Rent", "10", "0")], [])
+    early.due_date = .Some("2026-11-30")
+    assert wrong_with(early) == "dueDate"
+
+    let messy = bought([(" software ", "10", "0"), ("Dog\nfood", "1", "0")], [])
+    messy.vendor = "  Acme\n Ltd "
+    messy.currency = " usd"
+    messy.due_date = .Some("")
+    let tidy = messy.clean()
+    assert tidy.vendor == "Acme  Ltd" && tidy.currency == "USD" && tidy.due_date is .None
+    assert tidy.lines[0].category == "Software" && tidy.lines[1].category == "Dog food"
+}
+
+test "a bill is open, late, part paid and paid by what was paid" {
+    let p = bought([("Rent", "60", "0"), ("Repairs", "40", "0")], [])
+    p.due_date = .Some("2026-12-20")
+    let state = stands(p, "2026-12-20")
+    assert state == "open 100"
+    assert stands(p, "2026-12-21") == "overdue 100"
+    assert p.add_event(Event { id: "a", act: .Paid, day: "2026-12-10", amount: .Some(num("30")) })
+    assert stands(p, "2026-12-20") == "part paid 70"
+    // The same payment again, corrected.
+    assert p.add_event(Event { id: "a", act: .Paid, day: "2026-12-10", amount: .Some(num("40")) }) && p.events.len() == 1
+    assert p.add_event(Event { id: "b", act: .Paid, day: "2026-12-11" })
+    assert stands(p, "2026-12-30") == "paid 0"
+    while p.events.len() < MAX_EVENTS { p.events.push(Event { id: "x", act: .Paid }) }
+    assert !p.add_event(Event { id: "c", act: .Paid }) && p.add_event(Event { id: "b", act: .Paid })
+}
+
+fn stands(p: Purchase, today: str) -> str {
+    let s = p.standing(today) ?? { return "" }
+    "${s.state.name()} ${s.left.normalize().to_str()}"
+}
+
+test "a bill is late, due soon, due later or due nobody knows when" {
+    let p = bought([], [])
+    let days: [str] = ["", "2026-12-23", "2026-12-24", "2026-12-31", "2027-01-01"]
+    let found: Vec<Due> = []
+    for day in days {
+        p.due_date = .Some(day.clone())
+        found.push(p.due("2026-12-24"))
+    }
+    assert found == [Due.Unknown, Due.Late, Due.Soon, Due.Soon, Due.Later]
+    assert days_between("2026-12-24", "2027-01-01") == .Some(8)
+}
+
+test "a purchase counts on its date, or as it's paid" {
+    let p = bought([("Software", "110", "10"), ("Travel", "50", "0")], [(.Paid, "2026-12-05", "80"), (.Paid, "2027-01-02", "")])
+    assert told(Books.of([], [p], .Accrual)) == "12-01 Tax to claim back 10, Expenses: Software 100, Expenses: Travel 50, Accounts payable -160\n12-05 Accounts payable 80, Bank -80\n01-02 Accounts payable 80, Bank -80"
+    assert told(Books.of([], [p], .Cash)) == "12-05 Tax to claim back 5, Expenses: Software 50, Expenses: Travel 25, Bank -80\n01-02 Tax to claim back 5, Expenses: Software 50, Expenses: Travel 25, Bank -80"
+    let ids = [t.id.clone() for t in Books.of([], [p], .Accrual).postings]
+    assert ids[0] == "purchase:${p.id}" && ids[1].starts_with("purchase:${p.id}/")
+    let titles = [t.title() for t in Books.of([], [p], .Accrual).postings]
+    assert titles == ["Purchase A-7", "Paid A-7", "Paid A-7"]
+    p.number = ""
+    assert Books.of([], [p], .Accrual).postings[1].title() == "Paid"
+}
+
+test "what a vendor gives back lowers what was spent, or what was paid" {
+    let settled = bought([("Travel", "50", "5")], [(.Paid, "2026-12-02", ""), (.Refunded, "2026-12-03", "20")])
+    let books = Books.of([], [settled], .Accrual)
+    assert told(books).ends_with("12-03 Bank 20, Purchase refunds -20")
+    assert [f.doubt for f in books.findings] == [Doubt.TaxKept] && books.findings[0].amount == num("20")
+    // One that wasn't settled is still owed.
+    assert told(Books.of([], [bought([("Travel", "50", "0")], [(.Paid, "2026-12-02", "20"), (.Refunded, "2026-12-03", "20")])], .Accrual)).ends_with("12-03 Bank 20, Accounts payable -20")
+    let over = Books.of([], [bought([("Travel", "50", "0")], [(.Paid, "2026-12-02", "70")])], .Accrual)
+    assert [f.doubt for f in over.findings] == [Doubt.Overpaid] && over.findings[0].amount == num("20") && balance(over, .Payable) == "20"
+}
+
+test "the books of purchases always balance, and owe what the bills have left" {
+    let stories: [[(Act, str)]] = [[], [(.Paid, "40")], [(.Paid, "150")], [(.Paid, "150"), (.Refunded, "70")], [(.Paid, "60"), (.Refunded, "60"), (.Paid, "40")], [(.Paid, ""), (.Refunded, ""), (.Paid, "")], [(.Paid, "33.33"), (.Paid, "33.33"), (.Paid, "")], [(.Refunded, "40")]]
+    let lines: [[(str, str, str)]] = [[("A", "100", "0")], [("A", "33.35", "3.03"), ("B", "76.65", "7.01"), ("A", "-10", "-0.91")], [("A", "10", "0"), ("B", "-10", "0")]]
+    for story in stories {
+        for each in lines {
+            let acts: Vec<(Act, str, str)> = []
+            for (act, amount) in story { acts.push((act, "2026-12-02", amount.clone())) }
+            let p = bought(each, acts)
+            assert wrong_with(p).is_empty()
+            let s = p.standing("2026-12-24") ?? { return assert false }
+            let accrual = Books.of([], [p], .Accrual)
+            let cash = Books.of([], [p], .Cash)
+            assert balances(accrual) && balances(cash) && balance(accrual, .Bank) == balance(cash, .Bank)
+            let owed = num(balance(accrual, .Payable)).neg()
+            if !owed.is_negative() { assert owed == s.left }
+        }
+    }
+}
+
+test "spending is by category and vendor, and agrees with the books" {
+    let a = bought([("Software", "110", "10"), ("Travel", "50", "0")], [(.Paid, "2026-12-05", ""), (.Refunded, "2026-12-06", "30")])
+    let b = bought([("software", "20", "0"), ("", "5", "0")], [])
+    b.id = "q"
+    b.vendor = "Best"
+    let other = bought([("Rent", "900", "0")], [])
+    other.currency = "EUR"
+    let books = Books.of([], [a, b, other], .Accrual)
+    let s = books.spending("USD", "2026-12")
+    assert s.total == num("145") && s.claimable == num("10")
+    assert [("${c.name} ${c.amount.to_str()}") for c in s.categories] == ["Software 120", "Travel 50", "Uncategorized 5", "Refunds -30"]
+    assert [("${v.name} ${v.amount.to_str()}") for v in s.vendors] == ["Acme 120", "Best 25"]
+    assert books.spending("USD", "2026-11") == Spending {}
+}
+
+test "purchases in both places are listed once, the newest first" {
+    let old = bought([], [])
+    let new = Purchase { id: "n", date: "2026-12-09", ..bought([], []) }
+    let mine = Purchase { vendor: "Old copy", storage: .Local, ..bought([], []) }
+    assert [("${p.id} ${p.vendor}") for p in merge_purchases([mine], [old, new])] == ["n Acme", "p Acme"]
+}
