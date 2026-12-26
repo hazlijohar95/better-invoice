@@ -115,9 +115,9 @@ fn first_letter(name: str) -> str {
 fn may_do(access: invoice.Access, syncs: bool) -> str {
     let writes = access is .Write
     let out = "<ul class=\"may\">"
-    out.push(may_line(true, true, "See your invoices, clients, payments and totals"))
+    out.push(may_line(true, true, "See your invoices, expenses, clients, payments and books"))
     out.push(may_line(true, true, "Search the documents in your vault"))
-    out.push(may_line(true, writes, "Create and edit invoices, and mark them as sent, paid or void"))
+    out.push(may_line(true, writes, "Create and edit invoices and expenses, and mark them as sent, paid or void"))
     if !syncs { out.push(may_line(true, writes, "Save to your account. This turns on data sync, which is off now")) }
     out.push(may_line(false, writes, "It can't delete or share invoices, or change your account"))
     out.push(may_line(false, !writes, "It can't change anything"))

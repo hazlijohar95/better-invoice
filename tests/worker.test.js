@@ -415,6 +415,64 @@ test("a month closed by two devices at once is closed once, with everything in i
   assert.deepEqual(changes.filter((c) => c.data.month).map((c) => [c.type, c.data.month]), [["books.closed", "2026-11"], ["books.closed", "2026-12"], ["books.reopened", "2026-12"]])
 })
 
+test("a program that follows the guide has the same books, whatever happened in between, in Postgres", async () => {
+  const entries = async (query = "") => {
+    const answer = await api("ada", "GET", `/entries${query}`)
+    return { status: answer.status, ...(await answer.json()) }
+  }
+  let copy = { closed: "", next: "", entries: new Map() }
+  let restarts = 0
+  /** Brings the copy up to date, and checks it against all of the books. */
+  const sync = async () => {
+    let got = await entries(`?after=${copy.next}`)
+    if (got.status === 409) {
+      assert.equal(got.code, "reopened")
+      restarts++
+      copy = { closed: "", next: "", entries: new Map() }
+      got = await entries()
+    }
+    for (const [id, e] of copy.entries) if (e.day.slice(0, 7) > copy.closed) copy.entries.delete(id)
+    for (const e of got.entries) {
+      assert.ok(!copy.entries.has(e.id), `${e.id} is in a closed month already`)
+      copy.entries.set(e.id, e)
+    }
+    copy = { closed: got.closed, next: got.next, entries: copy.entries }
+    const all = await entries()
+    const byId = (list) => [...list].sort((a, b) => (a.id < b.id ? -1 : 1))
+    assert.deepEqual(byId(copy.entries.values()), byId(all.entries))
+    for (const e of all.entries) assert.equal(e.lines.reduce((sum, l) => sum + Math.round(Number(l.amount) * 100), 0), 0)
+  }
+  const bill = (id, date, amount) => api("ada", "PUT", `/purchases/${id}`, { purchase: { vendor: "Ñandú", date, currency: "USD", lines: [{ category: "Travel", amount }] } })
+  const close = (month) => api("ada", "PUT", `/closings/${month}?today=2027-02-02`)
+  const steps = [
+    () => bill("a", "2026-11-02", "40"),
+    () => bill("b", "2026-12-02", "10"),
+    // Changed and closed before the program asked again.
+    async () => [await bill("a", "2026-11-02", "50"), await close("2026-11")],
+    () => bill("a", "2026-11-02", "60"),
+    () => bill("a", "2026-12-20", "60"),
+    () => api("ada", "POST", "/purchases/a/events", { id: "p", type: "paid", day: "2026-12-21" }),
+    () => api("ada", "DELETE", "/purchases/b"),
+    () => close("2026-12"),
+    () => api("ada", "DELETE", "/purchases/a"),
+    async () => [await api("ada", "DELETE", "/closings/2026-12"), await bill("c", "2026-12-09", "5"), await close("2026-12")],
+    () => api("ada", "DELETE", "/closings/2026-12"),
+  ]
+  await sync()
+  for (const step of steps) {
+    await step()
+    await sync()
+  }
+  assert.equal(restarts, 2)
+
+  // The example in the guide.
+  const guide = await readFile(new URL("content/developers.md", ROOT), "utf8")
+  const example = (start) => guide.slice(guide.indexOf(start)).match(/\{\n[^]*?\n\s*\}(?='|\n```)/)[0]
+  assert.equal((await api("ada", "POST", "/invoices", JSON.parse(example("## Add an invoice")))).status, 201)
+  const shown = JSON.parse(example("## Load the books")).entries[0]
+  assert.deepEqual((await entries()).entries.find((e) => e.id === shown.id), shown)
+})
+
 test("a key can only read, is counted by itself, and stops at once when it's deleted", async () => {
   const { key, secret, use } = await withKey("ada", "read")
   const other = await withKey("ada", "read")
@@ -598,7 +656,7 @@ test("an AI client reads and writes through MCP, in the newer version and an old
 
   assert.deepEqual((await (await modern("server/discover")).json()).result.supportedVersions, ["2026-07-28", "2025-11-25", "2025-06-18"])
   const { tools } = (await (await modern("tools/list")).json()).result
-  assert.equal(tools.length, 12)
+  assert.equal(tools.length, 13)
   for (const { inputSchema } of tools) for (const name of inputSchema.required ?? []) assert.ok(inputSchema.properties[name])
   // The Worker lets the headers through that the body is checked against.
   assert.equal((await mcp("tools/list", { _meta: meta }, { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "ping" })).status, 400)
@@ -656,7 +714,7 @@ test("an app is let in, renews its access and is disconnected", async () => {
   const first = await (await ask(code)).json()
   assert.equal(first.token_type, "Bearer")
   const list = (token) => site("/api/mcp", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
-  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 12)
+  assert.equal((await (await list(first.access_token)).json()).result.tools.length, 13)
   const second = await (await ask({ grant_type: "refresh_token", refresh_token: first.refresh_token })).json()
   assert.equal((await list(second.access_token)).status, 200)
 
@@ -777,7 +835,7 @@ test("an agent registers, is let in with its code, and can't register without en
   assert.equal(first.scope, "read")
   const second = await trade({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: first.identity_assertion })
   const list = await post(`${SITE}/api/mcp`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), { Authorization: `Bearer ${second.access_token}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" })
-  assert.equal((await list.json()).result.tools.length, 5)
+  assert.equal((await list.json()).result.tools.length, 6)
 
   // The count starts again with each minute of the clock, which may turn once on the way.
   let last = 200
