@@ -44,7 +44,7 @@ pub struct SaveStatement {
     pub from: Option<str> = .None
 }
 
-pub const MAX_BANK_LINES: u64 = 2_000
+pub const MAX_BANK_LINES: u64 = 10_000
 
 /// The same statement as it's stored.
 pub fn BankStatement.clean(move s: BankStatement) -> BankStatement {

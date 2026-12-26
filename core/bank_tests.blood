@@ -44,6 +44,22 @@ test "a file is read whatever its bank calls the columns" {
     for text in ["", "hello", "a,b\nc,d", "Date,Amount\n"] { assert BankFile.of(text) is .None }
 }
 
+test "each way a bank in Malaysia writes money in and out is read the right way round" {
+    // Nothing came in for longer than is looked at, and the other party has a column of its own.
+    let file = "\"Transaction Start Date : 01 Jan 2026\",\"\",\"\",\"\",\"\"\n\"Transaction Date\",\"Transaction Description 1\",\"Beneficiary/ Biller Name\",\"Transaction Amount: Cash-in (RM)\",\"Transaction Amount: Cash-out (RM)\"\n"
+    for _ in 0..70 { file.push("\"\t31 Jan 2026\",\"\tFUND TRANSFER\",\"\tMILL *\",\"\t\",\"\tRM 1,018.60\"\n") }
+    file.push("\"\t01 Jan 2026\",\"\t2601011\",\"\tORBIT\",\"\tRM 52.05\",\"\t\"\n")
+    let said = lines_in(file)
+    assert said.starts_with("2026-01-01 2601011 ORBIT 52.05; 2026-01-31 FUND TRANSFER MILL * -1018.6;")
+    // Nothing went out at all.
+    assert lines_in("Date,Description,Cash-in (RM),Cash-out (RM)\n21 Mar 2026,A,852.00,\n22 Mar 2026,B,10.00,\n") == "2026-03-21 A 852; 2026-03-22 B 10"
+    // Dashes and an opening balance stand between the names and the first line, and days have a mark in front.
+    assert lines_in("Account No,123\nFrom Date,'01-12-2026,,To Date,'29-12-2026\nDate,TRN,Trx. Description,Ref Num,Amount (DR),Amount (CR),    Balance\n--------------------------\n,,OPENING BALANCE,,,,\"        4,157.28\",+\n'06-12-2026,'400,MILL,'00006447,\"       157.28\",\"            0.00\",\"        4,000.00\",+\n'07-12-2026,'400,ORBIT,'00007487,\"            0.00\",\"        7,000.00\",\"       11,000.00\",+\n\nEnd of file,\n") == "2026-12-06 MILL -157.28; 2026-12-07 ORBIT 7000"
+    // The sides are named as they are in the books, or the accounts have columns too.
+    assert lines_in("Date,Narrative,Debit to bank (money in),Credit to bank (money out)\n2026-12-01,A,20.00,\n2026-12-02,B,,5.00\n") == "2026-12-01 A 20; 2026-12-02 B -5"
+    assert lines_in("Date,Narrative,Amount,Direction,Debit,Credit\n2026-12-01,A,20.5,DR,5200,1000\n2026-12-02,B,1.14,CR,1000,4800\n") == "2026-12-01 A -20.5; 2026-12-02 B 1.14"
+}
+
 test "a day that could be read two ways is asked about" {
     let f = BankFile.of("Date,Text,Amount\n01/12/2026,A,1.00\n02/12/2026,B,2.00\n") ?? { return assert false }
     let c = f.guess()

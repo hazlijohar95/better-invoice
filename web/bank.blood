@@ -127,7 +127,10 @@ fn App.edit_import(mut app: App, path: str, value: str) {
         "currency" => { i.currency = value.clone() }
         "closing" => { i.closing = .Some(value.clone()) }
         "day" => { i.columns.day = column_of(value) }
-        "text" => { i.columns.text = column_of(value) }
+        "text" => {
+            i.columns.text = column_of(value)
+            i.columns.also = []
+        }
         "balance" => { i.columns.balance = column_of(value) }
         "side" => { i.columns.side = column_of(value) }
         "amount" => {

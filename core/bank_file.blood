@@ -17,6 +17,8 @@ pub struct BankFile {
 pub struct Columns {
     pub day: Option<u64> = .None
     pub text: Option<u64> = .None
+    /// Others that say who or what it was, added to the text: some banks give the other party a column of its own.
+    pub also: Vec<u64> = []
     pub amount: Option<u64> = .None
     pub paid_in: Option<u64> = .None
     pub paid_out: Option<u64> = .None
@@ -145,7 +147,7 @@ fn side_of(text: str) -> Option<bool> {
     }
 }
 
-/// How many rows are looked at to tell what a column holds.
+/// How many cells are looked at to tell what a column holds. Empty ones say nothing: money may only have gone out for months.
 const LOOKED_AT: u64 = 60
 
 fn cell_at(row: [str], i: u64) -> str { if i < row.len() { row[i].clone() } else { "" } }
@@ -175,14 +177,36 @@ pub fn BankFile.of(text: str) -> Option<BankFile> {
     let (rows, start) = move best?
     let width: u64 = 0
     for r in rows[start..] { width = std.num.max(width, r.len()) }
-    let named = start > 0 && rows[start - 1].len() >= 2 && std.slice.all(rows[start - 1], { x => read_number(x, ".") is .None })
+    let names = names_above(rows, start)
     let heads: Vec<str> = []
     for i in 0..width {
-        let name = if named { cell_at(rows[start - 1], i) } else { "" }
+        let name = if names is .Some(n) { cell_at(rows[n], i) } else { "" }
         heads.push(if name.is_empty() { "Column ${i + 1}" } else { name })
     }
     let point = point_in(rows[start..])
     .Some(BankFile { rows: move rows, heads: move heads, start, point: move point })
+}
+
+/// The row with the names of the columns. A line of dashes or an opening balance may stand between it and the first
+/// transaction, so one further up counts when it has a name for the day.
+fn names_above(rows: [Vec<str>], start: u64) -> Option<u64> {
+    for up in 1..std.num.min(start, ROWS_BETWEEN) + 1 {
+        let row = rows[start - up]
+        if row.len() >= 2 && std.slice.all(row, { x => read_number(x, ".") is .None }) && (up == 1 || std.slice.any(row, { x => std.slice.any(DAY_HEADS, { w => plain_name(x).contains(w) }) })) { return .Some(start - up) }
+    }
+    .None
+}
+
+const ROWS_BETWEEN: u64 = 5
+
+/// A column's name in small letters, with one space for anything else and one on either side, so that a whole word can be looked for.
+fn plain_name(name: str) -> str {
+    let out = " "
+    for c in std.text.lower(name).chars() {
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c > '~' { std.text.push_scalar(mut out, c) } else if !out.ends_with(" ") { out.push(" ") }
+    }
+    if !out.ends_with(" ") { out.push(" ") }
+    out
 }
 
 fn is_transaction(row: [str]) -> bool {
@@ -206,19 +230,23 @@ fn point_in(rows: [Vec<str>]) -> str {
 }
 
 const DAY_HEADS: [str; 5] = ["transaction date", "date", "posted", "tarikh", "datum"]
-const TEXT_HEADS: [str; 11] = ["description", "details", "narrative", "particulars", "payee", "memo", "merchant", "name", "keterangan", "reference", "transaction"]
-const IN_HEADS: [str; 6] = ["credit", "paid in", "money in", "deposit", "received", "kredit"]
-const OUT_HEADS: [str; 7] = ["debit", "paid out", "money out", "withdraw", "spent", "charge", "payment"]
+const TEXT_HEADS: [str; 11] = ["desc", "details", "narrative", "particulars", "payee", "memo", "merchant", "name", "keterangan", "reference", "transaction"]
+// What says which way the money went comes first: some write `Debit (money in)`, as it is in the books.
+const IN_HEADS: [str; 8] = ["money in", "paid in", "cash in", "deposit", "received", "credit", "kredit", " cr "]
+const OUT_HEADS: [str; 9] = ["money out", "paid out", "cash out", "withdraw", "spent", "debit", " dr ", "charge", "payment"]
 const BALANCE_HEADS: [str; 4] = ["balance", "baki", "saldo", "solde"]
 const AMOUNT_HEADS: [str; 5] = ["amount", "amt", "jumlah", "betrag", "value"]
 
 /// What the cells of a column are, for the rows that have something there.
 struct Kinds { days: u64, amounts: u64, sides: u64, texts: u64, length: u64, exact: bool }
 
+fn Kinds.all(k: Kinds) -> u64 { k.days + k.amounts + k.sides + k.texts }
+
 fn BankFile.kinds(f: BankFile, column: u64) -> Kinds {
     let k = Kinds { days: 0, amounts: 0, sides: 0, texts: 0, length: 0, exact: false }
-    for n in f.start..std.num.min(f.rows.len(), f.start + LOOKED_AT) {
-        let x = cell_at(f.rows[n], column)
+    for row in f.rows[f.start..] {
+        if k.all() == LOOKED_AT { break }
+        let x = cell_at(row, column)
         if x.is_empty() { continue }
         if has_day(x) { k.days += 1 } else if read_bank_amount(x, f.point) is .Some(_) {
             k.amounts += 1
@@ -233,9 +261,12 @@ fn BankFile.kinds(f: BankFile, column: u64) -> Kinds {
 
 /// The first of `wanted` whose name holds one of `words`, going by the words first.
 fn BankFile.called(f: BankFile, words: [str], wanted: [u64]) -> Option<u64> {
-    for w in words { for i in wanted { if std.text.lower(f.heads[i]).contains(w) { return .Some(i) } } }
+    for w in words { for i in wanted { if plain_name(f.heads[i]).contains(w) { return .Some(i) } } }
     .None
 }
+
+const ALSO_HEADS: [str; 13] = ["desc", "details", "narrative", "particulars", "beneficiary", "recipient", "sender", "counterparty", "payee", "payer", "merchant", "party", " name "]
+const MOST_ALSO: u64 = 4
 
 /// What each column seems to hold.
 pub fn BankFile.guess(f: BankFile) -> Columns {
@@ -243,11 +274,13 @@ pub fn BankFile.guess(f: BankFile) -> Columns {
     let days: Vec<u64> = []
     let amounts: Vec<u64> = []
     let texts: Vec<u64> = []
+    // A side that nothing came in or went out on.
+    let unused: Vec<u64> = []
     let longest: u64 = 0
     let wordy: Option<u64> = .None
     for i in 0..f.heads.len() {
         let k = f.kinds(i)
-        if k.days > k.amounts + k.sides + k.texts { days.push(i) } else if k.amounts > k.days + k.sides + k.texts { amounts.push(i) } else if k.sides > k.days + k.amounts + k.texts { out.side = .Some(i) } else {
+        if k.all() == 0 { unused.push(i) } else if k.days > k.amounts + k.sides + k.texts { days.push(i) } else if k.amounts > k.days + k.sides + k.texts { amounts.push(i) } else if k.sides > k.days + k.amounts + k.texts { out.side = .Some(i) } else {
             texts.push(i)
             if k.length > longest {
                 longest = k.length
@@ -261,10 +294,14 @@ pub fn BankFile.guess(f: BankFile) -> Columns {
     if out.text is .None { out.text = wordy }
     out.balance = f.called(BALANCE_HEADS, amounts)
     amounts.retain({ i => out.balance != .Some(i) })
-    out.paid_in = f.called(IN_HEADS, amounts)
-    out.paid_out = f.called(OUT_HEADS, amounts)
+    let paid_in = f.called(IN_HEADS, amounts)
+    let paid_out = f.called(OUT_HEADS, amounts)
+    out.paid_in = if paid_in is .None { f.called(IN_HEADS, unused) } else { paid_in }
+    out.paid_out = if paid_out is .None { f.called(OUT_HEADS, unused) } else { paid_out }
+    // With a column that says which way it went, `Debit` and `Credit` beside it may be accounts.
+    let one: Option<u64> = if out.side is .Some(_) { f.called(AMOUNT_HEADS, amounts) } else { .None }
     // `Debit/Credit` is one column with both.
-    if out.paid_in is .None || out.paid_out is .None || out.paid_in == out.paid_out {
+    if (paid_in is .None && paid_out is .None) || out.paid_in is .None || out.paid_out is .None || out.paid_in == out.paid_out || (one is .Some(_) && one != paid_in && one != paid_out) {
         out.paid_in = .None
         out.paid_out = .None
         out.amount = f.called(AMOUNT_HEADS, amounts)
@@ -274,6 +311,11 @@ pub fn BankFile.guess(f: BankFile) -> Columns {
             if out.amount is .None && !amounts.is_empty() { out.amount = .Some(amounts[0]) }
         }
     } else { out.side = .None }
+    let used = [out.day, out.text, out.amount, out.paid_in, out.paid_out, out.side, out.balance]
+    for i in 0..f.heads.len() {
+        let name = plain_name(f.heads[i])
+        if out.text is .Some(_) && out.also.len() < MOST_ALSO && !std.slice.any(used, { u => u == .Some(i) }) && std.slice.any(ALSO_HEADS, { w => name.contains(w) }) && f.kinds(i).texts > 0 { out.also.push(i) }
+    }
     out.month_first = f.reads_months_first(out)
     let read = f.read(out)
     let turned = f.read(Columns { turned: true, ..out.clone() })
@@ -336,6 +378,17 @@ fn BankFile.amount(f: BankFile, row: [str], c: Columns) -> Option<decimal.Decima
     .Some(if c.turned { x.neg() } else { x })
 }
 
+/// What a row says it was, in the order of the columns. What's there twice is said once.
+fn text_of(row: [str], c: Columns) -> str {
+    let parts: Vec<str> = []
+    for i in 0..row.len() {
+        if c.text != .Some(i) && !c.also.contains(i) { continue }
+        let x = row[i].trim()
+        if !x.is_empty() && !std.slice.any(parts, { p => p == x }) { parts.push(x) }
+    }
+    std.text.join(parts, " ")
+}
+
 pub fn BankFile.read(f: BankFile, c: Columns) -> BankRead {
     let out = BankRead { lines: [], balances: [], left_out: 0 }
     let at = c.day ?? { return out }
@@ -343,7 +396,7 @@ pub fn BankFile.read(f: BankFile, c: Columns) -> BankRead {
         let day = read_day(cell_at(row, at), c.month_first)
         let amount = f.amount(row, c)
         if day is .Some(day) && amount is .Some(amount) {
-            out.lines.push(BankLine { day: day.clone(), text: if c.text is .Some(t) { one_line(cell_at(row, t), MAX_NAME) } else { "" }, amount })
+            out.lines.push(BankLine { day: day.clone(), text: one_line(text_of(row, c), MAX_NAME), amount })
             out.balances.push(if c.balance is .Some(b) { read_bank_amount(cell_at(row, b), f.point) } else { .None })
         } else { out.left_out += 1 }
     }

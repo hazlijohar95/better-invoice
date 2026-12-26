@@ -215,7 +215,7 @@ curl -X PUT {origin}/api/statements/main-2026-12 \
         {"day": "2026-12-02", "text": "Orbit", "amount": "5.00"}]}}'
 ```
 
-An `amount` is more than zero when money came in. `opening` and `closing` are the balances before the first line and after the last one. Leave them out if you don't know them; otherwise the lines have to lead from one to the other. A statement has 2,000 lines at most. A line changes nothing in the books: to note a payment, [add an event](#payments-and-other-events).
+An `amount` is more than zero when money came in. `opening` and `closing` are the balances before the first line and after the last one. Leave both out if you don't know them. When the lines don't lead from one to the other, the app says how much is missing. A statement has 10,000 lines at most. A line changes nothing in the books: to note a payment, [add an event](#payments-and-other-events).
 
 The app finds the entry for each line by itself. A line's `entry` says otherwise: the `id` of an entry in the books, or `/` for none. To change a statement only if nobody else has, send the `revision` you read as `from`, beside `statement`.
 
