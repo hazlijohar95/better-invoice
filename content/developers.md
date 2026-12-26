@@ -17,7 +17,7 @@ curl {origin}/api/invoices -H "Authorization: Bearer $KEY"
 
 A key is shown once. Whoever has it can use the account, so keep it on a server and out of web pages: a browser on another site can't use it. If one gets out, delete it: it stops working at once.
 
-Saving needs **Allow Data Sync** to be on under Settings. A key can make 600 requests a minute, and gets a `429` after that.
+Saving needs **Allow Data Sync** to be on under Settings. A key can make 600 requests a minute, and gets a `429` after that. So can a connected app, with all of its tokens together.
 
 ## Add an invoice
 

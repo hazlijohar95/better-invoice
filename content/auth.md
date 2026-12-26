@@ -71,6 +71,7 @@ Until they're done you get a `400` with an `error`:
 | --- | --- |
 | `authorization_pending` | Ask again after `interval` seconds |
 | `slow_down` | Wait 5 seconds longer each time |
+| `rate_limited` (with a `429`) | Wait a minute, then ask every `interval` seconds |
 | `expired_token` | Stop asking. The code is too old or was typed wrong too often, or the user refused. Ask them whether to try again |
 
 To try again, get a new link and code with the same `claim_token`, and go back to step 3 with what's in `claim_attempt`. The old link stops working:

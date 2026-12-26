@@ -193,7 +193,7 @@ struct Joined { connection_id: str }
 @derive(sql.Row)
 struct Waiting { open: i64, polled_at: i64 }
 
-/// What an agent gets. The assertion is for a new access token, as often as it likes. For the protocol
+/// What an agent gets. The assertion is for a new access token each time. For the protocol
 /// it's a JWT, but only we ever read it, so it's a token like our others: one that ends with the connection.
 @derive(std.Json)
 struct AgentTokens { access_token: str, token_type: str, expires_in: i64, scope: str, identity_assertion: str, assertion_expires: str }
@@ -207,7 +207,7 @@ fn trade_claim(token: str) -> http.Response needs { sql.Db, std.sys.Clock, std.s
         WHERE hash = $hash AND kind = 'claim' AND ends_at > $now AND (spent_at IS NULL OR spent_at > ${now - GRACE_MS})
         RETURNING connection_id".returning_opt<Joined>()?
     if took is .Some(held) {
-        let assertion = "bas_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+        let assertion = "bas_${secret_of(held.connection_id)?}"
         return give_agent(held.connection_id, assertion, now)?
     }
     let b = sql.batch()
@@ -231,7 +231,7 @@ fn trade_assertion(assertion: str) -> http.Response needs { sql.Db, std.sys.Cloc
 fn give_agent(connection: str, assertion: str, now: i64) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let gone = oauth_error(400, "invalid_grant", LOST_APP)
     let held = sql"SELECT client, access FROM connections WHERE id = $connection".query_opt<Granted>()? ?? { return gone }
-    let access = "${TOKEN}_${held.access}_${std.enc.hex_str(std.sys.Random.bytes(KEY_BYTES)?)}"
+    let access = "${TOKEN}_${held.access}_${secret_of(connection)?}"
     let b = sql.batch()
     drop_old_tokens(mut b, connection, now)
     let made = add_token(mut b, connection, "access", access, now + ACCESS_MS)
