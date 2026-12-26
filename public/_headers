@@ -1,6 +1,6 @@
-# Only our own scripts run. Post pictures come from Pexels.
+# Only our own scripts run, and Cloudflare's, which counts visits. Post pictures come from Pexels.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.pexels.com; connect-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.pexels.com; connect-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
@@ -9,8 +9,10 @@
 /connect
   X-Robots-Tag: noindex
 
-# Shared invoices are for whoever has the link, not for search engines.
+# Shared invoices are for whoever has the link, not for search engines. The address is the key to one,
+# so visits aren't counted here: a browser applies this policy as well as the one above.
 /i/*
+  Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'
   X-Robots-Tag: noindex
 
 /fonts/*

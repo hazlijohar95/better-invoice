@@ -209,7 +209,7 @@ fn push_privacy(mut b: http.HtmlBuf) {
     for (name, text) in [
         ("Nothing to sign up for", "Open the editor and start typing. Logging in is only for syncing."),
         ("Off until you turn it on", "Logging in doesn't upload anything by itself. The switch does."),
-        ("Nobody watching", "No analytics, no ad trackers, on this page or in the app."),
+        ("No ad trackers", "Not on this page or in the app. We count visits with Cloudflare Web Analytics, and nothing that's in your invoices."),
     ] {
         b.raw("<div class='panel'>$RIVETS<h3>$name</h3><p>$text</p></div>")
     }
