@@ -110,53 +110,7 @@ fn whole_fields(fields: [invoice.Field]) -> Vec<invoice.Field> {
 /// Starts the form once everything it's filled from has arrived.
 fn App.settle(mut app: App) {
     if app.editor.form is .Some(_) || app.editor.lost is .Some(_) { return }
-    if app.route is .Create {
-        if !app.library.records_settled() || app.library.defaults_state is .Waiting || app.library.drafts_state is .Waiting { return }
-        if app.start is .Sample(.None) { return }
-        if app.start is .Draft(id) {
-            let id = id.clone()
-            app.open_draft(id)
-            return
-        }
-        let kind: invoice.Kind = .Invoice
-        if app.start is .Copy(place, other) {
-            if app.library.find(place) is .Some(r) { kind = r.invoice_fields.invoice_details.kind }
-            if other is .Some(k) { kind = k }
-        }
-        let inv = app.numbered(invoice.Invoice.starter(app.today), kind)
-        // The account's list leaves the pictures out, so they're fetched with the whole invoice.
-        let pictures: Option<Command> = .None
-        if invoice.newest(app.library.records(), .None) is .Some(last) {
-            inv = inv.following(last.invoice_fields)
-            if last.storage is .Server && !(app.start is .Copy(_, _)) { pictures = fetch_invoice(Place { storage: .Server, id: last.id.clone() }) }
-        }
-        let company = app.library.defaults.company_details
-        let client = app.library.defaults.client_details
-        if !company.name.is_empty() {
-            inv.company_details.name = company.name.clone()
-            inv.company_details.address = company.address.clone()
-            inv.company_details.metadata = whole_fields(company.metadata)
-        }
-        inv.client_details = invoice.Client { name: client.name.clone(), address: client.address.clone(), metadata: whole_fields(client.metadata) }
-        if app.library.records_missing() {
-            app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
-        }
-        let sampled = false
-        if app.start is .Sample(.Some(text)) && (try std.json.decode<Sample>(text)).ok() is .Some(s) {
-            s.put_on(mut inv)
-            sampled = true
-        }
-        app.edit(move inv, .None, "", [])
-        if sampled { app.change_form("0") { form => form.changed() } }
-        if pictures is .Some(ask) {
-            if std.mem.take(mut app.editor.form) is .Some(form) { app.editor.form = .Some(Form { wants_pictures: true, ..form }) }
-            app.commands.push(ask.clone().then("carried", app.fresh))
-        }
-        if app.start is .Copy(place, _) {
-            let from = place.clone()
-            app.copy_from(from)
-        }
-    }
+    if app.route is .Create { return app.start_new() }
     // Drafts of the account's invoices show only once it's known whose account it is.
     if app.library.drafts_state is .Waiting { return }
     if !(app.library.me is .Waiting) && std.mem.take(mut app.editor.arrived) is .Some(r) {
@@ -173,6 +127,55 @@ fn App.settle(mut app: App) {
         } else {
             app.editor.lost = .Some("Invoice not found! Please try again later.")
         }
+    }
+}
+
+/// Starts a new invoice from what the last one, the default details and the address say.
+fn App.start_new(mut app: App) {
+    if !app.library.records_settled() || app.library.defaults_state is .Waiting || app.library.drafts_state is .Waiting { return }
+    if app.start is .Sample(.None) { return }
+    if app.start is .Draft(id) {
+        let id = id.clone()
+        app.open_draft(id)
+        return
+    }
+    let kind: invoice.Kind = .Invoice
+    if app.start is .Copy(place, other) {
+        if app.library.find(place) is .Some(r) { kind = r.invoice_fields.invoice_details.kind }
+        if other is .Some(k) { kind = k }
+    }
+    let inv = app.numbered(invoice.Invoice.starter(app.today), kind)
+    // The account's list leaves the pictures out, so they're fetched with the whole invoice.
+    let pictures: Option<Command> = .None
+    if invoice.newest(app.library.records(), .None) is .Some(last) {
+        inv = inv.following(last.invoice_fields)
+        if last.storage is .Server && !(app.start is .Copy(_, _)) { pictures = fetch_invoice(Place { storage: .Server, id: last.id.clone() }) }
+    }
+    let company = app.library.defaults.company_details
+    let client = app.library.defaults.client_details
+    if !company.name.is_empty() {
+        inv.company_details.name = company.name.clone()
+        inv.company_details.address = company.address.clone()
+        inv.company_details.metadata = whole_fields(company.metadata)
+    }
+    inv.client_details = invoice.Client { name: client.name.clone(), address: client.address.clone(), metadata: whole_fields(client.metadata) }
+    if app.library.records_missing() {
+        app.bad("Enter the serial number yourself", "Some of your invoices couldn't be loaded, so the next number isn't known.")
+    }
+    let sampled = false
+    if app.start is .Sample(.Some(text)) && (try std.json.decode<Sample>(text)).ok() is .Some(s) {
+        s.put_on(mut inv)
+        sampled = true
+    }
+    app.edit(move inv, .None, "", [])
+    if sampled { app.change_form("0") { form => form.changed() } }
+    if pictures is .Some(ask) {
+        if std.mem.take(mut app.editor.form) is .Some(form) { app.editor.form = .Some(Form { wants_pictures: true, ..form }) }
+        app.commands.push(ask.clone().then("carried", app.fresh))
+    }
+    if app.start is .Copy(place, _) {
+        let from = place.clone()
+        app.copy_from(from)
     }
 }
 
@@ -263,7 +266,7 @@ fn App.on_saved(mut app: App, e: Event) {
     let key = parts[0].clone()
     let sent = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { std.u64.MAX }
     if stored is .Some(r) {
-        for id in [key.clone(), Place { storage: r.storage, id: r.id.clone() }.key()] {
+        for id in [key.clone(), record_place(r).key()] {
             // One that was changed after the save was sent still holds something.
             if app.library.draft(id) is .Some(d) && d.edits > sent { continue }
             app.library.drop_draft(id, mut app.commands)
@@ -275,7 +278,7 @@ fn App.on_saved(mut app: App, e: Event) {
         form.saving = false
         if stored is .Some(r) {
             was_new = form.saved is .None || app.route is .Create
-            form.saved = .Some(Place { storage: r.storage, id: r.id.clone() })
+            form.saved = .Some(record_place(r))
             form.from = .Some(r.revision.clone())
             form.revision = app.fresh.clone()
             form.kept = form.sent
@@ -308,7 +311,7 @@ fn App.on_saved(mut app: App, e: Event) {
         app.good("$name saved successfully", r.invoice_fields.number())
     } else if was_new {
         app.good("$name saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
-        app.go("/edit/${Place { storage: r.storage, id: r.id.clone() }.key()}")
+        app.go("/edit/${record_place(r).key()}")
     } else {
         app.good("$name edited successfully", "Your changes are saved.")
     }

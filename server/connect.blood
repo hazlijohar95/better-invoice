@@ -74,14 +74,18 @@ struct Client {
 @derive(std.Json)
 struct Registered { n: str, r: Vec<str>, s: str = "" }
 
+fn read_registered(id: str) -> Option<Registered> {
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(id[REGISTERED.len()..]), .UrlNoPad)).ok()?
+    (try std.json.decode_bytes<Registered>(bytes)).ok()
+}
+
 /// The page of an app that has one.
 @derive(std.Json)
 struct ClientPage { client_id: str, client_name: str = "", redirect_uris: Vec<str> = [] }
 
 fn Config.client(c: Config, id: str) -> Option<Client> needs { Web } {
     if id.starts_with(REGISTERED) {
-        let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(id[REGISTERED.len()..]), .UrlNoPad)).ok()?
-        let it = (try std.json.decode_bytes<Registered>(bytes)).ok()?
+        let it = read_registered(id)?
         return .Some(Client { name: it.n.clone(), redirects: it.r.clone(), secret: it.s.clone() })
     }
     if !is_page(id, c.origin) { return .None }
@@ -356,8 +360,7 @@ fn login_of(req: http.Request) -> Option<(str, str)> {
 fn knows_secret(id: str, secret: str) -> bool {
     if id.is_empty() { return false }
     if !id.starts_with(REGISTERED) { return true }
-    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(id[REGISTERED.len()..]), .UrlNoPad)).ok() ?? { return false }
-    let it = (try std.json.decode_bytes<Registered>(bytes)).ok() ?? { return false }
+    let it = read_registered(id) ?? { return false }
     it.s.is_empty() || std.crypto.ct_eq(std.bytes.of_str(it.s), std.bytes.of_str(hash_token(secret)))
 }
 
@@ -374,25 +377,25 @@ fn give_up_token(req: http.Request) -> http.Response needs { sql.Db } fails { sq
 @derive(sql.Row)
 struct ConnectionRow { id: str, name: str, site: str, access: str, created_at: i64, used_at: Option<i64> }
 
-fn list_apps(who: Caller) -> Asked<Vec<invoice.ConnectedApp>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    // One that never came for its tokens isn't connected.
-    let rows = b.query_all<ConnectionRow>(sql"SELECT id, name, site, access, created_at, used_at FROM connections
-        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind = 'refresh' AND ends_at > ${who.now})
-        ORDER BY created_at DESC, id")
-    let out = b.run()?
-    let found: Vec<invoice.ConnectedApp> = []
-    for row in out.rows(rows)? {
-        found.push(invoice.ConnectedApp { id: row.id.clone(), name: row.name.clone(), site: row.site.clone(), access: invoice.Access.parse(row.access) ?? .Read, created_at: row.created_at, used_at: row.used_at })
+fn ConnectionRow.app(row: ConnectionRow) -> invoice.ConnectedApp {
+    invoice.ConnectedApp {
+        id: row.id.clone()
+        name: row.name.clone()
+        site: row.site.clone()
+        access: invoice.Access.parse(row.access) ?? .Read
+        created_at: row.created_at
+        used_at: row.used_at
     }
-    Asked { user: out.opt(user)?, found: move found }
+}
+
+fn list_apps(who: Caller) -> Asked<Vec<invoice.ConnectedApp>> needs { sql.Db } fails { sql.Error } {
+    // One that never came for its tokens isn't connected.
+    who.rows<ConnectionRow>(sql"SELECT id, name, site, access, created_at, used_at FROM connections
+        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind = 'refresh' AND ends_at > ${who.now})
+        ORDER BY created_at DESC, id")?
+        .map({ move rows => [row.app() for row in rows] })
 }
 
 fn disconnect_app(who: Caller, id: str) -> Asked<bool> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let gone = b.exec(sql"DELETE FROM connections WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.exec(gone)? > 0 }
+    who.change(sql"DELETE FROM connections WHERE user_id = ${who.id()} AND id = $id")?
 }

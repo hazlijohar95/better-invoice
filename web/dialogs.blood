@@ -70,7 +70,7 @@ fn App.on_prompt(mut app: App, e: Event) {
         "pick" => { if invoice.ImageKind.parse(e.key) is .Some(kind) { app.prompt.dialog = .Pick(kind) } }
         "draw" => { app.prompt.dialog = .Draw }
         "picked" => app.pick(e)
-        "import.pick" => app.import(e)
+        "import.pick" => { if place_of(e.key) is .Some(place) { app.copy_from(place) } }
         "imported" => {
             // For a form that's since been left.
             if !app.editor.holds(e.key) { return }
@@ -163,16 +163,11 @@ fn App.pick(mut app: App, e: Event) {
     app.change_form("0") { form => form.set("companyDetails.${kind.name()}", url) }
 }
 
-fn App.import(mut app: App, e: Event) {
-    if place_of(e.key) is .Some(place) { app.copy_from(place) }
-}
-
 /// Fills the form with what's on another invoice.
 fn App.copy_from(mut app: App, place: Place) {
     if app.prompt.busy { return }
     if fetch_invoice(place) is .Some(ask) {
-        app.prompt.busy = true
-        app.commands.push(ask.clone().then("imported", if app.editor.form is .Some(form) { form.key.clone() } else { "" }))
+        app.wait_for(ask.clone().then("imported", if app.editor.form is .Some(form) { form.key.clone() } else { "" }))
     } else if app.library.find(place) is .Some(r) {
         let inv = r.invoice_fields.clone()
         app.fill(inv)
@@ -201,8 +196,21 @@ fn App.upload(mut app: App, e: Event) {
         app.bad("Failed to upload image", "It must be smaller than ${kind.limit() / 1000} KB.")
         return
     }
+    app.wait_for(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
+}
+
+/// Asks for something that the open dialog waits for.
+fn App.wait_for(mut app: App, move ask: Command) {
     app.prompt.busy = true
-    app.commands.push(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
+    app.commands.push(move ask)
+}
+
+/// The answer to deleting what the open dialog is about.
+fn App.on_dropped(mut app: App, e: Event, title: str, text: str, failure: str) {
+    app.prompt.busy = false
+    if !e.ok { return app.bad(failure, e.value) }
+    app.prompt.dialog = .None
+    app.good(title, text)
 }
 
 /// The main button of the open dialog.
@@ -216,24 +224,20 @@ fn App.confirm(mut app: App, e: Event) {
         .Move(place) => {
             let r = (app.library.find(place) ?? { return }).to_owned()
             if !app.library.syncs() { return }
-            app.prompt.busy = true
-            app.commands.push(copy_to_account(r).then("transferred", r.id))
+            app.wait_for(copy_to_account(r).then("transferred", r.id))
         }
         .Delete(place) => {
             let ask = delete_invoice(place).then("confirmed", "delete ${place.key()}")
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .Share(_) => app.set_link("POST")
         .DropPicture(place) => {
             let ask = delete_picture(place).then("confirmed", "picture")
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .DropPapers(keys) => {
             let ask = delete_papers(keys)
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .Erase(storage, typed) => {
             let from = storage
@@ -255,18 +259,15 @@ fn App.confirm(mut app: App, e: Event) {
         }
         .DropKey(id) => {
             let ask = delete_key(id)
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .DropApp(id) => {
             let ask = drop_app(id)
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .DropWebhook(id) => {
             let ask = delete_webhook(id)
-            app.prompt.busy = true
-            app.commands.push(move ask)
+            app.wait_for(move ask)
         }
         .SignOut => {
             app.prompt.dialog = .None

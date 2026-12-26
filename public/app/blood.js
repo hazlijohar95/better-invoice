@@ -146,8 +146,8 @@ function pour(shape, more = {}, spread = 34) {
   vein.shape(shape.out, calm.matches ? 0 : spread)
 }
 
-/** How far apart drops must be for all of them to fill `part` of some boxes. */
-const gapFor = (areas, part) => Math.sqrt((areas.reduce((sum, [l, t, r, b]) => sum + (r - l) * (b - t), 0) * part) / (vein.count * 0.64))
+/** How far apart drops must be for all of them to fill `part` of a box. */
+const gapFor = ([l, t, r, b], part) => Math.sqrt(((r - l) * (b - t) * part) / (vein.count * 0.64))
 
 /** Does something once the liquid has got to where it was poured. */
 function afterwards(ms, act) {
@@ -254,7 +254,7 @@ const SCENES = {
       pour(placesIn([l, t + (b - t) * 0.25, r, b]), {}, 20)
       afterwards(1100, () => {
         will.hold = 0
-        will.gap = gapFor([[l, t, r, b]], 0.78)
+        will.gap = gapFor([l, t, r, b], 0.78)
         if (one("input", el).checked) turnValve()
         else boxes = [[l - 4, t, r + 4, b + 4]]
       })
@@ -487,6 +487,14 @@ function greet() {
   title.focus({ preventScroll: true })
 }
 
+/** Starts the front page's own script, when this is the first time it's shown. Whether it was. */
+async function startFront(page) {
+  if (!page.fresh) return false
+  page.fresh = false
+  await import("/app/home.js")
+  return true
+}
+
 async function cross(path, x, y) {
   if (busy) return
   busy = true
@@ -500,6 +508,9 @@ async function cross(path, x, y) {
       if (path === "/blood") {
         await arrive()
         greet()
+      } else {
+        await startFront(page)
+        canvas.remove()
       }
       return
     }
@@ -523,13 +534,10 @@ async function cross(path, x, y) {
       greet()
     } else {
       const sign = one("[data-sign]")
-      if (page.fresh) {
-        page.fresh = false
-        await import("/app/home.js")
+      if (await startFront(page)) {
         sign.scrollIntoView({ block: "center", behavior: "instant" })
         vein.carry(0, scrollY - scrolled)
       }
-      sign.classList.remove("bleeding")
       // While the button is hidden it all drains away in the middle of the window.
       const at = box(sign)
       const [sinkX, sinkY] = at.w ? [at.x + at.w / 2, at.y + at.h / 2] : [scrollX + innerWidth / 2, scrollY + innerHeight / 2]

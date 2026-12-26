@@ -9,7 +9,6 @@ pub struct Page { pub marks: Vec<Mark> = [] }
 
 pub struct Document {
     pub pages: Vec<Page>
-    pub background: u32
     pub title: str
     pub author: str
     /// Something was taller than a page and runs off its end.
@@ -47,8 +46,8 @@ fn Foot.numbered(f: Foot, page: u64, pages: u64) -> Box {
     out
 }
 
-/// Lays the document out, with what the events that happened to it come to. When `lib.wanted` isn't empty afterwards, load those fonts and call it
-/// again.
+/// Lays the document out, with what the events that happened to it come to. When `lib.wanted` isn't
+/// empty afterwards, load those fonts and call it again.
 pub fn render(inv: invoice.Invoice, events: [invoice.Event], mut lib: Library) -> Document {
     lib.wanted.clear()
     lib.undrawn.clear()
@@ -120,7 +119,6 @@ pub fn render(inv: invoice.Invoice, events: [invoice.Event], mut lib: Library) -
     }
     Document {
         pages: move pages
-        background: sheet.background
         title: "${inv.invoice_details.kind.title()}-${inv.number()}"
         author: inv.company_details.name.clone()
         clipped

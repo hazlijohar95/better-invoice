@@ -1,0 +1,69 @@
+# How it works
+
+## Invoices
+
+The browser and the server run the same validation and totals from `core`. Each line, discount, fee and tax is rounded to what the currency can pay before it's added, so a printed invoice always adds up; taxes are on what's left after discounts and fees. The preview, the PDF and the PNG come from the same layout in `paper`, all made in the browser.
+
+A save names itself with a random id. Sending it again, after an answer that got lost, stores it once; an edit made from an older copy is refused, and the app asks which version to keep. An invoice number can be used once per account.
+
+What's typed is kept as a draft in the browser until it's saved, also for an invoice that goes to the account, and listed under Invoices. A draft for the account is only shown to its owner, and is deleted when they log out, after asking. A new invoice carries on from the last one: sender, currency, taxes, terms, payment information, days to pay and the next number. Clients and items are suggested from saved invoices; there's no separate list of them.
+
+An invoice in the account can be shared: `/i/` and a random link show it to anyone, as it is at that moment, on a page of the app that loads nothing else. `Record.for_others` in `core/model.blood` decides what they don't get: the notes on its events, and what other programs keep with it. The link is a column of the invoice, so it goes when the invoice does.
+
+## The browser app
+
+`web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
+
+The app's state has three parts: `library.blood` is what's saved, `writing.blood` the invoice being written, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+
+The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice.
+
+## The server
+
+Static files are served without running any code. The Worker runs for `/api/*` and `/.well-known/oauth-*`, for the webhooks' queue, and once a day to clean up. Each request gets a new wasm instance, which pauses while Neon or Google answers, so requests don't wait for each other.
+
+The session or the key is checked in the same batch as the first query, so a simple request makes one round trip to Neon. One that has to look before it changes something, such as changing part of an invoice, makes more.
+
+Logos and signatures are in their own table, stored once per account however many invoices show them.
+
+An account can have 10,000 invoices, and `GET /api/invoices` sends all of them at once, without their pictures. Paging it would change the API and the app's search, which works on the whole list.
+
+## The vault
+
+It takes any file up to 25 MB; an account has room for 2,000 documents or 1 GB. The limits are in `core/vault.blood`. Signed in with data sync on, files go to the account; otherwise they stay in the browser, and can be moved to the account later.
+
+A file never goes through wasm. The browser app holds what's known about a document, and `documents.js` the file. On the server, the API decides, and the Worker streams the file between the browser and R2. What a file is comes from its first bytes, not from its name, and it's always sent as a download that can't run scripts.
+
+The same file is kept once per account, whatever it's called. The browser compares SHA-256 sums and doesn't send a file that's there; the Worker makes its own sum of what arrives, and the table refuses a second one, so two devices at once can't add it twice. A different file under a name that's taken is kept as `Bill (2).pdf`.
+
+`viewer.js` shows a document: PDFs with [pdf.js](https://mozilla.github.io/pdf.js/), and Word, Excel and PowerPoint files with [Extend's viewers](https://www.extend.ai/ui). Both are fetched only when such a file is opened, from this site. No file is sent to anyone else.
+
+A document is found by the words inside it. `documents.js` reads PDFs, CSV files and text files as they're added, in the browser, and stores up to 50 KB of each one's text apart from the list. The account's texts are searched by the API and this browser's by `store.js`. Scans, pictures and Office files are only found by what's written about them. Documents from before this are read when someone asks for it, by a button in the vault.
+
+`core/reading.blood` works out from that text what kind of document it is, its date, its total and who it's from. The app only suggests these; nothing is written down until someone takes it. Where a date or a total can be read in two ways there's no suggestion.
+
+A document can go with one invoice. It holds the invoice's id, which stays the same when the invoice moves to the account, so deleting an invoice leaves its documents in the vault.
+
+The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if they outnumber the files that do have a document, since that means something is wrong with the database; the Worker's log then says so.
+
+Documents kept in the browser are only as safe as the browser's storage. The app asks it not to clear them when it's short of room, and the browser may refuse.
+
+## Other programs
+
+Other programs use the same API as the app, with a key from Settings instead of a session. [The guide](../content/developers.md) says how, and the site shows it at `/developers`.
+
+A key is `bai_read_…` or `bai_write_…`. What it may do is part of its text, and only a hash of all of it is stored, so a request it isn't good for is refused without a query, and changing the text makes it no key at all. `ROUTES` in `server/api.blood` says which requests a key is good for: none that change the account or its keys. A key counts for more than a cookie that comes along with it. The Worker counts each key's requests and refuses more than 600 a minute; the number is in `cloudflare.config.ts`.
+
+The core knows no country's rules. An invoice, and each of its lines, has `extensions`: a JSON object that holds whatever another program needs, each under a name of its own, such as `{"com.example.peppol": {"id": "9"}}`. The app checks that it's an object of at most 64 KB, never reads it, and keeps it through every edit. A copy of an invoice starts without them, but its lines keep theirs.
+
+### Changes and webhooks
+
+Each change to an invoice is noted in `changes`, in the same transaction as the change. Its number comes from the account's row in `users`, which stays locked until the transaction ends, so whoever has seen a number has seen every one below it. `GET /api/changes` lists them. A new way to change an invoice has to note it too, with `Caller.note` in `server/webhooks.blood`, before it writes anything else.
+
+A webhook's row holds the number of the last change it took. `worker/webhooks.ts` sends the ones after that, one at a time. A message on the queue only names a webhook, so one that comes twice does no harm, and the daily job makes up for one that got lost. `next_at` in the row keeps two runs from sending to it at once, and holds the time of the next try after a failure.
+
+### AI apps
+
+An AI connects to `POST /api/mcp`, a Model Context Protocol server in `server/mcp.blood`, with the same keys. It keeps nothing between requests, and speaks version 2026-07-28 and the two before it. Its tools run the same functions as the API's routes, so every rule holds there too. `Tool.writes` says which ones a read key isn't offered. What a client may send is described twice, in the tool's schema and in the struct it's decoded to, so change both.
+
+An AI app gets in with a key, or by asking the account's owner at `/connect`, which is OAuth 2.1 in `server/connect.blood`. No app is known by name. One that has a page about itself uses that page's address as its id, and the Worker fetches it. One that registers gets an id that holds what it said, so nothing is stored for an app until someone allows it. The screen shows the site that people are sent back to, because an app chooses its own name. The tokens are good for `/api/mcp` only. A refresh token is replaced each time it's used, and using an old one ends the connection. The screen's list of what an app may do is in `web/connect.blood`: change it when the tools change.

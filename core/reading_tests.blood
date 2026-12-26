@@ -25,7 +25,7 @@ test "a date is only read when it can mean one day" {
     assert reading("Date: 2026-03-12").day == "2026-03-12"
     assert reading("Issued 7th March 2026").day == "2026-03-07"
     assert reading("Sept 7, 2026").day == "2026-09-07"
-    assert reading("12-Ogos-2026").day == "2026-08-12"
+    assert reading("12-Ogos-2026").day == "2026-08-12" && reading("12 Mei 2026").day == "2026-05-12"
     assert reading("Date 03/04/2026").day.is_empty()
     assert reading("Date 03/04/2026\nTotal USD 9.00").day.is_empty()
     assert reading("Date 03/04/2026\nPaid 03/25/2026").day == "2026-03-04"

@@ -142,7 +142,6 @@ sign.addEventListener("pointerenter", reach, { once: true })
 sign.addEventListener("click", async (e) => {
   if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
   e.preventDefault()
-  sign.classList.add("bleeding")
   try {
     const { follow } = await reach()
     follow(e, sign)

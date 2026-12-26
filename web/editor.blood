@@ -3,7 +3,7 @@ namespace web
 
 fn App.editor_view(app: App) -> str {
     if app.editor.lost is .Some(why) {
-        return empty("file-alert", "Error Occured!", why, "<a class=\"button\" href=\"/invoices\">View invoices</a>")
+        return empty("file-alert", "Error Occurred!", why, "<a class=\"button\" href=\"/invoices\">View invoices</a>")
     }
     let .Some(form) = app.editor.form else {
         return if app.route is .Create {

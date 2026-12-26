@@ -344,7 +344,7 @@ async function showText({ body, file, signal }) {
 }
 
 /** Rows of cells, at most `most`. Quotes hold separators, line ends and doubled quotes. */
-export function parseTable(text, most) {
+function parseTable(text, most) {
   const line = text.slice(0, text.search(/[\r\n]|$/))
   const [separator] = [",", ";", "\t", "|"].map((s) => [s, line.split(s).length]).reduce((a, b) => (b[1] > a[1] ? b : a))
   const rows = []

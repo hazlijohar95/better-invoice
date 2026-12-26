@@ -76,8 +76,7 @@ fn DocumentRow.document(r: DocumentRow) -> invoice.Document {
 
 /// `ids` as a list for `IN (…)`.
 fn id_list(ids: [str]) -> sql.Query {
-    let list: Vec<sql.Query> = []
-    for id in ids { list.push(sql"$id") }
+    let list = [sql"$id" for id in ids]
     sql.join_queries(list, ", ")
 }
 
@@ -86,21 +85,12 @@ fn select_document(who: Caller, id: str) -> sql.Query {
 }
 
 fn list_documents(who: Caller) -> Asked<Vec<invoice.Document>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")
-    let out = b.run()?
-    let found: Vec<invoice.Document> = []
-    for row in out.rows(rows)? { found.push(row.document()) }
-    Asked { user: out.opt(user)?, found: move found }
+    who.rows<DocumentRow>(sql"SELECT ${sql.frag(DOCUMENT)} FROM documents WHERE user_id = ${who.id()} ORDER BY created_at DESC, id")?
+        .map({ move rows => [row.document() for row in rows] })
 }
 
 fn find_document(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.query_opt<DocumentRow>(select_document(who, id))
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    who.row<DocumentRow>(select_document(who, id))?
 }
 
 @derive(sql.Row)
@@ -143,26 +133,18 @@ fn add_document(who: Caller, id: str, name: str, file: Stored, size: i64) -> Ask
 
 /// Makes the same change to several documents, and gives those that are there. `edit` must be clean.
 fn edit_documents(who: Caller, ids: [str], edit: invoice.DocumentEdit) -> Asked<Vec<DocumentRow>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.returning_all<DocumentRow>(sql"UPDATE documents SET title = coalesce(${edit.title}, title),
+    who.rows<DocumentRow>(sql"UPDATE documents SET title = coalesce(${edit.title}, title),
             summary = coalesce(${edit.summary}, summary), category = coalesce(${edit.category}, category),
             day = coalesce(${edit.day}, day), party = coalesce(${edit.party}, party), amount = coalesce(${edit.amount}, amount),
             currency = coalesce(${edit.currency}, currency), invoice = coalesce(${edit.invoice}, invoice)
-        WHERE user_id = ${who.id()} AND id IN (${id_list(ids)}) RETURNING ${sql.frag(DOCUMENT)}")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.rows(rows)? }
+        WHERE user_id = ${who.id()} AND id IN (${id_list(ids)}) RETURNING ${sql.frag(DOCUMENT)}")?
 }
 
 @derive(sql.Row, std.Json)
 struct Text { text: str }
 
 fn find_text(who: Caller, id: str) -> Asked<Option<Text>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.query_opt<Text>(sql"SELECT text FROM document_texts WHERE user_id = ${who.id()} AND id = $id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    who.row<Text>(sql"SELECT text FROM document_texts WHERE user_id = ${who.id()} AND id = $id")?
 }
 
 /// Stores a document's text, which must be clean, in place of any it had.
@@ -184,22 +166,14 @@ fn search_documents(who: Caller, words: [str]) -> Asked<Vec<Id>> needs { sql.Db 
         let like = "%${word.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
         has.push(sql"hay LIKE $like ESCAPE '!'")
     }
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.query_all<Id>(sql"SELECT id FROM (
+    who.rows<Id>(sql"SELECT id FROM (
             SELECT d.id, lower(d.title || ' ' || d.file_name || ' ' || d.summary || ' ' || d.party || ' ' || d.amount || ' ' || coalesce(t.text, '')) AS hay
             FROM documents d LEFT JOIN document_texts t ON t.user_id = d.user_id AND t.id = d.id WHERE d.user_id = ${who.id()}
-        ) AS papers WHERE ${sql.join_queries(has, " AND ")} ORDER BY id")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.rows(rows)? }
+        ) AS papers WHERE ${sql.join_queries(has, " AND ")} ORDER BY id")?
 }
 
 fn set_thumb(who: Caller, id: str) -> Asked<Option<DocumentRow>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let row = b.returning_opt<DocumentRow>(sql"UPDATE documents SET thumb = 1 WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")
-    let out = b.run()?
-    Asked { user: out.opt(user)?, found: out.opt(row)? }
+    who.row<DocumentRow>(sql"UPDATE documents SET thumb = 1 WHERE user_id = ${who.id()} AND id = $id RETURNING ${sql.frag(DOCUMENT)}")?
 }
 
 @derive(sql.Row)
@@ -207,13 +181,8 @@ struct Id { id: str }
 
 /// Deletes documents, and gives the ids of those that were there.
 fn delete_documents(who: Caller, ids: [str]) -> Asked<Vec<str>> needs { sql.Db } fails { sql.Error } {
-    let b = sql.batch()
-    let user = who.ask(mut b)
-    let rows = b.returning_all<Id>(sql"DELETE FROM documents WHERE user_id = ${who.id()} AND id IN (${id_list(ids)}) RETURNING id")
-    let out = b.run()?
-    let gone: Vec<str> = []
-    for row in out.rows(rows)? { gone.push(row.id.clone()) }
-    Asked { user: out.opt(user)?, found: move gone }
+    who.rows<Id>(sql"DELETE FROM documents WHERE user_id = ${who.id()} AND id IN (${id_list(ids)}) RETURNING id")?
+        .map({ move rows => [row.id.clone() for row in rows] })
 }
 
 const NO_DOCUMENT: str = "This document isn't in your vault any more."
@@ -231,7 +200,7 @@ fn take_document(req: http.Request) -> http.Response needs { sql.Db, Files, std.
     if !invoice.is_id(id) { return refuse(422, "A document needs an id.") }
     let size = file_size(req)
     let asked = room_for(who, id)?
-    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let owner = asked.owner()
     let room = asked.allowed()?
     if room.existing is .Some(row) { return document(200, row) }
     if invoice.size_problem(size) is .Some(problem) { return refuse(if size > 0 { 413 } else { 422 }, problem) }
@@ -258,7 +227,7 @@ fn take_thumb(req: http.Request, id: str) -> http.Response needs { sql.Db, Files
     let size = file_size(req)
     if size <= 0 || size > invoice.MAX_THUMB { return refuse(413, "This picture is too large.") }
     let asked = find_document(who, id)?
-    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let owner = asked.owner()
     if asked.known()? is .None { return refuse(404, NO_DOCUMENT) }
     let name = thumb_name(owner, id)
     let .Some(file) = Files.store(name, size) else { return refuse(502, "The picture didn't arrive whole.") }
@@ -292,7 +261,7 @@ fn attachment(name: str) -> str {
 
 fn give_document(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
     let asked = find_document(caller(req)?, id)?
-    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let owner = asked.owner()
     let .Some(row) = asked.known()? else { return refuse(404, NO_DOCUMENT) }
     let d = row.document()
     // Checked each time, so that nobody finds it in the browser after its owner logs out.
@@ -301,7 +270,7 @@ fn give_document(req: http.Request, id: str) -> http.Response needs { sql.Db, st
 
 fn give_thumb(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
     let asked = find_document(caller(req)?, id)?
-    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let owner = asked.owner()
     let .Some(row) = asked.known()? else { return refuse(404, NO_DOCUMENT) }
     if row.thumb == 0 { return refuse(404, "This document has no picture.") }
     // It never changes under its id, so a browser asks for it once.
@@ -315,8 +284,7 @@ fn change_documents(req: http.Request) -> http.Response needs { sql.Db, std.sys.
     let who = caller(req)?
     let change = req.json<invoice.DocumentsEdit>()?
     if !is_batch(change.ids) { return refuse(422, "Choose which documents to change.") }
-    let found: Vec<invoice.Document> = []
-    for row in edit_documents(who, change.ids, change.edit.clean())?.known()? { found.push(row.document()) }
+    let found = [row.document() for row in edit_documents(who, change.ids, change.edit.clean())?.known()?]
     if found.is_empty() { refuse(404, NO_DOCUMENT) } else { json(200, found) }
 }
 
@@ -334,9 +302,7 @@ fn take_text(req: http.Request, id: str) -> http.Response needs { sql.Db, std.sy
 fn give_found(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { http.Answered, sql.Error } {
     let words = invoice.search_words(query_value(req, "q"))
     if words.is_empty() { return refuse(422, "Enter what to look for.") }
-    let ids: Vec<str> = []
-    for row in search_documents(caller(req)?, words)?.known()? { ids.push(row.id.clone()) }
-    json(200, invoice.DocumentIds { ids: move ids })
+    json(200, invoice.DocumentIds { ids: [row.id.clone() for row in search_documents(caller(req)?, words)?.known()?] })
 }
 
 /// The rows go first: a file nobody can reach is better than a document without its file.
@@ -345,7 +311,7 @@ fn remove_documents(req: http.Request) -> http.Response needs { sql.Db, Files, s
     let ids = req.json<invoice.DocumentIds>()?.ids
     if !is_batch(ids) { return refuse(422, "Choose which documents to delete.") }
     let asked = delete_documents(who, ids)?
-    let owner = if asked.user is .Some(u) { u.id.clone() } else { "" }
+    let owner = asked.owner()
     let gone = asked.known()?
     drop_files(owner, gone)
     http.Response.no_content()

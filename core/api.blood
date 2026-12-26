@@ -39,12 +39,12 @@ pub struct Edited {
 /// The refusal code for an edit made from an older copy.
 pub const CHANGED: str = "changed"
 
-/// Whether a browser may name an invoice or an edit this.
+/// Whether a browser or a program may name something of its own this, such as an invoice or an event.
 pub fn is_id(text: str) -> bool {
     if text.is_empty() || text.len() > 64 { return false }
     for i in 0..text.len() {
         let c = text.byte(i)
-        if !std.text.is_ascii_hexdigit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && c != '-' && c != '_' { return false }
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
     }
     true
 }

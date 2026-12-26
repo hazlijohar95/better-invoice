@@ -248,8 +248,7 @@ fn Rules.replace(r: Rules, l: Lookup, mut text: Vec<Shaped>, i: u64) -> u64 {
         let format = u16_at(d, t)
         match l.kind {
             1 => {
-                let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { continue }
-                text[i].id = if format == 1 { (text[i].id + u16_at(d, t + 4)) & 0xffff } else { u16_at(d, t + 6 + k * 2) }
+                text[i].id = swapped(d, t, text[i].id) ?? { continue }
                 return 1
             }
             2 => {
@@ -310,70 +309,52 @@ fn Rules.in_context(r: Rules, l: Lookup, t: u64, format: u64, mut text: Vec<Shap
     let d = r.d
     let chained = l.kind == 6
     if format == 3 {
-        let at = t + 2
-        let behind: u64 = 0
-        let behind_at: u64 = 0
-        if chained {
-            behind = u16_at(d, at)
-            behind_at = at + 2
-            at += 2 + behind * 2
-        }
-        let count = u16_at(d, at)
-        let records: u64 = 0
-        at += 2
-        if !chained {
-            records = u16_at(d, at)
-            at += 2
-        }
-        let own = at
-        at += count * 2
-        let ahead: u64 = 0
-        let ahead_at: u64 = 0
-        if chained {
-            ahead = u16_at(d, at)
-            ahead_at = at + 2
-            at += 2 + ahead * 2
-            records = u16_at(d, at)
-            at += 2
-        }
-        let places = r.matching(l, text, i, .Set(t), (behind, behind_at), (count, own), (ahead, ahead_at)) ?? { return 0 }
-        return r.apply_at(places, at, records, mut text)
+        let c = Context.at(d, t + 2, chained, 0)
+        let places = r.matching(l, text, i, .Set(t), c.behind, c.own, c.ahead) ?? { return 0 }
+        return r.apply_at(places, c.records_at, c.records, mut text)
     }
     if format != 1 { return 0 }
     let .Some(k) = covered(d, t + u16_at(d, t + 2), text[i].id) else { return 0 }
     let set = t + u16_at(d, t + 6 + k * 2)
     for n in 0..u16_at(d, set) {
-        let at = set + u16_at(d, set + 2 + n * 2)
-        let behind: u64 = 0
-        let behind_at: u64 = 0
-        if chained {
-            behind = u16_at(d, at)
-            behind_at = at + 2
-            at += 2 + behind * 2
-        }
         // The first glyph is the one the rule was found by, so its place in the list isn't there.
-        let count = u16_at(d, at)
-        let records: u64 = 0
-        at += 2
-        if !chained {
-            records = u16_at(d, at)
-            at += 2
-        }
-        let own = at - 2
-        if count > 0 { at += (count - 1) * 2 }
-        let ahead: u64 = 0
-        let ahead_at: u64 = 0
-        if chained {
-            ahead = u16_at(d, at)
-            ahead_at = at + 2
-            at += 2 + ahead * 2
-            records = u16_at(d, at)
-            at += 2
-        }
-        let places = r.matching(l, text, i, .Glyph, (behind, behind_at), (count, own), (ahead, ahead_at)) ?? { continue }
-        return r.apply_at(places, at, records, mut text)
+        let c = Context.at(d, set + u16_at(d, set + 2 + n * 2), chained, 1)
+        let places = r.matching(l, text, i, .Glyph, c.behind, c.own, c.ahead) ?? { continue }
+        return r.apply_at(places, c.records_at, c.records, mut text)
     }
     0
+}
+
+/// What a rule wants around a glyph: how many glyphs behind it, from it on and ahead of those, each with
+/// where they're listed, and then the records of what to do.
+struct Context { behind: (u64, u64), own: (u64, u64), ahead: (u64, u64), records: u64, records_at: u64 }
+
+/// Reads one. Only a `chained` rule has glyphs behind and ahead. `unlisted` of its own are left out of
+/// the list.
+fn Context.at(d: [u8], start: u64, chained: bool, unlisted: u64) -> Context {
+    let at = start
+    let behind: (u64, u64) = (0, 0)
+    let ahead: (u64, u64) = (0, 0)
+    let records: u64 = 0
+    if chained {
+        behind = (u16_at(d, at), at + 2)
+        at += 2 + behind.0 * 2
+    }
+    let count = u16_at(d, at)
+    at += 2
+    if !chained {
+        records = u16_at(d, at)
+        at += 2
+    }
+    let own = (count, at - unlisted * 2)
+    at += (std.num.max(count, unlisted) - unlisted) * 2
+    if chained {
+        ahead = (u16_at(d, at), at + 2)
+        at += 2 + ahead.0 * 2
+        records = u16_at(d, at)
+        at += 2
+    }
+    Context { behind, own, ahead, records, records_at: at }
 }
 
 /// How a rule names the glyphs around: by number, or by sets that are counted from a table's start.

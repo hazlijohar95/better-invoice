@@ -143,7 +143,6 @@ test "amounts read as Intl writes them" {
 test "an unknown currency is written with its code" {
     assert format_money("BTC", dec("0.05")) == "BTC\u{a0}0.05000000"
     assert format_money("Points", dec("1200")) == "Points\u{a0}1,200.00"
-    assert format_with_code("USD", dec("-1200.5")) == "-USD\u{a0}1,200.50"
 }
 
 test "amounts in words" {

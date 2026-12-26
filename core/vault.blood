@@ -94,6 +94,11 @@ pub fn Format.of(name: str, head: [u8]) -> Format {
     let ext = extension(name)
     if has_at(head, 0, b"PK\x03\x04") || has_at(head, 0, b"\xd0\xcf\x11\xe0") { return office(ext) }
     for byte in head { if byte == 0 { return .Other } }
+    plain(ext)
+}
+
+/// The format of a file with nothing in it but text, by its extension.
+fn plain(ext: str) -> Format {
     match ext {
         "csv" | "tsv" => .Csv
         "txt" | "md" | "log" => .Text
@@ -285,9 +290,9 @@ pub fn clean_text(text: str) -> str {
 /// what's written about it or in its text.
 pub fn search_words(query: str) -> Vec<str> {
     let out: Vec<str> = []
-    for word in std.text.lower(query).replace("\n", " ").replace("\t", " ").split(" ") {
+    for word in std.text.split_whitespace(std.text.lower(query)) {
         if out.len() == 8 { break }
-        if !word.is_empty() && !out.contains(word) { out.push(word.clone()) }
+        if !out.contains(word) { out.push(word.clone()) }
     }
     out
 }
@@ -334,9 +339,9 @@ pub fn Document.name(d: Document) -> str { if d.title.is_empty() { d.file_name.c
 pub fn Document.label(d: Document) -> str {
     let ext = extension(d.file_name)
     if d.format is .Other {
-        let known = ext.is_empty() || ext.len() > 5 || !(office(ext) is .Other)
+        let known = ext.is_empty() || ext.len() > 5 || !(office(ext) is .Other) || !(plain(ext) is .Other)
         for (_, name, label, _, _) in FORMATS { if ext == name || ext == std.text.lower(label) { known = true } }
-        return if known || ext == "tsv" || ext == "md" || ext == "log" { "Unknown" } else { std.text.upper(ext) }
+        return if known { "Unknown" } else { std.text.upper(ext) }
     }
     if d.format is .Sheet | .Word | .Slides { return std.text.upper(ext) }
     for (each, _, label, _, _) in FORMATS { if each == d.format { return label.clone() } }

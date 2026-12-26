@@ -205,7 +205,7 @@ test "extensions are kept as they are, and must be an object" {
     }
 }
 
-fn why_not(inv: Invoice, fields: str) -> str fails { std.json.Bad } {
+fn why_not(inv: Invoice, fields: str) -> str {
     try {
         let _ = inv.patched(std.json.Value.parse(fields)?)?
         ""
@@ -229,12 +229,12 @@ test "part of a document is changed, and a name it doesn't have is refused" {
     assert out.extensions.contains("com.example") && out.extensions.contains("1.50") && out.invoice_details.date == "2026-12-24"
     assert inv.patched(std.json.Value.parse("{}")?)? == inv
 
-    assert why_not(inv, r#"{"clientName":"X"}"#)?.starts_with("clientName: ")
-    assert why_not(inv, r#"{"items":[{"name":"A","quantity":1,"unitPrice":1},{"name":"B","quantity":1,"unitPrice":1,"price":2}]}"#)?.starts_with("items.1.price: ")
-    assert why_not(inv, r#"{"items":[{"name":"A","quantity":1}]}"#)?.starts_with("items.0.unitPrice: ") && why_not(inv, r#"{"items":[{"name":"A","unitPrice":1}]}"#)?.starts_with("items.0.quantity: ")
-    assert why_not(inv, r#"{"invoiceDetails":{"billingDetails":[{"id":"v","role":"tax","type":"percentage","label":"VAT"}]}}"#)?.starts_with("invoiceDetails.billingDetails.0.value: ")
+    assert why_not(inv, r#"{"clientName":"X"}"#).starts_with("clientName: ")
+    assert why_not(inv, r#"{"items":[{"name":"A","quantity":1,"unitPrice":1},{"name":"B","quantity":1,"unitPrice":1,"price":2}]}"#).starts_with("items.1.price: ")
+    assert why_not(inv, r#"{"items":[{"name":"A","quantity":1}]}"#).starts_with("items.0.unitPrice: ") && why_not(inv, r#"{"items":[{"name":"A","unitPrice":1}]}"#).starts_with("items.0.quantity: ")
+    assert why_not(inv, r#"{"invoiceDetails":{"billingDetails":[{"id":"v","role":"tax","type":"percentage","label":"VAT"}]}}"#).starts_with("invoiceDetails.billingDetails.0.value: ")
     // Clearing what can't be empty would bring back a value nobody chose.
-    for name in ["currency", "kind", "serialNumber", "theme", "duedate"] { assert why_not(inv, "{\"invoiceDetails\":{\"$name\":null}}")?.starts_with("invoiceDetails.$name: ") }
+    for name in ["currency", "kind", "serialNumber", "theme", "duedate"] { assert why_not(inv, "{\"invoiceDetails\":{\"$name\":null}}").starts_with("invoiceDetails.$name: ") }
     assert inv.patched(std.json.Value.parse(r#"{"metadata":null,"extensions":null,"companyDetails":{"address":null,"logo":null}}"#)?)?.extensions == NOTHING
-    assert !why_not(inv, r#"{"invoiceDetails":{"kind":"bill"}}"#)?.is_empty() && !why_not(inv, r#"{"items":"none"}"#)?.is_empty() && !why_not(inv, "[]")?.is_empty()
+    assert !why_not(inv, r#"{"invoiceDetails":{"kind":"bill"}}"#).is_empty() && !why_not(inv, r#"{"items":"none"}"#).is_empty() && !why_not(inv, "[]").is_empty()
 }

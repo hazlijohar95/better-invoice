@@ -2,8 +2,15 @@
 // or `system` for the device's own. The app changes it in its settings, and the blog has a switch.
 const device = matchMedia("(prefers-color-scheme: dark)")
 
+// What's shown in a browser that keeps nothing.
+let unkept = "light"
+
 function chosenTheme() {
-  return localStorage.getItem("theme") ?? "light"
+  try {
+    return localStorage.getItem("theme") ?? unkept
+  } catch {
+    return unkept
+  }
 }
 
 function showTheme() {
@@ -14,7 +21,10 @@ function showTheme() {
 }
 
 function setTheme(theme) {
-  localStorage.setItem("theme", theme)
+  unkept = theme
+  try {
+    localStorage.setItem("theme", theme)
+  } catch {}
   showTheme()
 }
 

@@ -48,7 +48,6 @@ fn App.fill_known(mut app: App, path: str) {
     let form = std.mem.take(mut app.editor.form) ?? { return }
     if path == "clientDetails.name" { form.fill_client(app.library) }
     if after(path, "items.") is .Some(rest) && row_of(rest) is .Some((i, name)) && name == "name" && i < form.lines.len() { form.fill_line(i, app.library) }
-    form.check()
     app.editor.form = .Some(move form)
 }
 
@@ -68,6 +67,7 @@ fn Form.fill_client(mut form: Form, lib: Library) {
         form.filled = known.name.clone()
     }
     form.invoice.client_details = move c
+    form.check()
 }
 
 fn Form.fill_line(mut form: Form, i: u64, lib: Library) {
@@ -92,6 +92,7 @@ fn Form.fill_line(mut form: Form, i: u64, lib: Library) {
     }
     form.invoice.items[i] = move item
     form.lines[i] = move line
+    form.check()
 }
 
 /// The names offered while a client's or an item's is typed.

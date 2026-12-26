@@ -1,6 +1,10 @@
 /// `grants` are what the packages behind our dependencies may use: http reads certificates and
 /// opens sockets, the database the tests use opens files.
+///
+/// `blood` gets the version in `toolchain` by itself. To change it, run `blood toolchain use X.Y.Z` and then
+/// `blood pkg update`, since Blood's own packages follow it.
 Workspace {
+    toolchain: "0.0.21"
     members: ["core", "bill", "liquid", "paper", "server", "edge", "site", "web"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

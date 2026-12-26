@@ -35,16 +35,30 @@ function open() {
   return opening
 }
 
-async function run(store, mode, work) {
+/**
+ * Does `work` in one transaction, all of it or none, and gives what the function it returns gives once
+ * everything is on disk. `refuse` calls it off, with a reason for the person.
+ */
+async function transact(stores, mode, work) {
   const db = await open()
   return new Promise((resolve, reject) => {
-    const change = db.transaction(store, mode)
-    const request = work(change.objectStore(store))
-    // Saved means the whole transaction is on disk, not just that the request was taken.
-    change.oncomplete = () => resolve(request.result)
-    change.onabort = change.onerror = () => reject(change.error ?? request.error)
+    const change = db.transaction(stores, mode)
+    let refusal
+    const result = work(change, (message, code) => {
+      refusal = Object.assign(new Error(message), { code })
+      change.abort()
+    })
+    change.oncomplete = () => resolve(result?.())
+    change.onabort = () => reject(refusal ?? change.error)
   })
 }
+
+/** One request to one store. */
+const run = (store, mode, work) =>
+  transact(store, mode, (change) => {
+    const request = work(change.objectStore(store))
+    return () => request.result
+  })
 
 export const all = async (store) => {
   const rows = await run(store, "readonly", (s) => s.getAll())
@@ -53,22 +67,17 @@ export const all = async (store) => {
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
-/** What every store holds, as it's stored, so that invoices the app can't read are there too. */
+/** What every store holds, with invoices the app can't read too. */
 export async function everything() {
   const [invoices, images, defaultDetails, documents, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_drafts"].map(all))
   return { invoices, images, defaultDetails, documents, drafts }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */
-async function onDocuments(work) {
-  const db = await open()
-  return new Promise((resolve, reject) => {
-    const change = db.transaction(["inv_documents", "inv_files", "inv_texts"], "readwrite")
+const onDocuments = (work) =>
+  transact(["inv_documents", "inv_files", "inv_texts"], "readwrite", (change) => {
     work(change.objectStore("inv_documents"), change.objectStore("inv_files"), change.objectStore("inv_texts"))
-    change.oncomplete = () => resolve()
-    change.onabort = () => reject(change.error)
   })
-}
 
 export const documentFile = (id) => run("inv_files", "readonly", (s) => s.get(id))
 
@@ -78,7 +87,7 @@ export const documentText = async (id) => (await run("inv_texts", "readonly", (s
 /** `text` is null when it couldn't be read. */
 export const putDocument = (document, file, text) =>
   onDocuments((documents, files, texts) => {
-    documents.put({ ...document, read: text !== null })
+    documents.put(document)
     files.put(file)
     if (text !== null) texts.put({ id: document.id, text })
   })
@@ -108,10 +117,8 @@ export async function changeDocuments(ids, change, text) {
 }
 
 /** The ids of the documents that have all of the words in one of `searches`, as `invoice.search_words` gives them. */
-export async function findDocuments(searches) {
-  const db = await open()
-  return new Promise((resolve, reject) => {
-    const look = db.transaction(["inv_documents", "inv_texts"], "readonly")
+export const findDocuments = (searches) =>
+  transact(["inv_documents", "inv_texts"], "readonly", (look) => {
     const found = []
     // One at a time, since all the texts together may be large.
     look.objectStore("inv_documents").openCursor().onsuccess = ({ target: { result: at } }) => {
@@ -123,19 +130,14 @@ export async function findDocuments(searches) {
       }
       at.continue()
     }
-    look.oncomplete = () => resolve(found)
-    look.onabort = () => reject(look.error)
+    return () => found
   })
-}
 
 /** Empties every store in one transaction, so that a failure leaves everything as it was. */
 export async function clear() {
-  const db = await open()
-  return new Promise((resolve, reject) => {
-    const change = db.transaction(db.objectStoreNames, "readwrite")
-    for (const name of db.objectStoreNames) change.objectStore(name).clear()
-    change.oncomplete = () => resolve("")
-    change.onabort = () => reject(change.error)
+  const stores = (await open()).objectStoreNames
+  await transact(stores, "readwrite", (change) => {
+    for (const name of stores) change.objectStore(name).clear()
   })
 }
 
@@ -143,20 +145,11 @@ export async function clear() {
  * Stores an invoice, unless the one it replaces has been changed since revision `from`. Looking and
  * storing are one transaction, so another tab can't come in between. Without `from` it always does.
  */
-export async function save(store, { from, record }) {
-  const db = await open()
-  return new Promise((resolve, reject) => {
-    const change = db.transaction(store, "readwrite")
+export const save = (store, { from, record }) =>
+  transact(store, "readwrite", (change, refuse) => {
     const invoices = change.objectStore(store)
-    let refusal
     let stored
-    const refuse = (message, code) => {
-      refusal = Object.assign(new Error(message), { code })
-      change.abort()
-    }
-    const look = invoices.get(record.id)
-    look.onsuccess = () => {
-      const found = look.result
+    invoices.get(record.id).onsuccess = ({ target: { result: found } }) => {
       if (from != null && !found) return refuse("It's no longer in this browser.", "gone")
       // The save itself may be there already, when it's tried again.
       if (from != null && ![from, record.revision].includes(found.revision ?? "")) {
@@ -166,32 +159,22 @@ export async function save(store, { from, record }) {
       stored = found ? { ...record, events: eventsOf(found) } : record
       invoices.put(stored)
     }
-    change.oncomplete = () => resolve(stored)
-    change.onabort = () => reject(refusal ?? change.error)
+    return () => stored
   })
-}
 
 /** Adds an event to an invoice, unless it's there already, or takes one back. */
-export async function changeEvents(store, { id, add, remove }) {
-  const db = await open()
-  return new Promise((resolve, reject) => {
-    const change = db.transaction(store, "readwrite")
+export const changeEvents = (store, { id, add, remove }) =>
+  transact(store, "readwrite", (change, refuse) => {
     const invoices = change.objectStore(store)
     let now
-    let refusal
     invoices.get(id).onsuccess = ({ target: { result: found } }) => {
-      if (!found) {
-        refusal = Object.assign(new Error("It's no longer in this browser."), { code: "gone" })
-        return change.abort()
-      }
+      if (!found) return refuse("It's no longer in this browser.", "gone")
       const events = eventsOf(found).filter((e) => e.id !== (add ? add.id : remove))
       now = { ...found, events: add ? [...events, add] : events }
       invoices.put(now)
     }
-    change.oncomplete = () => resolve(now)
-    change.onabort = () => reject(refusal ?? change.error)
+    return () => now
   })
-}
 
 /** What happened to an invoice. Earlier versions kept a status and a time of payment instead. */
 function eventsOf(r) {

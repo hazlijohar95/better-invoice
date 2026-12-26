@@ -1138,6 +1138,32 @@ test "chosen documents get a type together, and an open one leads to its neighbo
     assert app.view().contains("data-step=\"previous\"") && !app.view().contains("data-step=\"next\"")
 }
 
+test "a chosen document that a change hides isn't chosen any more" {
+    let app = with_papers("/vault")
+    app.vault.filter.categories = ["invoice"]
+    tell(mut app, "vault.pick", "server/a", "on")
+    assert app.vault.chosen.len() == 1
+    tell(mut app, "vault.type", "", "receipt")
+    assert asked(app, "docs.edit") is .Some(_) && app.vault.chosen.is_empty()
+}
+
+test "a list that was on its way doesn't undo a change" {
+    let app = with_papers("/vault")
+    app.load_papers()
+    tell(mut app, "vault.pick", "server/a", "on")
+    tell(mut app, "vault.type", "", "receipt")
+    let edit = asked(app, "docs.edit") ?? { return assert false }
+    assert asked(app, "docs.list") is .None
+    tell(mut app, "papers", "server/2", "[${paper("server", "a", "Zed invoice.pdf", ",\"format\":\"pdf\",\"category\":\"invoice\"")}]")
+    assert app.library.papers.server[0].category == "receipt"
+    tell(mut app, edit.then, edit.tag, "[]")
+    assert asked(app, "docs.list") is .Some(_)
+}
+
+test "initials are whole letters" {
+    assert initials("Éva  Nagy Kis", "") == "ÉN" && initials("", "ada@example.com") == "A"
+}
+
 test "the search finds screens, invoices and documents, and the arrow keys go round" {
     let app = with_papers("/dashboard")
     tell(mut app, "search", "", "")

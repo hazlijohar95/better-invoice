@@ -269,10 +269,7 @@ test("payments are added once and taken back in Postgres", async () => {
   await db.query("INSERT INTO invoices(id, user_id, document, revision, created_at, updated_at) VALUES('a', 'ada', $1, 'r', 1, 1)", [
     JSON.stringify({ companyDetails: { name: "Acme" }, clientDetails: { name: "One" }, invoiceDetails: {}, items: [], metadata: {} }),
   ])
-  const send = async (method, path, body) => {
-    const headers = { Cookie: "invoicely_session=ada", "Content-Type": "application/json" }
-    return (await worker.dispatchFetch(`${SITE}/api/invoices${path}`, { method, headers, body: body && JSON.stringify(body) })).json()
-  }
+  const send = async (method, path, body) => (await api("ada", method, `/invoices${path}`, body)).json()
   const first = { id: "p1", type: "paid", day: "2026-12-20", amount: "0.4", note: "Cash" }
   loseAnswerTo = "INSERT INTO events"
   await send("POST", "/a/events", first)
@@ -291,7 +288,7 @@ test("payments are added once and taken back in Postgres", async () => {
 
 /** An API key of this person, made as they would, and a way to use it. */
 async function withKey(who, access) {
-  const made = await worker.dispatchFetch(`${SITE}/api/keys`, { method: "POST", headers: { Cookie: `invoicely_session=${who}`, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Shop", access }) })
+  const made = await api(who, "POST", "/keys", { name: "Shop", access })
   assert.equal(made.status, 201)
   const { key, secret } = await made.json()
   const use = (method, path, body, headers) =>
@@ -340,10 +337,9 @@ test("a key can only read, is counted by itself, and stops at once when it's del
   }
   assert.equal(last, 429)
   assert.equal((await other.use("GET", "/invoices")).status, 200)
-  const headers = { Cookie: "invoicely_session=ada" }
-  assert.equal((await worker.dispatchFetch(`${SITE}/api/invoices`, { headers })).status, 200)
+  assert.equal((await api("ada", "GET", "/invoices")).status, 200)
 
-  assert.equal((await worker.dispatchFetch(`${SITE}/api/keys/${other.key.id}`, { method: "DELETE", headers })).status, 204)
+  assert.equal((await api("ada", "DELETE", `/keys/${other.key.id}`)).status, 204)
   assert.equal((await other.use("GET", "/invoices")).status, 401)
   assert.equal((await db.query("SELECT id FROM api_keys")).rows[0].id, key.id)
 })

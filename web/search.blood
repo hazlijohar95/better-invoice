@@ -25,26 +25,22 @@ fn App.hits(app: App) -> Vec<Hit> {
             if section != Section.General && has_all("settings $name", words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: "Settings", address: address.clone() }) }
         }
     }
-    let rows = app.library.records()
-    rows.sort_by { a, b => in_order(b.created_at, a.created_at) }
     let count: u64 = 0
-    for r in rows {
+    for r in app.library.latest() {
         if count == HITS { break }
         let client = r.invoice_fields.client_details.name.clone()
         if !has_all("${r.invoice_fields.number()} $client ${state_of(r, app.today).name()}", words) { continue }
-        out.push(Hit { group: "Invoices", picture: "receipt", name: r.invoice_fields.number(), detail: move client, address: "/edit/${r.storage.name()}/${r.id}" })
+        out.push(Hit { group: "Invoices", picture: "receipt", name: r.invoice_fields.number(), detail: move client, address: "/edit/${record_place(r).key()}" })
         count += 1
     }
     // The vault has a search of its own, so its documents only show up once they're looked for.
     if words.is_empty() { return out }
     count = 0
-    for storage in [invoice.Storage.Server, invoice.Storage.Local] {
-        for d in app.library.papers.rows(storage) {
-            if count == HITS { break }
-            if !has_words(d, words) { continue }
-            out.push(Hit { group: "Documents", picture: "file", name: d.name(), detail: d.party.clone(), address: "/vault/file/${paper_place(d).key()}" })
-            count += 1
-        }
+    for d in app.library.papers.all() {
+        if count == HITS { break }
+        if !has_words(d, words) { continue }
+        out.push(Hit { group: "Documents", picture: "file", name: d.name(), detail: d.party.clone(), address: "/vault/file/${paper_place(d).key()}" })
+        count += 1
     }
     out
 }

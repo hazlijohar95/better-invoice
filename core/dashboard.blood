@@ -46,9 +46,11 @@ pub struct CurrencyFigures {
 /// Both lists as one, without copying the invoices. An invoice in both is the server's.
 pub fn merge_records(local: [Record], server: [Record]) -> Vec<view Record> {
     let out: Vec<view Record> = []
+    let synced: Set<str> = Set.new<str>()
+    for r in server { synced.insert(r.id.clone()) }
     for r in local {
         let one: view Record = r
-        if !std.slice.any(server, { s => s.id == r.id }) { out.push(one) }
+        if !synced.contains(r.id) { out.push(one) }
     }
     for r in server {
         let one: view Record = r
@@ -58,11 +60,7 @@ pub fn merge_records(local: [Record], server: [Record]) -> Vec<view Record> {
 }
 
 fn squeeze(text: str) -> str {
-    let words: Vec<str> = []
-    for w in text.replace("\n", " ").replace("\t", " ").split(" ") {
-        if !w.is_empty() { words.push(std.text.lower(w)) }
-    }
-    std.text.join(words, " ")
+    std.text.join(std.text.split_whitespace(std.text.lower(text)), " ")
 }
 
 /// The `count` months ending with the one `today` is in, oldest first, as `YYYY-MM`.

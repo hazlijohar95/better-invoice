@@ -130,15 +130,13 @@ fn App.add_event(mut app: App, entry: Entry) {
     if !entry.issues(app.today, app.point).is_empty() || app.library.find(entry.place) is .None { return }
     let event = invoice.Event { id: entry.id.clone(), act: entry.act, day: entry.day.clone(), note: entry.note.trim() }
     if entry.act.has_amount() { event.amount = invoice.read_number(entry.amount, app.point) }
-    app.prompt.busy = true
-    app.commands.push(save_event(entry.place, event).then("confirmed", "event"))
+    app.wait_for(save_event(entry.place, event).then("confirmed", "event"))
 }
 
 fn App.remove_event(mut app: App, id: str) {
     let place = match app.prompt.dialog { .Events(e) => e.place.clone(), _ => { return } }
     if app.prompt.busy { return }
-    app.prompt.busy = true
-    app.commands.push(delete_event(place, id).then("confirmed", "unevent ${place.key()}"))
+    app.wait_for(delete_event(place, id).then("confirmed", "unevent ${place.key()}"))
 }
 
 fn App.events_dialog(app: App, entry: Entry) -> str {

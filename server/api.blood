@@ -160,7 +160,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, We
         http.Answered { answer } => answer
         std.os.Errno { .. } => {
             std.sys.Stdio.eprintln("no random numbers from the system")
-            refuse(500, "Error Occured!")
+            refuse(500, "Error Occurred!")
         }
         e => {
             std.sys.Stdio.eprintln("database: $e")
@@ -199,11 +199,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             }
             // Someone who isn't logged in is told so, but a key that finds nobody is wrong.
             if req.bearer() is .Some(_) { need_user(user)? }
-            let account: Option<invoice.Account> = match user {
-                .Some(u) => .Some(u.account())
-                .None => .None
-            }
-            json(200, invoice.Me { user: move account, can_sign_in: config.can_sign_in() })
+            json(200, invoice.Me { user: (move user).map({ move u => u.account() }), can_sign_in: config.can_sign_in() })
         }
         .SetSyncs => {
             let who = caller(req)?
@@ -212,19 +208,13 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         }
         .DeleteAccount => {
             let gone = delete_account(caller(req)?)?
-            let owner = if gone.user is .Some(u) { u.id.clone() } else { "" }
+            let owner = gone.owner()
             let ids = gone.known()?
             drop_files(owner, ids)
             signed_out(config)
         }
-        .Everything => {
-            let found = everything(caller(req)?)?.known()?
-            json(200, found)
-        }
-        .Keys => {
-            let found = list_keys(caller(req)?)?.known()?
-            json(200, found)
-        }
+        .Everything => json(200, everything(caller(req)?)?.known()?)
+        .Keys => json(200, list_keys(caller(req)?)?.known()?)
         .AddKey => {
             let who = caller(req)?
             let body = req.json<invoice.NewKey>()?
@@ -232,14 +222,8 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             if !wrong.is_empty() { return refuse(422, wrong) }
             if add_key(who, body)?.known()? is .Some(made) { json(201, made) } else { refuse(403, TOO_MANY_KEYS) }
         }
-        .DeleteKey => {
-            let found = delete_key(caller(req)?, id)?.known()?
-            if found { http.Response.no_content() } else { refuse(404, "API key not found.") }
-        }
-        .Webhooks => {
-            let found = list_webhooks(caller(req)?)?.known()?
-            json(200, found)
-        }
+        .DeleteKey => deleted(delete_key(caller(req)?, id)?.known()?, "API key not found.")
+        .Webhooks => json(200, list_webhooks(caller(req)?)?.known()?)
         .AddWebhook => {
             let who = caller(req)?
             let body = req.json<invoice.NewWebhook>()?
@@ -250,10 +234,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .RetryWebhook => {
             if retry_webhook(caller(req)?, id)?.known()? is .Some(hook) { json(200, hook) } else { refuse(404, NO_WEBHOOK) }
         }
-        .DeleteWebhook => {
-            let found = delete_webhook(caller(req)?, id)?.known()?
-            if found { http.Response.no_content() } else { refuse(404, NO_WEBHOOK) }
-        }
+        .DeleteWebhook => deleted(delete_webhook(caller(req)?, id)?.known()?, NO_WEBHOOK)
         .Changes => {
             let who = caller(req)?
             let from = query_value(req, "after")
@@ -274,10 +255,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .EditInvoice => change_invoice(caller(req)?, id, req.json<invoice.Edited>()?, today)?
         .AddEvent => note_event(caller(req)?, id, req.json<invoice.Event>()?, today)?
         .RemoveEvent => take_back_event(caller(req)?, id, req.param(1) ?? "", today)?
-        .DeleteInvoice => {
-            let found = delete_invoice(caller(req)?, id)?.known()?
-            if found { http.Response.no_content() } else { refuse(404, NO_INVOICE) }
-        }
+        .DeleteInvoice => deleted(delete_invoice(caller(req)?, id)?.known()?, NO_INVOICE)
         .Share | .Unshare => {
             let found = set_link(caller(req)?, id, entry.route is .Share)?.known()?
             if found is .Some(row) { saved(200, row, today) } else { refuse(404, NO_INVOICE) }
@@ -286,20 +264,13 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let .Some(row) = find_shared(id)? else { return refuse(404, NO_LINK) }
             if row.row.record(row.events) is .Some(r) { json(200, Shown.new(r.clone().for_others(), today)) } else { refuse(404, NO_LINK) }
         }
-        .Images => {
-            let found = list_images(caller(req)?)?.known()?
-            json(200, found)
-        }
+        .Images => json(200, list_images(caller(req)?)?.known()?)
         .AddImage => {
             let who = caller(req)?
             let body = req.json<invoice.NewImage>()?
             let .Some(kind) = invoice.ImageKind.parse(body.kind) else { return refuse(422, "An image is a logo or a signature.") }
             need_image(kind, body.url)?
-            let found = add_image(who, body.kind, body.url)?.allowed()?
-            match found {
-                .Some(made) => json(201, invoice.Made { id: made.clone() })
-                .None => refuse(403, TOO_MANY_IMAGES)
-            }
+            if add_image(who, body.kind, body.url)?.allowed()? is .Some(made) { json(201, invoice.Made { id: made.clone() }) } else { refuse(403, TOO_MANY_IMAGES) }
         }
         .Image => {
             let found = find_image(caller(req)?, id)?.known()?
@@ -314,14 +285,8 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let found = find_picture(caller(req)?, id)?.known()?
             if found is .Some(row) { json(200, row) } else { refuse(404, "Image not found.") }
         }
-        .DeleteImage => {
-            let found = delete_image(caller(req)?, id)?.known()?
-            if found { http.Response.no_content() } else { refuse(404, "Image not found.") }
-        }
-        .Documents => {
-            let found = list_documents(caller(req)?)?.known()?
-            json(200, found)
-        }
+        .DeleteImage => deleted(delete_image(caller(req)?, id)?.known()?, "Image not found.")
+        .Documents => json(200, list_documents(caller(req)?)?.known()?)
         .AddDocument => take_document(req)?
         .EditDocuments => change_documents(req)?
         .DeleteDocuments => remove_documents(req)?
@@ -343,10 +308,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let found = list_apps(caller(req)?)?.known()?
             json(200, invoice.ConnectedApps { address: config.tools(), apps: move found })
         }
-        .DisconnectApp => {
-            let found = disconnect_app(caller(req)?, id)?.known()?
-            if found { http.Response.no_content() } else { refuse(404, NO_APP) }
-        }
+        .DisconnectApp => deleted(disconnect_app(caller(req)?, id)?.known()?, NO_APP)
     }
 }
 
@@ -414,6 +376,9 @@ fn Shown.new(move record: invoice.Record, today: str) -> Shown {
 fn saved(status: u16, kept: Kept, today: str) -> http.Response needs { std.sys.Stdio } {
     if move kept.row.record(kept.events) is .Some(record) { json(status, Shown.new(record, today)) } else { refuse(500, UNREADABLE) }
 }
+
+/// The answer to deleting something, by whether it was there.
+fn deleted(found: bool, missing: str) -> http.Response { if found { http.Response.no_content() } else { refuse(404, missing) } }
 
 fn changed() -> http.Response {
     http.Response.error_json(409, invoice.CHANGED, "This invoice was changed somewhere else since you opened it.")

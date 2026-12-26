@@ -145,13 +145,18 @@ pub fn Font.even_digit(f: Font, glyph: u64) -> u64 {
             if u16_at(d, lookup) != 1 { continue }
             for s in 0..u16_at(d, lookup + 4) {
                 let table = lookup + u16_at(d, lookup + 6 + s * 2)
-                let .Some(at) = covered(d, table + u16_at(d, table + 2), glyph) else { continue }
-                let found = if u16_at(d, table) == 1 { (glyph + u16_at(d, table + 4)) & 0xffff } else { u16_at(d, table + 6 + at * 2) }
+                let found = swapped(d, table, glyph) ?? { continue }
                 if found < f.glyph_count { return found }
             }
         }
     }
     glyph
+}
+
+/// The glyph that a table of single swaps gives for this one, if it has one.
+fn swapped(d: [u8], table: u64, glyph: u64) -> Option<u64> {
+    let at = covered(d, table + u16_at(d, table + 2), glyph)?
+    .Some(if u16_at(d, table) == 1 { (glyph + u16_at(d, table + 4)) & 0xffff } else { u16_at(d, table + 6 + at * 2) })
 }
 
 /// A glyph's place in a coverage table: a list of glyphs, or of ranges of them.

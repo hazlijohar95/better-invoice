@@ -66,6 +66,25 @@ fn group(title: str, text: str, inner: str) -> str {
     "<section class=\"group\"><h2>$title</h2>${when(!text.is_empty(), "<p>$text</p>")}$inner</section>"
 }
 
+/// What an account has of something, such as `keys`, with a way to ask again when it couldn't be loaded.
+fn account_list(what: str, state: Load, rows: Vec<str>) -> str {
+    let inner = match state {
+        .Waiting => bones("Loading your $what")
+        .Failed => setting("Your $what couldn't be loaded", "The server didn't answer.", button("outline", "$what.load", "", "Retry"))
+        .Ready => std.text.join(rows, "")
+    }
+    when(!inner.is_empty(), group("Your $what", "", inner))
+}
+
+fn access_badge(access: invoice.Access) -> str { if access is .Write { badge("blue", "Read and write") } else { badge("gray", "Read only") } }
+
+/// Asks for all of these lists that are wanted now.
+fn App.load_settings(mut app: App) {
+    app.load_keys()
+    app.load_webhooks()
+    app.load_apps()
+}
+
 /// One setting: what it does on the left, and what changes it on the right.
 fn setting(title: str, text: str, control: str) -> str {
     "<div class=\"setting\"><div><strong>$title</strong><p>$text</p></div>$control</div>"
@@ -113,7 +132,7 @@ fn App.data_settings(app: App) -> str {
 }
 
 fn App.copy_setting(app: App, storage: invoice.Storage) -> str {
-    let control = "<button type=\"button\" class=\"button outline\" data-on=\"copy\" data-key=\"${storage.name()}\"${when(app.copying, " disabled")}>${icon(if app.copying { "loader-circle" } else { "file-download" })}Download</button>"
+    let control = busy_button("outline", "copy", storage.name(), app.copying, "file-download", "Download")
     setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included. Documents are only listed in it: download their files from the vault.", control)
 }
 
@@ -149,7 +168,7 @@ fn App.on_settings(mut app: App, e: Event) -> bool {
             app.commands.push(save_defaults(app.library.defaults).then("defaults.saved", ""))
         }
         "defaults.saved" => {
-            if e.ok { app.good("Default details saved", "These details will pre-fill your new invoices.") } else { app.bad("Caution! Error Occured!", e.value) }
+            if e.ok { app.good("Default details saved", "These details will pre-fill your new invoices.") } else { app.bad("Caution! Error Occurred!", e.value) }
         }
         _ => return false
     }
@@ -158,8 +177,7 @@ fn App.on_settings(mut app: App, e: Event) -> bool {
 
 /// Asks for everything in one place to be deleted. The answer is `confirmed`.
 fn App.erase(mut app: App, storage: invoice.Storage) {
-    app.prompt.busy = true
-    app.commands.push(erase(storage).then("confirmed", "erase ${storage.name()}"))
+    app.wait_for(erase(storage).then("confirmed", "erase ${storage.name()}"))
 }
 
 fn App.on_erased(mut app: App, storage: invoice.Storage) {

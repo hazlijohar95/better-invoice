@@ -1,7 +1,8 @@
 /// The pieces every screen is made of. Text that people wrote goes through `esc`.
 ///
 /// The page turns these attributes into events: `data-on` on a click, `data-input` on typing or
-/// choosing, `data-file` on picking a file, `data-submit` on a form.
+/// choosing, `data-commit` on leaving a field that changed, `data-file` and `data-files` on picking files,
+/// `data-submit` on a form.
 namespace web
 
 fn esc(text: str) -> str {
@@ -15,6 +16,11 @@ fn icon(name: str) -> str { "<svg class=\"icon\" aria-hidden=\"true\"><use href=
 /// `look` is any of the button classes: `secondary`, `outline`, `ghost`, `danger`, `xs`, `square`.
 fn button(look: str, event: str, key: str, inner: str) -> str {
     "<button type=\"button\" class=\"button $look\" data-on=\"$event\" data-key=\"${esc(key)}\">$inner</button>"
+}
+
+/// A button for something that takes a while: it turns, and can't be used again until that's done.
+fn busy_button(look: str, event: str, key: str, busy: bool, picture: str, label: str) -> str {
+    "<button type=\"button\" class=\"button $look\" data-on=\"$event\" data-key=\"${esc(key)}\"${when(busy, " disabled")}>${icon(if busy { "loader-circle" } else { picture })}$label</button>"
 }
 
 /// A button that is only an icon, with its name for people who can't see it.
