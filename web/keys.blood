@@ -14,9 +14,9 @@ pub struct Keys {
 
 const ACCESS: [(str, str); 2] = [("read", "Read only"), ("write", "Read and write")]
 
-/// Asks for the keys, on the screen that shows them.
+/// Asks for the keys, under Settings.
 fn App.load_keys(mut app: App) {
-    if app.route == Route.Settings(.Keys) && app.library.user is .Some(_) { app.commands.push(http("GET /api/keys", "").then("keys", "")) }
+    if app.wants(.Keys, app.keys.state) { app.commands.push(http("GET /api/keys", "").then("keys", "")) }
 }
 
 fn App.on_keys(mut app: App, e: Event) -> bool {

@@ -34,11 +34,13 @@ fn Section.path(s: Section) -> str {
 const THEMES: [(str, str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")]
 
 fn App.settings_view(app: App, section: Section) -> str {
-    let out = "<div class=\"settings\"><nav aria-label=\"Settings\">"
+    let at = SECTIONS.find_index({ s => s.0 == section }) ?? 0
+    // The mark behind the open one slides to the next, by its place in the list.
+    let out = "<div class=\"settings\"><nav aria-label=\"Settings\" style=\"--at:$at\">"
     for (each, address, picture, name) in SECTIONS {
         out.push("<a href=\"$address\"${when(each == section, " aria-current=\"page\"")}>${icon(picture)}$name</a>")
     }
-    out.push("</nav><div class=\"settings-body\">")
+    out.push("</nav><div class=\"settings-body\" data-id=\"${section.path()}\">")
     out.push(match section {
         .General => "${group("Appearance", "", app.theme_setting())}${group("Account", "", app.account_settings())}"
         .Details => app.details_settings()
@@ -50,6 +52,13 @@ fn App.settings_view(app: App, section: Section) -> str {
     })
     out.push("</div></div>")
     out
+}
+
+/// Whether a list under Settings is to be asked for: when it's on the screen, and once before that, so
+/// that it's there by the time someone goes to it.
+fn App.wants(app: App, section: Section, state: Load) -> bool {
+    let .Settings(open) = app.route else { return false }
+    app.library.user is .Some(_) && (open == section || state is .Waiting)
 }
 
 /// Settings that belong together, under one title.
