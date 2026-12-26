@@ -33,11 +33,10 @@ fn save_adjustment(who: Caller, id: str, move body: invoice.SaveAdjustment) -> h
         let was: Option<str> = .None
         if row is .Some(r) {
             let now = r.adjustment() ?? { return refuse(500, UNREADABLE_ADJUSTMENT) }
-            let again = given && now.revision == a.revision
-            if from is .Some(f) && f != now.revision && !again { return adjustment_changed() }
             a.created_at = now.created_at
             let same = invoice.Adjustment { updated_at: now.updated_at, ..a.clone() }
-            if again && same == now { return json(200, now) }
+            if given && same == now { return json(200, now) }
+            if from is .Some(f) && f != now.revision { return adjustment_changed() }
             was = .Some(r.document.clone())
         } else if from is .Some(_) {
             return refuse(404, NO_ADJUSTMENT)

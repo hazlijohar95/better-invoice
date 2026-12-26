@@ -202,6 +202,51 @@ test "this browser's expenses move to the account one by one, each once" {
     assert stuck.library.purchases.local.len() == 1 && stuck.library.purchases.moving.is_empty()
 }
 
+test "what's typed while an expense is saving still needs saving" {
+    let app = started("/expenses/new", false)
+    tell(mut app, "purchase.field", "vendor", "Acme")
+    tell(mut app, "purchase.field", "lines.0.amount", "10")
+    tell(mut app, "purchase.save", "", "")
+    let ask = asked(app, "db.save") ?? { return assert false }
+    let sent = sent_purchase(app)?.record
+    app.handle(Event { name: "purchase.field", key: "number", value: "A-7", id: "later", today: "2026-12-24" })
+    tell(mut app, ask.then, ask.tag, std.json.encode(sent))
+    assert asked(app, "go") is .None && app.buying.unsaved()
+    tell(mut app, "purchase.save", "", "")
+    let next = sent_purchase(app)?
+    assert next.from == .Some(sent.revision.clone()) && next.record.number == "A-7" && next.record.id == sent.id && next.record.events.len() == 1
+}
+
+test "an expense isn't changed while it moves, and goes on in the account" {
+    let app = bought("/expenses/local/a", true, [purchase("a", "Acme", "2026-12-01", "100"), purchase("b", "Best", "2026-12-02", "20")])
+    tell(mut app, "purchase.move", "", "")
+    for event in ["purchase.events", "purchase.delete"] {
+        tell(mut app, event, "local/a", "")
+        assert app.prompt.dialog is .None && asked(app, "toast") is .Some(_)
+    }
+    tell(mut app, "purchase.moved", "a", std.json.encode(invoice.Purchase { storage: .Server, ..purchase("a", "Acme", "2026-12-01", "100") }))
+    // Another tab deleted the next one meanwhile.
+    app.library.purchases.local.retain({ p => p.id != "b" })
+    tell(mut app, "purchase.cleared", "a", "")
+    assert (asked(app, "replace") ?? { return assert false }).key == "/expenses/server/a" && app.library.purchases.moving.is_empty()
+    assert app.buying.form is .Some(form) && form.purchase.storage is .Server
+
+    // Nothing moves before it's known what the account has.
+    let early = bought("/expenses", true, [purchase("a", "Acme", "2026-12-01", "100")])
+    early.library.purchases.server_state = .Waiting
+    tell(mut early, "purchase.move", "", "")
+    assert asked(early, "http") is .None
+}
+
+test "a receipt goes with the expense it was dropped on" {
+    let app = bought("/expenses/local/a", false, [purchase("a", "Acme", "2026-12-01", "100")])
+    tell(mut app, "vault.add", "", "[{\"id\":\"f\",\"name\":\"scan.pdf\",\"size\":10,\"hash\":\"h\"}]")
+    let sent = (asked(app, "docs.send") ?? { return assert false }).value.clone()
+    tell(mut app, "go", "/expenses/new", "")
+    tell(mut app, "vault.sent", "f", sent)
+    assert asked(app, "go") is .None && app.library.papers.local[0].invoice == "a"
+}
+
 test "a deleted expense lets go of its document" {
     let app = bought("/expenses/local/a", false, [purchase("a", "Acme", "2026-12-01", "100")])
     tell(mut app, "papers", "local", "[${receipt("d", ",\"invoice\":\"a\"")}]")

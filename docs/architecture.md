@@ -12,7 +12,7 @@ An invoice in the account can be shared: `/i/` and a random link show it to anyo
 
 ## Purchases
 
-What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether it came as a receipt or a bill. A receipt is one that's paid already, and a bill is one that isn't: which it is follows from its payments, as an invoice's state does, by the same `Terms` in `core/events.blood`. So nothing is entered twice. `/bills` lists what's still to be paid by when it's due, and `/expenses` shows where the money went. Its figures come from the books, so the two agree.
+What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether it came as a receipt or a bill. A receipt is one that's paid already, and a bill is one that isn't: which it is follows from its payments, as an invoice's state does, by the same `Terms` in `core/events.blood`. So nothing is entered twice. `/bills` lists what's still to be paid by when it's due, and `/expenses` shows where the money went. Its figures count each purchase in the month it was made, also after a month is closed: the books then keep what they said, and hold the change as a correction in a later month.
 
 A line's amount is what was paid, with every tax in it. The core doesn't know which taxes can be claimed back: that's for the owner to say, on each line, and what they say is left out of the expense. Categories are the owner's own words, with a list to start from.
 

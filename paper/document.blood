@@ -70,6 +70,7 @@ pub fn render(inv: invoice.Invoice, events: [invoice.Event], mut lib: Library) -
         b.draw(fit, sheet.pad + b.margin.left, y + b.margin.top, fit.height, lib, mut marks)
         y += fit.height + b.margin.down()
     }
+    if y > bottom + 0.01 { clipped = true }
 
     let heading = sheet.table_head.fit(inner, mut lib)
     let heading_room = sheet.table_head.margin.top + heading.height + sheet.table_gap
@@ -105,7 +106,8 @@ pub fn render(inv: invoice.Invoice, events: [invoice.Event], mut lib: Library) -
             if y + part.height > bottom + 0.01 { clipped = true }
         }
         if sheet.sinks && i + 1 == sheet.tail.len() { y = std.num.max(y, bottom - part.height) }
-        sheet.tail[i].draw(part, sheet.pad, y, part.height, lib, mut marks)
+        // In a part that's taller than the page, what goes at its bottom, such as the total, stays on the page.
+        sheet.tail[i].draw(part, sheet.pad, y, std.num.min(part.height, bottom - y), lib, mut marks)
         y += part.height
     }
     pages.push(Page { marks: move marks })
@@ -119,7 +121,7 @@ pub fn render(inv: invoice.Invoice, events: [invoice.Event], mut lib: Library) -
     }
     Document {
         pages: move pages
-        title: "${inv.invoice_details.kind.title()}-${inv.number()}"
+        title: inv.title()
         author: inv.company_details.name.clone()
         clipped
         undrawn: lib.undrawn.clone()
@@ -294,13 +296,16 @@ fn plain(x: decimal.Decimal) -> str { x.normalize().to_str() }
 /// The four cells of a table line: 60%, 10%, 15% and 15% wide.
 fn cells(move first: Box, qty: str, price: str, total: str, ink: Ink) -> Box {
     first.width = .Share(0.6)
-    let q = text(qty, Ink { align: .Center, ..ink })
-    q.width = .Share(0.1)
-    let p = text(price, Ink { align: .End, ..ink })
-    p.width = .Share(0.15)
-    let t = text(total, Ink { align: .End, ..ink })
-    t.width = .Share(0.15)
-    row([move first, move q, move p, move t], 0.0)
+    row([move first, number_cell(qty, 0.1, Ink { align: .Center, ..ink }), number_cell(price, 0.15, Ink { align: .End, ..ink }), number_cell(total, 0.15, Ink { align: .End, ..ink })], 0.0)
+}
+
+/// A number in a table, apart from the one before it.
+fn number_cell(value: str, share: f64, ink: Ink) -> Box {
+    let out = text(value, ink)
+    out.width = .Share(share)
+    out.pad.left = 4.0
+    out.one_line = true
+    out
 }
 
 fn line_total(item: invoice.Item, code: str) -> str {

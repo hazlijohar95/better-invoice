@@ -58,14 +58,17 @@ pub struct Event {
 pub const MAX_EVENTS: u64 = 500
 const MAX_NOTE: u64 = 500
 
-/// What's wrong with it, or "".
-pub fn Event.problem(e: Event, kind: Kind) -> str {
+/// Whether there's something left of an amount once it's rounded to what the currency can pay.
+pub fn is_payable(amount: decimal.Decimal, currency: str) -> bool { (payable(amount, currency) ?? amount).is_positive() }
+
+/// What's wrong with it, or "", for a document in this currency.
+pub fn Event.problem(e: Event, kind: Kind, currency: str) -> str {
     if !is_id(e.id) { return "An event needs an id of letters, digits, - and _." }
     if !e.act.suits(kind) { return "${if kind is .Invoice { "An" } else { "A" }} ${std.text.lower(kind.title())} can't be ${e.act.name()}." }
     if !e.day.is_empty() && !is_day(e.day) { return "Choose a day" }
     if e.amount is .Some(a) {
         if !e.act.has_amount() { return "Only a payment or a refund has an amount." }
-        if !a.is_positive() { return "Enter an amount above zero" }
+        if !is_payable(a, currency) { return "Enter an amount above zero" }
     }
     // Nobody sees these, and JSON takes six bytes for each.
     for c in e.note.chars() { if c < ' ' && !(c == '\n' || c == '\r' || c == '\t') { return "The note has a character that can't be shown" } }

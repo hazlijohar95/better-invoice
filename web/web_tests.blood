@@ -719,6 +719,22 @@ test "a picture that's gone by the time it's picked changes nothing" {
     assert asked(app, "image") is .None && app.prompt.dialog is .Pick(_)
 }
 
+test "default details count once they're saved" {
+    let app = started("/settings/details", false)
+    tell(mut app, "field", "defaults.companyDetails.name", "New Co")
+    assert app.view().contains("New Co") && app.library.defaults.company_details.name == "Acme"
+    tell(mut app, "defaults.save", "", "")
+    assert app.library.defaults.company_details.name == "New Co"
+}
+
+test "another account in another tab takes this one's off the screen" {
+    let app = started("/expenses", true)
+    tell(mut app, "account", "", "a@example.com")
+    assert app.library.user is .Some(_)
+    tell(mut app, "account", "", "b@example.com")
+    assert app.library.user is .None && app.library.me is .Waiting && asked(app, "http") is .Some(_)
+}
+
 test "every settings section has its own address" {
     for (section, address, _, name) in SECTIONS {
         let app = started(address, true)
@@ -908,6 +924,13 @@ test "a file is listed while it's sent, can be tried again, and lands once" {
     assert app.view().contains("Offline") && !app.vault.busy()
     tell(mut app, "vault.retry", "n1", "")
     assert asked(app, "docs.send") is .Some(_) && app.vault.busy()
+    // Dropping it again tries it again too.
+    let hashed = "[{\"id\":\"n5\",\"name\":\"Slow.pdf\",\"size\":9,\"hash\":\"h5\"}]"
+    tell(mut app, "vault.add", "", hashed)
+    refuse(mut app, "vault.sent", "n5", "Offline")
+    tell(mut app, "vault.add", "", hashed.replace("n5", "n6"))
+    assert app.vault.sending.len() == 2 && app.vault.sending[1].paper.id == "n6" && asked(app, "docs.send") is .Some(_)
+    tell(mut app, "vault.sent", "n6", paper("server", "n1", "Bill.pdf", ""))
     tell(mut app, "vault.sent", "n1", paper("server", "n1", "Bill.pdf", ""))
     tell(mut app, "vault.sent", "n1", paper("server", "n1", "Bill.pdf", ""))
     assert app.vault.sending.is_empty() && app.library.papers.server.len() == 3
@@ -1710,7 +1733,7 @@ test "a payment without a day gets one where it is" {
     let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid }, invoice.Event { id: "r", act: .Refunded }])])
     assert app.view().contains("A payment on ") && app.view().contains("Add the day")
     tell(mut app, "events", "local/1", "")
-    assert app.view().contains("data-input=\"event.date\" data-key=\"p\"")
+    assert app.view().contains("data-commit=\"event.date\" data-key=\"p\"")
     // The first digits of a year, and a day that's yet to come.
     for wrong in ["0202-10-06", "2026-12-25", ""] {
         tell(mut app, "event.date", "p", wrong)

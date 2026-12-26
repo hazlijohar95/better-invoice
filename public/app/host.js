@@ -187,6 +187,19 @@ async function loadFonts({ key }) {
   )
 }
 
+/** A chosen picture as a data URL. A photo is stored the way it's shown: a PDF doesn't know which way it was held. */
+async function pictureUrl(file) {
+  if (file.type !== "image/jpeg") return dataUrl(file)
+  const photo = await createImageBitmap(file)
+  const part = Math.min(1, 1600 / Math.max(photo.width, photo.height))
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.max(1, Math.round(photo.width * part))
+  canvas.height = Math.max(1, Math.round(photo.height * part))
+  canvas.getContext("2d").drawImage(photo, 0, 0, canvas.width, canvas.height)
+  photo.close()
+  return canvas.toDataURL("image/jpeg", 0.92)
+}
+
 function dataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -310,6 +323,11 @@ root.addEventListener("keydown", (e) => {
   else root.querySelector("[data-add-line]").click()
 })
 
+// Someone else may have logged in, or out, in another tab.
+addEventListener("storage", ({ key, newValue }) => {
+  if (key === "account") send("account", { value: newValue ?? "" })
+})
+
 // Text that's saved while it's being written: shortly after a pause, or on leaving the field.
 let writing
 
@@ -322,6 +340,11 @@ function commit() {
 }
 
 root.addEventListener("change", (e) => {
+  // A date is a change with each digit of it, such as the 1st on the way to the 15th.
+  if (writing?.field === e.target && e.target.type !== "date") commit()
+})
+
+root.addEventListener("focusout", (e) => {
   if (writing?.field === e.target) commit()
 })
 
@@ -354,7 +377,11 @@ root.addEventListener("change", async (e) => {
   e.target.value = ""
   // The app has its own, smaller limit. This one is only so that a huge file isn't read at all.
   if (file.size > 5_000_000) return send(name, { key, ok: false, value: "The file is too large." })
-  send(name, { key, value: await dataUrl(file) })
+  try {
+    send(name, { key, value: await pictureUrl(file) })
+  } catch {
+    send(name, { key, ok: false, value: "This file isn't a picture that can be read." })
+  }
 })
 
 // Dropping or pasting files, on any screen without an open dialog. A button that chooses files takes

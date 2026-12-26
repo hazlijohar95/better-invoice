@@ -348,7 +348,6 @@ tbody :is(td, th) { padding: 9px 12px; white-space: nowrap; }
 .palette-field { display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 18px; border-bottom-width: 1px; }
 .palette-field .icon { width: 18px; height: 18px; color: var(--muted-foreground); }
 .palette-field input { height: 100% !important; padding: 0 !important; border: 0 !important; background: none !important; box-shadow: none !important; font-size: 17px; outline: none; }
-.palette-field input::-webkit-search-cancel-button { display: none; }
 #hits { max-height: min(400px, 50vh); padding: 6px; overflow-y: auto; scroll-padding: 34px 6px 6px; }
 .hit-group { padding: 8px 12px 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .hit { display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 12px; border-radius: var(--radius-md); cursor: pointer; }
@@ -647,9 +646,9 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 .line { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; animation: appear 0.5s var(--out) backwards 0.2s; }
 .line polyline { fill: none; stroke: var(--collected); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .dot { position: absolute; width: 12px; height: 12px; translate: -50% 50%; border: 2px solid var(--background); border-radius: 50%; background: var(--collected); pointer-events: none; animation: appear 0.4s var(--out) backwards 0.25s; }
-.tip { visibility: hidden; opacity: 0; position: absolute; z-index: 2; top: 4px; left: calc(50% + 18px); width: max-content; padding: 9px 11px; border-radius: var(--radius); background: var(--popover); box-shadow: var(--floating); font-size: 12px; pointer-events: none; transition: opacity var(--quick), visibility var(--quick); }
-.month:nth-last-child(-n + 3) .tip { right: calc(50% + 18px); left: auto; }
-.month:is(:hover, :focus-visible) .tip { visibility: visible; opacity: 1; }
+.tip { display: none; position: absolute; z-index: 2; top: 4px; left: calc(50% + 18px); width: max-content; padding: 9px 11px; border-radius: var(--radius); background: var(--popover); box-shadow: var(--floating); font-size: 12px; pointer-events: none; animation: appear var(--quick); }
+.month:is(:nth-last-child(-n + 3), :nth-child(n + 7)) .tip { right: calc(50% + 18px); left: auto; }
+.month:is(:hover, :focus-visible) .tip { display: block; }
 .tip p { display: flex; align-items: center; gap: 6px; }
 .tip b { margin-left: auto; padding-left: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .quiet { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted-foreground); pointer-events: none; }
@@ -779,6 +778,8 @@ i.collected { width: 14px; height: 2px; border-radius: 1px; background: var(--co
 }
 
 @media (max-width: 800px) {
+  /* The further to the right, the more of it goes to the left, so that it's always inside the chart. */
+  .month:nth-child(n) .tip { right: auto; left: 50%; translate: var(--back); }
   .cards.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards.five .card { padding: 0; border: 0; }
   .went { grid-template-columns: minmax(0, 1fr); }

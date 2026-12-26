@@ -65,15 +65,14 @@ fn Adjustment.posted(a: Adjustment) -> Vec<Line> {
 /// What's on either side of it.
 pub fn Adjustment.size(a: Adjustment) -> decimal.Decimal {
     let out = decimal.Decimal.ZERO
-    for l in a.lines { if l.amount.is_positive() { out = out.saturating_add(l.amount) } }
+    for l in a.posted() { if l.amount.is_positive() { out = out.saturating_add(l.amount) } }
     out
 }
 
 pub fn Adjustment.issues(a: Adjustment) -> Vec<Issue> {
     let out: Vec<Issue> = []
     need(mut out, a.title, "title", "Enter what it's for")
-    need(mut out, a.currency, "currency", "Choose a currency")
-    require(mut out, a.currency.len() <= 10, "currency", "Write the currency as a code, such as USD")
+    check_currency(mut out, a.currency, "currency")
     require(mut out, is_day(a.date), "date", "Choose the date it counts from")
     if a.lines.is_empty() { out.push(Issue { path: "lines", message: "Enter the amounts", missing: true }) }
     if a.lines.len() > MAX_COSTS {

@@ -278,7 +278,7 @@ fn App.paper_details(app: App, d: invoice.Document) -> str {
     out.push(detail("Document Date", "<input type=\"date\" data-commit=\"vault.edit\" data-key=\"day\" value=\"${esc(d.day)}\">", suggestion("day", hints.day is .Some(_), day_text(hints.day.clone() ?? ""))))
     out.push(detail("From or To", "<input type=\"text\" maxlength=\"200\" data-commit=\"vault.edit\" data-key=\"party\" value=\"${esc(d.party)}\" placeholder=\"Who it's from or for\">", suggestion("party", hints.party is .Some(_), esc(hints.party.clone() ?? ""))))
     let total = paper_amount(invoice.Document { id: "", file_name: "", amount: hints.amount.clone() ?? "", currency: hints.currency.clone() ?? d.currency.clone() })
-    out.push(detail("Amount", "<span class=\"paper-amount\">${picker("vault.edit", "currency", "Currency", currencies)}<input type=\"text\" inputmode=\"decimal\" data-commit=\"vault.edit\" data-key=\"amount\" aria-label=\"Amount\" value=\"${esc(d.amount)}\" placeholder=\"0.00\"></span>", suggestion("amount", hints.amount is .Some(_), total)))
+    out.push(detail("Amount", "<span class=\"paper-amount\">${picker("vault.edit", "currency", "Currency", currencies)}<input type=\"text\" inputmode=\"decimal\" data-commit=\"vault.edit\" data-key=\"amount\" aria-label=\"Amount\" value=\"${if number_in(d.amount) is .Some(x) { invoice.write_number(x, app.point) } else { "" }}\" placeholder=\"0.00\"></span>", suggestion("amount", hints.amount is .Some(_), total)))
     out.push("<div class=\"detail field\"><span>Goes With</span>${app.paper_invoice(d)}</div>")
     if d.format is .Pdf && app.vault.opened.key == paper_place(d).key() && app.vault.opened.text is .Some(t) && t.is_empty() {
         out.push("<small>There's no text in this PDF. It may be a scan, so it's only found by what you write here.</small>")
@@ -352,7 +352,7 @@ fn App.attach_view(app: App, place: Place) -> str {
             count += 1
             if count > PAGE { continue }
         }
-        let mark = if match_found { badge("green", "Mentions this invoice") } else { when(!d.invoice.is_empty(), badge("yellow", "On another invoice")) }
+        let mark = if match_found { badge("green", "Mentions this invoice") } else { when(!d.invoice.is_empty(), badge("yellow", if app.library.purchases.by_id(d.invoice) is .Some(_) { "On an expense" } else { "On another invoice" })) }
         let row = "<li><button type=\"button\" data-on=\"vault.attach\" data-key=\"${esc(key)}\"><strong>${esc(d.name())}</strong><span>${paper_line(d)}</span>$mark</button></li>"
         if match_found { likely.push(row) } else { rest.push(row) }
     }

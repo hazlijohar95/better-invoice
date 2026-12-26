@@ -59,6 +59,8 @@ pub struct App {
     asks_star: bool = false
 
     library: Library = Library {}
+    /// The default details as they're typed, until they're saved.
+    details: Option<Defaults> = .None
     editor: Editor = Editor {}
     prompt: Prompt = Prompt {}
     buying: Buying = Buying {}
@@ -261,6 +263,17 @@ fn App.handle(mut app: App, e: Event) {
             app.keep_draft(e)
             if app.library.owned_drafts().is_empty() && app.may_leave() { app.sign_out() } else { app.prompt.dialog = .SignOut }
         }
+        // Another tab logged someone in or out.
+        "account" => {
+            if app.library.me is .Waiting || e.value == app.library.email() { return }
+            app.keep_draft(e)
+            // What's open may be the other account's.
+            if !app.library.email().is_empty() { app.go("/dashboard") }
+            app.forget_account()
+            app.library.me = .Waiting
+            app.load_account()
+            app.good("Your account changed in another tab", if e.value.is_empty() { "You're logged out here too." } else { "You're now logged in as ${e.value}." })
+        }
         "signed-out" => {
             if e.ok {
                 app.forget(.Server)
@@ -284,6 +297,7 @@ fn App.handle(mut app: App, e: Event) {
         }
         "me" => {
             app.load_settings()
+            if app.library.me is .Ready { app.tell_tabs(app.library.email()) }
         }
         // They name people that a document may be from.
         "local" | "server" | "defaults" | "purchases" => app.interpret()
@@ -293,6 +307,9 @@ fn App.handle(mut app: App, e: Event) {
     app.settle_purchase()
     app.settle_adjustment()
 }
+
+/// Has the other tabs know who's logged in here, "" for nobody.
+fn App.tell_tabs(mut app: App, email: str) { app.commands.push(Command { name: "remember", key: "account", value: email.clone() }) }
 
 fn App.sign_out(mut app: App) { app.commands.push(http("POST /api/auth/sign-out", "").then("signed-out", "")) }
 
@@ -314,13 +331,23 @@ fn App.filter_by(mut app: App, key: str, value: str) {
 /// Drops everything that came from one place, files on their way there included.
 fn App.forget(mut app: App, storage: invoice.Storage) {
     if storage is .Server { for id in app.library.owned_drafts() { app.library.drop_draft(id, mut app.commands) } }
-    app.library.forget(storage)
     if storage is .Server {
-        app.keys = Keys {}
-        app.webhooks = Webhooks {}
-        app.apps = Apps {}
+        app.tell_tabs("")
+        return app.forget_account()
     }
+    app.library.forget(storage)
+    app.details = .None
     app.vault.sending.retain({ s => s.paper.storage != storage })
+    app.vault.chosen = []
+}
+
+/// The same for what came from the account, whose drafts stay for when its owner is back.
+fn App.forget_account(mut app: App) {
+    app.library.forget(.Server)
+    app.keys = Keys {}
+    app.webhooks = Webhooks {}
+    app.apps = Apps {}
+    app.vault.sending.retain({ s => !(s.paper.storage is .Server) })
     app.vault.chosen = []
 }
 

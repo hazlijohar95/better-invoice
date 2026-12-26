@@ -88,8 +88,9 @@ test "an invoice that doesn't name its template keeps the one it was drawn in" {
 
 test "a file name can't hold a path" {
     let inv = Invoice.starter("2026-12-24")
+    assert inv.file_name("pdf") == "Invoice INV-0001.pdf"
     inv.invoice_details.prefix = "../a:"
-    assert inv.file_name("pdf") == "Invoice-..-a-0001.pdf"
+    assert inv.file_name("pdf") == "Invoice ..-a-0001.pdf"
 }
 
 test "the dashboard separates currencies and leaves refunds out of the amounts" {

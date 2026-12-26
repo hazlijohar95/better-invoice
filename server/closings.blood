@@ -27,6 +27,9 @@ fn list_closings(who: Caller) -> Asked<Vec<Option<invoice.Closing>>> needs { sql
 
 /// Closes the account's books up to a month. The same again, after an answer that got lost, changes nothing.
 fn close_months(who: Caller, through: str, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    // Nowhere is the day more than one ahead of UTC's.
+    let latest = std.time.format_date(std.time.utc(std.time.Timestamp { ns: (who.now + 86_400_000) * 1_000_000 }).date)
+    let today: str = if std.text.cmp(today, latest) is .Greater { latest } else { today.clone() }
     for _ in 0..TRIES {
         let facts = read_facts(who)?.allowed()?
         let closings = facts.closings() ?? { return refuse(422, INCOMPLETE) }

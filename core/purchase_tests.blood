@@ -17,6 +17,12 @@ test "a purchase says what it lacks, and is stored tidy" {
     assert wrong_with(bought([("Rent", "10", "0"), ("Rent", "-11", "0")], [])) == "lines"
     assert wrong_with(bought([("Rent", "79228162514264337593543950335", "0"), ("Rent", "79228162514264337593543950335", "0")], [])) == "lines"
     assert wrong_with(bought([("Rent", "10", "0")], [(.Voided, "2026-12-02", ""), (.Paid, "soon", "")])) == "events events"
+    // A payment that rounds to nothing, one that's there twice, a blank name and a currency that isn't a code.
+    assert wrong_with(bought([("Rent", "10", "0")], [(.Paid, "2026-12-02", "0.001")])) == "events"
+    let twice = bought([("Rent", "10", "0")], [(.Paid, "2026-12-02", "1"), (.Paid, "2026-12-02", "1")])
+    twice.events[1].id = "e0"
+    assert wrong_with(twice) == "events"
+    assert wrong_with(Purchase { vendor: " ", currency: "RM ₥", ..bought([("Rent", "10", "0")], []) }) == "vendor currency"
     let early = bought([("Rent", "10", "0")], [])
     early.due_date = .Some("2026-11-30")
     assert wrong_with(early) == "dueDate"

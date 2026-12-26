@@ -71,7 +71,9 @@ fn currency_in(lines: [str]) -> str {
         for word in std.text.split_whitespace(line) {
             let at: u64 = 0
             while at < word.len() && !is_digit(word.byte(at)) { at += 1 }
+            // What's before it in a file with commas isn't part of the mark.
             let mark = bare(word[..at])
+            for c in [",", "\"", ";", "|", ":"] { if (try std.text.rfind(mark, c)).ok() is .Some(end) { mark = mark[end + 1..].clone() } }
             for (each, code) in MARKS {
                 if each != mark { continue }
                 if !found.is_empty() && found != code { return "" }
@@ -114,15 +116,22 @@ fn money_of(word: str) -> Option<decimal.Decimal> {
     (try decimal.Decimal.parse("$whole.${text[point + 1..]}")).ok()
 }
 
-/// The last amount in `text`. None when it follows other digits, as in `1 234,56`.
+/// Whether an amount is less than zero, as `-5.00`, `5.00-` or `(5.00)`.
+fn is_negative(word: str) -> bool { word.contains("-") || word.contains("−") || (word.contains("(") && word.contains(")")) }
+
+/// The last amount in `text`. None when it's less than zero, or follows other digits, as in `RM1 234,56`.
 fn last_money(text: str) -> Option<decimal.Decimal> {
     let words = std.text.split_whitespace(text)
     let at = words.len()
     while at > 0 {
         at -= 1
         let found = money_of(words[at])
-        if found is .None { continue }
-        if at > 0 && words[at - 1].len() <= 3 && count_of(words[at - 1]) is .Some(_) { return .None }
+        if found is .None || words[at].contains("%") { continue }
+        if is_negative(words[at]) { return .None }
+        if at > 0 {
+            let before = std.text.trim_bytes(words[at - 1], { c => !is_digit(c) })
+            if before.len() <= 3 && words[at - 1].ends_with(before) && count_of(before) is .Some(_) { return .None }
+        }
         return found
     }
     .None
@@ -134,7 +143,7 @@ const TOTALS: [(str, i64); 12] = [
     ("amount payable", 2), ("total amount", 2), ("total paid", 2), ("amount paid", 2), ("total", 1), ("jumlah", 1),
 ]
 
-const NOT_TOTALS: [str; 13] = ["subtotal", "sub total", "sub-total", "excl", "before tax", "total tax", "total discount", "total qty", "total quantity", "total item", "total sst", "total gst", "total vat"]
+const NOT_TOTALS: [str; 17] = ["subtotal", "sub total", "sub-total", "excl", "before tax", "total tax", "total discount", "total qty", "total quantity", "total item", "total sst", "total gst", "total vat", "total service tax", "total service charge", "saving", "saved"]
 
 /// The total, and the currency it's marked with.
 fn total_in(lines: [str]) -> (str, str) {
@@ -220,16 +229,24 @@ fn dated(word: str) -> Option<Dated> {
     .None
 }
 
-fn dates_in(line: str) -> Vec<Dated> {
+/// The dates in a line, each with the words between it and the one before.
+fn dates_in(line: str) -> Vec<(Dated, str)> {
     let words: Vec<str> = []
     for word in std.text.split_whitespace(line.replace(",", " ")) { words.push(bare(word)) }
-    let out: Vec<Dated> = []
+    let out: Vec<(Dated, str)> = []
+    let from: u64 = 0
     for i in 0..words.len() {
-        if dated(words[i]) is .Some(d) { out.push(d) }
-        if i + 2 >= words.len() { continue }
-        let year = year_of(words[i + 2]) ?? { continue }
-        if date_of(words[i]) is .Some(date) && month_of(words[i + 1]) is .Some(month) { out.push(Dated { year, month, date, sure: true }) }
-        if month_of(words[i]) is .Some(month) && date_of(words[i + 1]) is .Some(date) { out.push(Dated { year, month, date, sure: true }) }
+        let found = dated(words[i])
+        let end = i + 1
+        if found is .None && i + 2 < words.len() && year_of(words[i + 2]) is .Some(year) {
+            end = i + 3
+            if date_of(words[i]) is .Some(date) && month_of(words[i + 1]) is .Some(month) { found = .Some(Dated { year, month, date, sure: true }) }
+            if month_of(words[i]) is .Some(month) && date_of(words[i + 1]) is .Some(date) { found = .Some(Dated { year, month, date, sure: true }) }
+        }
+        if found is .Some(d) {
+            out.push((d, std.text.join(words.slice(std.num.min(from, i), i), " ")))
+            from = end
+        }
     }
     out
 }
@@ -251,18 +268,20 @@ fn day_in(lines: [str], currency: str) -> str {
     let dated_before = true
     for i in 0..lines.len() {
         let dates = dates_in(lines[i])
-        for d in dates {
+        for (d, _) in dates {
             if d.sure { continue }
             if d.date > 12 { day_first = true }
             if d.month > 12 { month_first = true }
         }
-        if !dates.is_empty() {
-            let rank = date_rank(lines[i])
+        for k in 0..dates.len() {
+            let (d, before) = dates[k]
+            // Of two dates in a line, each has its own label before it.
+            let rank = date_rank(if dates.len() > 1 { before } else { lines[i] })
             // The label may stand above it.
-            if rank == 1 && !dated_before { rank = date_rank(lines[i - 1]) }
+            if k == 0 && rank == 1 && !dated_before { rank = date_rank(lines[i - 1]) }
             if rank > best {
                 best = rank
-                chosen = .Some(dates[0])
+                chosen = .Some(d)
             }
         }
         dated_before = !dates.is_empty()

@@ -33,15 +33,15 @@ But here's the problem: in the world of digital tools, invoicing shouldn't feel 
 
 Invoicely.gg was built with a radical mission: to provide a fast, secure, and private invoicing experience without the usual trade-offs. This isn't just another invoicing tool—it's a complete paradigm shift.
 
-Invoicely.gg is a fast, secure, and privacy-focused invoice generator built specifically for freelancers, developers, and small businesses who value their data. Everything runs directly in your browser with no accounts, no cloud storage, and no subscriptions. It's designed to simplify invoicing without compromising control.
+Invoicely.gg is a fast, secure, and privacy-focused invoice generator built specifically for freelancers, developers, and small businesses who value their data. Everything runs directly in your browser. An account is optional, and there are no subscriptions. It's designed to simplify invoicing without compromising control.
 
 ### The Privacy-First Difference
 
-With Invoicely.gg, you can create and customize professional invoices in just a few clicks. Personalize templates with your branding, add tax details, and export polished PDF invoices without needing an internet connection. **All data stays on your device, ensuring complete privacy and zero external storage.**
+With Invoicely.gg, you can create and customize professional invoices in just a few clicks. Personalize templates with your branding, add tax details, and export polished PDF invoices without needing an internet connection. **Your data stays on your device unless you sign in and turn on data sync.**
 
 What sets Invoicely.gg apart is its commitment to radical transparency. With open-source code available to the public, anyone can inspect, modify, or extend the platform to suit their workflow. No hidden systems, no feature walls, no surprises.
 
-Whether you're managing client billing, handling one-time payments, or sending recurring invoices, Invoicely.gg offers a clean and intuitive experience focused on three core principles: **privacy, reliability, and freedom.**
+Whether you're managing client billing, writing quotes, or keeping track of bills, Invoicely.gg offers a clean and intuitive experience focused on three core principles: **privacy, reliability, and freedom.**
 
 Your business deserves tools that respect your privacy. Start invoicing on your terms.
 
@@ -61,21 +61,21 @@ Add your logo, choose your currency, set tax rules, and tailor layouts to match 
 Download print-ready, client-ready PDF invoices instantly. Perfect formatting, every time.
 
 ### 🔒 Work Completely Offline
-All features work without an internet connection. Create invoices on flights, in coffee shops, or anywhere inspiration strikes.
+Once the page is open, you can write and download invoices without an internet connection. Create invoices on flights, in coffee shops, or anywhere inspiration strikes.
 
 ### 💾 Keep Data Where It Belongs—With You
-Everything runs locally with zero cloud syncing or server storage. Your financial data never leaves your device.
+Your invoices are kept in your browser. If you want them on every device, sign in and turn on data sync, and they're stored in your account.
 
 ### 🛡️ Protect Your Privacy Absolutely
-No accounts, no tracking, no data collection, no exceptions. Your information stays with you, period.
+No account needed and no ads. Visits to the site are counted, but not what's in your invoices.
 
 ## Why Privacy Matters More Than Ever
 
 **Here's a sobering reality**: data breaches in the financial services sector increased by 1,270% in the last decade. With growing concerns around data privacy, smart professionals are rethinking every tool in their digital arsenal.
 
-Invoicely.gg is designed with **zero tracking, zero data collection, and zero compromise**. Your business documents stay with you—not in some corporate cloud where they can be accessed, analyzed, or accidentally exposed.
+Invoicely.gg doesn't need your data to work. Without an account, your business documents stay with you—not in some corporate cloud where they can be accessed, analyzed, or accidentally exposed.
 
-Unlike traditional platforms that store your client information and financial data on their servers, Invoicely.gg operates entirely on your device. That means you retain 100% control over your data, 100% of the time.
+Unlike traditional platforms that store your client information and financial data on their servers, Invoicely.gg operates on your device unless you choose to sync. That means you retain 100% control over your data, 100% of the time.
 
 ### The Real Cost of Data Exposure
 
@@ -86,7 +86,7 @@ Consider what happens when your invoicing platform suffers a breach:
 - Regulatory compliance violations
 - Reputation damage that takes years to repair
 
-With Invoicely.gg, these risks simply don't exist because your data never leaves your control.
+Invoices that stay in your browser can't be part of a breach like that.
 
 ## Built in the Open, Free for Everyone
 
@@ -115,12 +115,11 @@ Transform your invoicing process today with Invoicely.gg. Create professional in
 **Here's your challenge**: Choose one privacy-first strategy from this article and implement it in your business this week. Whether it's switching to Invoicely.gg, auditing your current tools, or simply asking vendors about their data practices—take one concrete step toward better privacy.
 
 ### Your Next Steps:
-1. **[Start creating invoices now](https://invoicely.gg/create/invoice)** and experience privacy-first invoicing
+1. **[Start creating invoices now](/create/invoice)** and experience privacy-first invoicing
 2. **Audit your current tools**—what data are they collecting?
-3. **Share your experience**—comment below with which strategy you chose
 
 The future of business tools is privacy-first. The question isn't whether you'll make the switch—it's whether you'll lead the change or follow it.
 
-**What privacy-first strategy will you implement this week?** Share your commitment in the comments below, and let's build a more secure business ecosystem together.
+**What privacy-first strategy will you implement this week?**
 
 Happy (and private) invoicing! 

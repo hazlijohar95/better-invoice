@@ -321,14 +321,16 @@ fn App.on_confirmed(mut app: App, e: Event) {
         if parts[0] == "event" || parts[0] == "unevent" || parts[0] == "dated" || parts[0] == "share" || parts[0] == "unshare" { app.library.load_server(mut app.commands) }
         return
     }
-    app.prompt.dialog = .None
+    let noted = parts[0] == "event" || parts[0] == "unevent" || parts[0] == "dated"
+    let shown = app.shows_events()
+    if shown || !noted { app.prompt.dialog = .None }
     match parts[0] {
         "event" | "unevent" | "dated" => {
             if e.read<invoice.Record>() is .Some(r) {
                 app.library.show(r, mut app.commands)
                 app.good(if parts[0] == "unevent" { "Taken back" } else { "Added" }, "${r.invoice_fields.number()} is now ${state_of(r, app.today).name()}.")
             }
-            if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(INVOICES, place) }
+            if shown && parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(INVOICES, place) }
         }
         "share" | "unshare" => {
             if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }

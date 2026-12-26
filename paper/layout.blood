@@ -70,6 +70,8 @@ pub struct Box {
     pub radius: f64 = 0.0
     pub border: Edges = Edges {}
     pub border_color: u32 = 0
+    /// Text that's too wide is made smaller instead of being broken, as a number has to be.
+    pub one_line: bool = false
 }
 
 /// One thing to draw. `y` grows downwards from the top of the page.
@@ -164,8 +166,45 @@ fn break_lines(mut lib: Library, runs: [Run], max: f64) -> Vec<Line> {
     lines
 }
 
-/// The Korean syllable that two pieces make. Text from a Mac's file names comes in pieces.
+/// Accents that text may have as a character of their own, each with pairs of a letter and that letter with it.
+const ACCENTS: [(u32, str); 18] = [
+    (0x300, "AÀEÈIÌOÒUÙaàeèiìoòuùÜǛüǜNǸnǹĒḔēḕŌṐōṑWẀwẁÂẦâầĂẰăằÊỀêềÔỒôồƠỜơờƯỪưừYỲyỳ"),
+    (0x301, "AÁEÉIÍOÓUÚYÝaáeéiíoóuúyýCĆcćLĹlĺNŃnńRŔrŕSŚsśZŹzźÜǗüǘGǴgǵÅǺåǻÆǼæǽØǾøǿÇḈçḉĒḖēḗÏḮïḯKḰkḱMḾmḿÕṌõṍŌṒōṓPṔpṕŨṸũṹWẂwẃÂẤâấĂẮăắÊẾêếÔỐôốƠỚơớƯỨưứ"),
+    (0x302, "AÂEÊIÎOÔUÛaâeêiîoôuûCĈcĉGĜgĝHĤhĥJĴjĵSŜsŝWŴwŵYŶyŷZẐzẑẠẬạậẸỆẹệỌỘọộ"),
+    (0x303, "AÃNÑOÕaãnñoõIĨiĩUŨuũVṼvṽÂẪâẫĂẴăẵEẼeẽÊỄêễÔỖôỗƠỠơỡƯỮưữYỸyỹ"),
+    (0x304, "AĀaāEĒeēIĪiīOŌoōUŪuūÜǕüǖÄǞäǟȦǠȧǡÆǢæǣǪǬǫǭÖȪöȫÕȬõȭȮȰȯȱYȲyȳGḠgḡḶḸḷḹṚṜṛṝ"),
+    (0x306, "AĂaăEĔeĕGĞgğIĬiĭOŎoŏUŬuŭȨḜȩḝẠẶạặ"),
+    (0x307, "CĊcċEĖeėGĠgġIİZŻzżAȦaȧOȮoȯBḂbḃDḊdḋFḞfḟHḢhḣMṀmṁNṄnṅPṖpṗRṘrṙSṠsṡŚṤśṥŠṦšṧṢṨṣṩTṪtṫWẆwẇXẊxẋYẎyẏſẛ"),
+    (0x308, "AÄEËIÏOÖUÜaäeëiïoöuüyÿYŸHḦhḧÕṎõṏŪṺūṻWẄwẅXẌxẍtẗ"),
+    (0x309, "AẢaảÂẨâẩĂẲăẳEẺeẻÊỂêểIỈiỉOỎoỏÔỔôổƠỞơởUỦuủƯỬưửYỶyỷ"),
+    (0x30a, "AÅaåUŮuůwẘyẙ"),
+    (0x30b, "OŐoőUŰuű"),
+    (0x30c, "CČcčDĎdďEĚeěLĽlľNŇnňRŘrřSŠsšTŤtťZŽzžAǍaǎIǏiǐOǑoǒUǓuǔÜǙüǚGǦgǧKǨkǩƷǮʒǯjǰHȞhȟ"),
+    (0x31b, "OƠoơUƯuư"),
+    (0x323, "BḄbḅDḌdḍHḤhḥKḲkḳLḶlḷMṂmṃNṆnṇRṚrṛSṢsṣTṬtṭVṾvṿWẈwẉZẒzẓAẠaạEẸeẹIỊiịOỌoọƠỢơợUỤuụƯỰưựYỴyỵ"),
+    (0x326, "SȘsșTȚtț"),
+    (0x327, "CÇcçGĢgģKĶkķLĻlļNŅnņRŖrŗSŞsşTŢtţEȨeȩDḐdḑHḨhḩ"),
+    (0x328, "AĄaąEĘeęIĮiįUŲuųOǪoǫ"),
+    (0x331, "BḆbḇDḎdḏKḴkḵLḺlḻNṈnṉRṞrṟTṮtṯZẔzẕhẖ"),
+]
+
+/// The one character that two make: a letter and its accent, or two pieces of a Korean syllable. Text from
+/// a Mac's file names comes in pieces.
 fn composed(before: u32, c: u32) -> Option<u32> {
+    if c >= 0x300 && c <= 0x331 {
+        for (accent, pairs) in ACCENTS {
+            if accent != c { continue }
+            let last: u32 = 0
+            let whole = false
+            for raw in pairs.chars() {
+                let letter: u32 = raw
+                if whole && last == before { return .Some(letter) }
+                last = letter
+                whole = !whole
+            }
+        }
+        return .None
+    }
     if before >= 0x1100 && before <= 0x1112 && c >= 0x1161 && c <= 0x1175 { return .Some(0xac00 + ((before - 0x1100) * 21 + c - 0x1161) * 28) }
     if before >= 0xac00 && before <= 0xd7a3 && (before - 0xac00) % 28 == 0 && c >= 0x11a8 && c <= 0x11c2 { return .Some(before + c - 0x11a7) }
     .None
@@ -372,7 +411,15 @@ pub fn Box.fit(b: Box, width: f64, mut lib: Library) -> Fitted {
     let out = Fitted { width }
     match b.content {
         .Text(runs) => {
-            out.lines = break_lines(mut lib, runs, inner)
+            let wide = if b.one_line { b.natural_width(mut lib) - b.edges().across() } else { 0.0 }
+            if wide > inner {
+                // A little less, so that rounding doesn't break it after all.
+                let part = inner / wide * 0.999
+                let small: Vec<Run> = [Run { text: r.text.clone(), ink: Ink { size: r.ink.size * part, ..r.ink } } for r in runs]
+                out.lines = break_lines(mut lib, small, inner)
+            } else {
+                out.lines = break_lines(mut lib, runs, inner)
+            }
             for line in out.lines { out.height += line.height }
         }
         .Picture { h, .. } => { out.height = h }

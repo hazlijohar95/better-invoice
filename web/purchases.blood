@@ -62,7 +62,7 @@ pub struct Buying {
     pub paying: Vec<str> = []
 }
 
-fn Buying.unsaved(b: Buying) -> bool { if b.form is .Some(f) { f.changed && !f.saving } else { false } }
+fn Buying.unsaved(b: Buying) -> bool { if b.form is .Some(f) { f.changed } else { false } }
 
 /// The list that the open purchase was opened from, or belongs to.
 fn Buying.back(b: Buying) -> str { if b.later { "/bills" } else { "/expenses" } }
@@ -236,10 +236,16 @@ fn App.store_purchase(mut app: App, e: Event) {
     }
     form.tried = true
     let (p, issues) = app.written_purchase(form)
-    if issues.is_empty() {
+    if app.library.purchases.moving.contains(p.id) {
+        app.bad("Moving to your account", "Try again in a moment.")
+    } else if issues.is_empty() {
         form.saving = true
         p.updated_at = e.now
-        if form.saved is .None { p.created_at = e.now }
+        if form.saved is .None {
+            p.created_at = e.now
+            // Sync may have been turned on or off since it was opened.
+            p.storage = app.library.target()
+        }
         app.commands.push(save_kept(PURCHASES, p, form.from).then("purchase.saved", "${p.id} ${app.purchase_paper()}"))
     } else {
         app.bad("Not saved yet", issues[0].message)
@@ -258,6 +264,7 @@ fn App.on_purchase_saved(mut app: App, e: Event) {
         app.library.purchases.put(p, mut app.commands)
         if parts.len() == 2 { app.keep_with(parts[1], p) }
         app.good("Saved", "${purchase_name(p)}, ${invoice.format_money(p.currency, p.total() ?? decimal.Decimal.ZERO)}")
+        if mine && app.keep_writing(p) { return }
         if mine {
             let left = if (try p.standing(app.today)).ok() is .Some(s) { s.left.is_positive() } else { false }
             app.go(if left { "/bills" } else { "/expenses" })
@@ -276,6 +283,34 @@ fn App.on_purchase_saved(mut app: App, e: Event) {
     }
 }
 
+/// Keeps the open purchase open when something was typed since it was sent. `p` is what's stored now.
+fn App.keep_writing(mut app: App, p: invoice.Purchase) -> bool {
+    let form = std.mem.take(mut app.buying.form) ?? { return false }
+    let more = form.purchase.revision != p.revision
+    form.changed = more
+    form.saving = false
+    form.saved = .Some(place_in(p))
+    form.from = .Some(p.revision.clone())
+    form.purchase = invoice.Purchase { storage: p.storage, events: p.events.clone(), created_at: p.created_at, ..form.purchase.clone() }
+    app.buying.form = .Some(move form)
+    more
+}
+
+/// Goes on at the account's copy of the purchase that's open, once it's been moved there.
+fn App.follow_purchase(mut app: App, e: Event) {
+    let from = Place { storage: .Local, id: e.key.clone() }
+    if !(app.route is .Purchase(open) && open == from) || app.library.purchases.find(from) is .Some(_) { return }
+    let to = Place { storage: .Server, id: e.key.clone() }
+    if app.buying.form is .Some(form) {
+        let form = form.clone()
+        form.saved = .Some(to.clone())
+        form.purchase.storage = .Server
+        app.buying.form = .Some(move form)
+    }
+    app.commands.push(Command { name: "replace", key: "/expenses/${to.key()}" })
+    app.route = .Purchase(to)
+}
+
 /// Attaches a document to the purchase it was made from, and writes down what's known now and wasn't there.
 fn App.keep_with(mut app: App, key: str, p: invoice.Purchase) {
     let place = place_of(key) ?? { return }
@@ -290,6 +325,25 @@ fn App.keep_with(mut app: App, key: str, p: invoice.Purchase) {
         edit.currency = .Some(p.currency.clone())
     }
     app.change_papers([key.clone()], edit)
+}
+
+/// What a file that's dropped here is for: the open purchase, or "" for a new one.
+fn App.purchase_target(app: App) -> str { if app.buying.form is .Some(form) { form.purchase.id.clone() } else { "" } }
+
+/// Takes in a document that was brought for the purchase `target`, or for a new one when that's "". `false`
+/// when nobody is waiting for it any more.
+fn App.bring_to(mut app: App, target: str, key: str) -> bool {
+    if target == app.purchase_target() && app.route is .Bills | .Expenses | .NewPurchase | .Purchase(_) {
+        app.bring_paper(key)
+        return true
+    }
+    if app.library.purchases.by_id(target) is .Some(p) {
+        let p = p.to_owned()
+        app.keep_with(key, p)
+        app.good("Document added", "It goes with ${purchase_name(p)}.")
+        return true
+    }
+    false
 }
 
 /// Makes a purchase from a document, or keeps it with the one that's open.
@@ -346,7 +400,7 @@ fn App.on_noted(mut app: App, e: Event) {
     if p.storage is .Server && app.library.user is .None { return }
     app.library.purchases.put(p, mut app.commands)
     if (try p.standing(app.today)).ok() is .Some(s) { app.good(if parts[0] == "unevent" { "Taken back" } else { "Noted" }, "${purchase_name(p)} is now ${s.state.name()}.") }
-    if parts[0] == "pay" { return }
+    if parts[0] == "pay" || !app.shows_events() { return }
     app.prompt.dialog = .None
     if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.open_events(PURCHASES, place) }
 }
@@ -362,13 +416,13 @@ fn App.on_purchases(mut app: App, e: Event) {
         "purchase.saved" => app.on_purchase_saved(e)
         "purchase.pay" => {
             let place = place_of(e.key) ?? { return }
-            if app.buying.paying.contains(e.key) || app.library.purchases.find(place) is .None { return }
+            if app.is_moving(e.key) || app.buying.paying.contains(e.key) || app.library.purchases.find(place) is .None { return }
             app.buying.paying.push(e.key.clone())
             app.commands.push(save_event(PURCHASES, place, invoice.Event { id: e.id.clone(), act: .Paid, day: app.today.clone() }).then("purchase.noted", "pay ${e.key}"))
         }
-        "purchase.events" => { if place_of(e.key) is .Some(place) { app.open_events(PURCHASES, place) } }
+        "purchase.events" => { if !app.is_moving(e.key) && place_of(e.key) is .Some(place) { app.open_events(PURCHASES, place) } }
         "purchase.noted" => app.on_noted(e)
-        "purchase.delete" => { if place_of(e.key) is .Some(place) { app.prompt.dialog = .DropPurchase(place.clone()) } }
+        "purchase.delete" => { if !app.is_moving(e.key) && place_of(e.key) is .Some(place) { app.prompt.dialog = .DropPurchase(place.clone()) } }
         "purchase.deleted" => {
             app.prompt.busy = false
             if !e.ok { return app.bad("Could not delete the expense", e.value) }
@@ -384,7 +438,11 @@ fn App.on_purchases(mut app: App, e: Event) {
             }
         }
         "purchase.move" => { if app.library.syncs() { app.library.purchases.move_all(mut app.commands) } }
-        "purchase.moved" | "purchase.cleared" => app.library.purchases.on_moved(e, mut app.commands)
+        "purchase.moved" => app.library.purchases.on_moved(e, mut app.commands)
+        "purchase.cleared" => {
+            app.library.purchases.on_moved(e, mut app.commands)
+            app.follow_purchase(e)
+        }
         "purchase.category" => {
             app.buying.category = if app.buying.category == e.key { "" } else { e.key.clone() }
             app.buying.page = 0

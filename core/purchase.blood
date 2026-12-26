@@ -88,8 +88,7 @@ pub fn Purchase.total(p: Purchase) -> decimal.Decimal fails { std.Overflow } {
 pub fn Purchase.issues(p: Purchase) -> Vec<Issue> {
     let out: Vec<Issue> = []
     need(mut out, p.vendor, "vendor", "Enter who you bought it from")
-    need(mut out, p.currency, "currency", "Choose a currency")
-    require(mut out, p.currency.len() <= 10, "currency", "Write the currency as a code, such as USD")
+    check_currency(mut out, p.currency, "currency")
     require(mut out, is_day(p.date), "date", "Choose the date on it")
     if p.due_date is .Some(day) {
         require(mut out, is_day(day), "dueDate", "Choose the day it's due")
@@ -113,17 +112,19 @@ pub fn Purchase.issues(p: Purchase) -> Vec<Issue> {
         .Ok(total) => require(mut out, !total.is_negative(), "lines", "The total is below zero. Add money you got back as a refund on the purchase it's for")
     }
     if p.events.len() > MAX_EVENTS { out.push(Issue { path: "events", message: "A purchase can have $MAX_EVENTS payments at most" }) }
+    let ids: Set<str> = Set.new<str>()
     for e in p.events {
-        let wrong = payment_problem(e)
+        let wrong = payment_problem(e, p.currency)
         if !wrong.is_empty() { out.push(Issue { path: "events", message: move wrong }) }
+        require(mut out, ids.insert(e.id.clone()), "events", "Two payments have the same id")
     }
     out
 }
 
 /// What's wrong with a payment or a refund, or "". Nothing else happens to a purchase: one that's wrong is
 /// changed or deleted, since its number isn't ours.
-pub fn payment_problem(e: Event) -> str {
-    if e.act.has_amount() { e.problem(.Invoice) } else { "A purchase can only be paid or refunded." }
+pub fn payment_problem(e: Event, currency: str) -> str {
+    if e.act.has_amount() { e.problem(.Invoice, currency) } else { "A purchase can only be paid or refunded." }
 }
 
 /// Adds an event, or replaces the one with its id. `false` when there's no room for another.

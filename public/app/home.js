@@ -66,9 +66,11 @@ if ([...written].some((field) => field.value !== field.defaultValue)) fill()
 document.addEventListener("click", (e) => {
   const link = e.target instanceof Element && e.target.closest('a[href^="/create/invoice"]')
   if (!link || ![...written].some((field) => field.name !== "copy" && field.value !== field.defaultValue)) return
-  const lines = [0, 1, 2].map((i) => ({ name: written[`item${i}`].value, quantity: written[`quantity${i}`].value, price: written[`price${i}`].value }))
+  // What was added up here, so that the app comes to the same total.
+  const counted = (name) => String(numberIn(written[name]))
+  const lines = [0, 1, 2].map((i) => ({ name: written[`item${i}`].value, quantity: counted(`quantity${i}`), price: counted(`price${i}`) }))
   try {
-    localStorage.setItem("sample", JSON.stringify({ client: written.client.value, tax: written.tax.value, lines }))
+    localStorage.setItem("sample", JSON.stringify({ client: written.client.value, tax: counted("tax"), lines }))
     link.search = "?from=sample"
   } catch {}
 })

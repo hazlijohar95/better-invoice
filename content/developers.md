@@ -40,7 +40,7 @@ curl {origin}/api/invoices \
   }'
 ```
 
-Choose the `id` yourself, of up to 64 letters, digits, `-` and `_`. It only has to be unique in your account. Sending the same `id` and `revision` again stores the invoice once, so after an answer that got lost you can simply try again. Without an `id` you get a random one, and a retry is refused because the first try has the number.
+Choose the `id` yourself, of up to 64 letters, digits, `-` and `_`. It only has to be unique in your account. Sending the same `id` and `revision` again stores the invoice once, so after an answer that got lost you can simply try again. A client's name, a prefix, a serial number and a tax's label can be 500 bytes each. Without an `id` you get a random one, and a retry is refused because the first try has the number.
 
 - An invoice number, which is `prefix` and `serialNumber` together, can be used once per account.
 - `kind` in `invoiceDetails` is `invoice`, `quote` or `credit`.
@@ -67,7 +67,7 @@ Each comes with where it stands, so you never have to add it up:
 { "from": "1", "revision": "2", "invoiceFields": { } }
 ```
 
-`invoiceFields` is the whole invoice. `from` is the `revision` you read, and `revision` a new name for yours. If someone changed the invoice since, you get a `409` with the code `changed`: read it again and redo your change. Without `from` yours replaces whatever is there. The `kind` can't change: an invoice's number and payments belong to it.
+`invoiceFields` is the whole invoice. `from` is the `revision` you read, and `revision` a new name for yours, up to 64 letters, digits, `-` and `_`. If someone changed the invoice since, you get a `409` with the code `changed`: read it again and redo your change. Without `from` yours replaces whatever is there. The `kind` can't change: an invoice's number and payments belong to it.
 
 `DELETE /api/invoices/{id}` deletes it for good. To keep its number on record, void it instead.
 

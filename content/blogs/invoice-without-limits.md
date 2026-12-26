@@ -54,10 +54,10 @@ Whether you're a developer tailoring features, a business looking to self-host, 
 
 ## Unlimited Offline Functionality
 
-**Here's where Invoicely.gg truly breaks boundaries:** Since it works entirely offline, you can create, edit, and export invoices anytime, anywhere—whether you're on a flight, in a remote location, or simply prefer working without internet connectivity.
+**Here's where Invoicely.gg truly breaks boundaries:** Once the page is open, it works offline: you can create, edit, and export invoices anytime, anywhere—whether you're on a flight, in a remote location, or simply prefer working without internet connectivity.
 
 ### Complete Offline Independence
-- **No Internet Required:** Full functionality without any network connection
+- **No Internet Required:** Write and download invoices without a network connection, once the page is open
 - **Zero Installation:** Runs directly in your browser with no downloads
 - **No Updates Needed:** Always current without forced software updates
 - **Universal Compatibility:** Works on any device with a modern browser
@@ -114,7 +114,7 @@ Generate and download invoices instantly in multiple formats—no third-party to
 
 ### How Does Invoicely.gg Work?
 
-Invoicely.gg transforms your billing details into professional invoices instantly. Simply enter your company information, client data, and services provided. **No sign-ups, no cloud storage, no complications.** Download invoices as PDF or PNG, or self-host the open-source code for complete control over your invoicing infrastructure.
+Invoicely.gg transforms your billing details into professional invoices instantly. Simply enter your company information, client data, and services provided. **No sign-up needed.** Download invoices as PDF or PNG, or self-host the open-source code for complete control over your invoicing infrastructure.
 
 ### Can I Export My Invoices?
 
@@ -126,7 +126,7 @@ Invoicely.gg is a secure, browser-based tool specifically designed to create, cu
 
 ### How Secure Is My Data?
 
-**Absolutely secure!** Invoicely.gg runs entirely in your browser, which means your data never leaves your device. There's no cloud storage, no third-party servers, and no tracking systems. Your business information remains private and under your complete control.
+**Absolutely secure!** Invoicely.gg runs in your browser, and your data stays on your device unless you sign in and turn on data sync.
 
 ### Are There Really No Limitations?
 
@@ -159,12 +159,12 @@ Invoicely.gg is a secure, browser-based tool specifically designed to create, cu
 
 ### Take Control Today
 
-1. **[Start creating unlimited invoices](https://invoicely.gg/create/invoice)** without restrictions
+1. **[Start creating unlimited invoices](/create/invoice)** without restrictions
 2. **Experience offline functionality** by disconnecting your internet
 3. **Explore open-source transparency** by reviewing the codebase
 4. **Share your freedom** with other professionals ready to break platform limitations
 
-**Which limitation will you break first?** Comment below with your chosen action and join the growing community of professionals who've discovered what invoicing looks like without artificial boundaries.
+**Which limitation will you break first?** Choose one and join the growing community of professionals who've discovered what invoicing looks like without artificial boundaries.
 
 ## The Future Is Unlimited, Private, and Free
 
@@ -172,6 +172,6 @@ Invoicely.gg proves that professional invoicing doesn't require compromise. **No
 
 The question isn't whether unlimited invoicing is possible—Invoicely.gg proves it's already here. The question is: **will you continue accepting artificial limitations, or will you choose freedom?**
 
-**[Experience unlimited invoicing today](https://invoicely.gg/create/invoice)** and discover what your business can achieve when technology works for you, not against you.
+**[Experience unlimited invoicing today](/create/invoice)** and discover what your business can achieve when technology works for you, not against you.
 
 Happy (and unlimited) invoicing! 

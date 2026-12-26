@@ -51,7 +51,7 @@ Think about it - why should some company in Silicon Valley have access to your c
 - No data breaches affecting your business
 - No third parties analyzing your client relationships  
 - Complete privacy protection without paying extra
-- You can work offline anywhere, anytime
+- You can go on working offline once the page is open
 
 **The best part?** Since it's open-source, you can actually look at the code and see exactly how it works. No black boxes, no hidden tricks.
 
@@ -106,13 +106,13 @@ With Invoicely.gg, everything is about YOUR business:
 ## Real Questions, Honest Answers
 
 ### "How does it actually work?"
-Simple. Open your browser, go to Invoicely.gg, fill in your details, and download your invoice. No account setup, no cloud syncing, no complications.
+Simple. Open your browser, go to Invoicely.gg, fill in your details, and download your invoice. No account needed, no complications.
 
 ### "Can I export my invoices?"  
 Absolutely. Generate PDF or PNG files instantly, right in your browser. Your invoices, your files, stored wherever you want them.
 
 ### "Is my data really secure?"
-Yes, because it never leaves your device. There's no "cloud" to hack, no servers to breach. Your data is as secure as your own computer.
+It stays in your browser, so it's as secure as your own computer. Only if you sign in and turn on data sync is it stored in your account on our servers.
 
 ### "What's the catch?"
 There isn't one. It's open-source software built by people who got tired of being overcharged and surveilled by big platforms.
@@ -123,7 +123,7 @@ There isn't one. It's open-source software built by people who got tired of bein
 
 ### Ready to stop overpaying?
 
-1. **[Create your first free invoice](https://invoicely.gg/create/invoice)** (takes 2 minutes)
+1. **[Create your first free invoice](/create/invoice)** (takes 2 minutes)
 2. **Calculate how much you'll save** (probably $1,000+ per year)
 3. **Cancel your expensive subscription** (feel that weight lift off your shoulders)
 4. **Tell other business owners** (they'll thank you)
@@ -138,6 +138,6 @@ You have two choices:
 
 Thousands of smart business owners have already made the switch. **What are you waiting for?**
 
-**[Try Invoicely.gg today](https://invoicely.gg/create/invoice)** and see what invoicing feels like when it's built for you, not against you.
+**[Try Invoicely.gg today](/create/invoice)** and see what invoicing feels like when it's built for you, not against you.
 
 Happy invoicing! 
