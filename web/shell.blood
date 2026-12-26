@@ -11,7 +11,7 @@ const PLACES: [(str, str, str); 8] = [
     ("/books", "book", "Books"),
     ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
-    ("/create/invoice", "receipt", "Create Invoice"),
+    ("/create/invoice", "receipt", "Create invoice"),
 ]
 
 /// The entry in the sidebar that the open screen belongs to.
@@ -33,6 +33,10 @@ fn App.path(app: App) -> str {
 /// Where the open screen is, as an address.
 fn App.address(app: App) -> str {
     match app.route {
+        .Dashboard => app.dashboard_address()
+        .Invoices => app.filter.address()
+        .Expenses => app.expenses_address()
+        .Books => app.ledger_address()
         .Edit(place) => "/edit/${place.key()}"
         .Create => if app.start is .Draft(id) { "/create/invoice?draft=$id" } else { "/create/invoice" }
         .NewPurchase => app.buying.address()
@@ -48,32 +52,30 @@ fn App.address(app: App) -> str {
     }
 }
 
-fn App.heading(app: App) -> (str, str) {
-    let kind: str = if app.editor.form is .Some(form) { match form.invoice.invoice_details.kind { .Invoice => "Invoice", .Quote => "Quote", .Credit => "Credit Note" } } else { "Invoice" }
-    if app.route is .Edit(_) { return ("file-pen", "Edit $kind") }
-    if app.route is .Create { return ("receipt", "Create $kind") }
-    if app.route is .NewPurchase { return if app.buying.later { ("bill", "Add Bill") } else { ("wallet", "Add Expense") } }
-    if app.route is .Purchase(_) { return ("wallet", "Expense") }
-    if app.route is .NewAdjustment { return ("book", "Add Adjustment") }
-    if app.route is .Adjustment(_) { return ("book", "Adjustment") }
-    for (path, picture, name) in PLACES {
-        if path == app.path() { return (picture.clone(), name.clone()) }
+fn App.heading(app: App) -> str {
+    let kind: str = if app.editor.form is .Some(form) { match form.invoice.invoice_details.kind { .Invoice => "invoice", .Quote => "quote", .Credit => "credit note" } } else { "invoice" }
+    if app.route is .Edit(_) { return "Edit $kind" }
+    if app.route is .Create { return "Create $kind" }
+    if app.route is .NewPurchase { return if app.buying.later { "Add bill" } else { "Add expense" } }
+    if app.route is .Purchase(_) { return "Expense" }
+    if app.route is .NewAdjustment { return "Add adjustment" }
+    if app.route is .Adjustment(_) { return "Adjustment" }
+    for (path, _, name) in PLACES {
+        if path == app.path() { return name.clone() }
     }
-    ("triangle-alert", "Not found")
+    "Not found"
 }
 
 fn App.title(app: App) -> str {
     if app.route is .Shared(_) { return app.shared_title() }
     if app.route is .Connect { return app.connect_title() }
-    let (_, name) = app.heading()
-    "$name - Invoice by Better-Accountant"
+    "${app.heading()} - Invoice by Better-Accountant"
 }
 
 fn App.view(app: App) -> str {
     if app.route is .Shared(_) { return app.shared_view() }
     // A dialog can't be open here, but its messages can.
     if app.route is .Connect { return app.connect_view() }
-    let (picture, name) = app.heading()
     let main = match app.route {
         .Dashboard => app.dashboard_view()
         .Invoices => app.invoices_view()
@@ -86,9 +88,9 @@ fn App.view(app: App) -> str {
         .Paper(place) => app.paper_view(place)
         .Settings(section) => app.settings_view(section)
         .Create | .Edit(_) => app.editor_view()
-        .Shared(_) | .Connect | .Missing => empty("triangle-alert", "Page not found", "There is nothing at this address.", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
+        .Shared(_) | .Connect | .Missing => empty("Page not found", "", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
     }
-    "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${icon(picture)}$name</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
+    "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${app.heading()}</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
 }
 
 /// Names the open screen. Another screen gets a `main` of its own instead of a changed one, which is
@@ -142,9 +144,8 @@ fn App.bar_actions(app: App) -> str {
 }
 
 fn App.sidebar(app: App) -> str {
-    let out = "<aside class=\"sidebar\"><nav aria-label=\"Main\"><h2>Workspace</h2>"
+    let out = "<aside class=\"sidebar\"><nav aria-label=\"Main\">"
     for (path, picture, name) in PLACES {
-        if path == "/create/invoice" { out.push("<h2>Create</h2>") }
         out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name${when(path == "/bills", app.late_count())}</a>")
     }
     out.push("</nav><div class=\"sidebar-foot\">")
@@ -187,9 +188,9 @@ fn initials(name: str, email: str) -> str {
     std.text.upper(out)
 }
 
-fn App.modal(app: App, picture: str, title: str, text: str, body: str, foot: str) -> str {
+fn App.modal(app: App, title: str, text: str, body: str, foot: str) -> str {
     let close = when(!app.prompt.busy, icon_button("ghost", "close", "", "x", "Close"))
-    "<dialog class=\"modal\" data-modal aria-labelledby=\"modal-title\"><form data-submit=\"confirm\"><header>${icon(picture)}<div><h2 id=\"modal-title\">$title</h2><p>$text</p></div>$close</header><div class=\"modal-body\">$body</div>${when(!foot.is_empty(), "<footer>$foot</footer>")}</form></dialog>"
+    "<dialog class=\"modal\" data-modal aria-labelledby=\"modal-title\"><form data-submit=\"confirm\"><header><div><h2 id=\"modal-title\">$title</h2>${when(!text.is_empty(), "<p>$text</p>")}</div>$close</header><div class=\"modal-body\">$body</div>${when(!foot.is_empty(), "<footer>$foot</footer>")}</form></dialog>"
 }
 
 /// The buttons under a dialog that does something.
@@ -215,50 +216,50 @@ fn App.dialog_view(app: App) -> str {
                 for i in form.shown_issues() { body.push("<li><p>${esc(i.message)}</p><small>${esc(place_name(i.path))}</small></li>") }
             }
             body.push("</ul>")
-            app.modal("file-alert", "This invoice isn't finished", "Fill in or correct these first.", body, button("outline", "close", "", "Close"))
+            app.modal("This invoice isn't finished", "", body, button("outline", "close", "", "Close"))
         }
-        .Import => app.modal("inbox-arrow-down", "Import Invoice", "Click on an invoice to import the data", app.choose_invoice("import.pick"), "")
-        .Attach(place) => app.modal("vault", "Attach documents", "Click on each document that goes with this invoice", app.attach_view(place), "")
-        .Link => app.modal("versions", "Attach to an invoice", "Click on the invoice this document goes with", app.choose_invoice("vault.link"), "")
-        .Pick(kind) => app.modal("image-sparkle", "Select ${kind.name()}", "Select an image from your assets", app.pick_view(kind), "")
-        .Draw => app.modal("signature", "Draw your signature", "Sign in the box below", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.prompt.busy, " disabled")}>Save Signature</button>")
+        .Import => app.modal("Import from an invoice", "", app.choose_invoice("import.pick"), "")
+        .Attach(place) => app.modal("Attach documents", "", app.attach_view(place), "")
+        .Link => app.modal("Attach to an invoice", "", app.choose_invoice("vault.link"), "")
+        .Pick(kind) => app.modal("Choose a ${kind.name()}", "", app.pick_view(kind), "")
+        .Draw => app.modal("Draw your signature", "", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.prompt.busy, " disabled")}>Save signature</button>")
         .Events(entry) => app.events_dialog(entry)
         .Move(place) => {
             let (title, text) = app.move_advice()
-            app.modal("database", "Move to server", "Save this invoice to your account and remove it from this browser.", "${alert("", title, text)}${app.about(place)}", app.actions("", "Move to server", app.library.syncs()))
+            app.modal("Move to your account?", "", "${alert("", title, text)}${app.about(place)}", app.actions("", "Move to your account", app.library.syncs()))
         }
         .Delete(place) => {
             let from: str = if place.storage is .Server { "your account" } else { "this browser" }
-            app.modal("trash", "Delete Invoice", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "The invoice is removed from $from for good. You will not be able to recover it.")}${app.about(place)}", app.actions("danger", "Delete", true))
+            app.modal("Delete invoice?", "It's removed from $from for good.", app.about(place), app.actions("danger", "Delete invoice", true))
         }
-        .Conflict => app.modal("triangle-alert", "This was changed somewhere else", "Someone saved it in another tab or on another device since you opened it.", alert("warn", "Your changes aren't saved yet", "Replace the other version with yours, or open the latest one and lose the changes you made here."), "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
-        .DropAdjustment(place) => app.modal("trash", "Delete adjustment?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books. If its month is closed, that's posted as a correction.")}${app.about_adjustment(place)}", app.actions("danger", "Delete", true))
-        .DropPurchase(place) => app.modal("trash", "Delete expense?", "This action cannot be undone.", "${alert("bad", "Proceed with caution!", "It leaves your books, with its payments. A document that goes with it stays in the vault.")}${app.about_purchase(place)}", app.actions("danger", "Delete", true))
+        .Conflict => app.modal("This was changed somewhere else", "It was saved in another tab or on another device since you opened it. Replace that version with yours, or open it and lose the changes you made here.", "", "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
+        .DropAdjustment(place) => app.modal("Delete adjustment?", "It leaves your books for good. If its month is closed, that's posted as a correction.", app.about_adjustment(place), app.actions("danger", "Delete adjustment", true))
+        .DropPurchase(place) => app.modal("Delete expense?", "It leaves your books for good, with its payments. A document that goes with it stays in the vault.", app.about_purchase(place), app.actions("danger", "Delete expense", true))
         .Close(month) => app.close_dialog(month)
         .Reopen(month) => app.reopen_dialog(month)
-        .DropDraft(_) => app.modal("trash", "Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
+        .DropDraft(_) => app.modal("Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))
         .Share(place) => app.share_dialog(place)
         .DropKey(id) => app.drop_key_dialog(id)
         .DropApp(id) => app.drop_app_dialog(id)
         .DropWebhook(id) => app.drop_webhook_dialog(id)
         .SignOut => if app.library.owned_drafts().is_empty() {
-            app.modal("log-out", "Log out without saving?", "There are changes here that can't be kept as a draft.", "", app.actions("danger", "Log out", true))
+            app.modal("Log out without saving?", "There are changes here that can't be kept as a draft.", "", app.actions("danger", "Log out", true))
         } else {
-            app.modal("log-out", "Log out and delete your drafts?", "${plural(app.library.owned_drafts().len(), "invoice for your account isn't", "invoices for your account aren't")} saved yet.", alert("warn", "Drafts stay in this browser", "They're deleted when you log out, so that nobody else here can read them. Save them first to keep them."), app.actions("danger", "Log out", true))
+            app.modal("Log out and delete your drafts?", "${plural(app.library.owned_drafts().len(), "invoice for your account isn't", "invoices for your account aren't")} saved yet. Drafts are deleted when you log out, so that nobody else here can read them.", "", app.actions("danger", "Log out", true))
         }
-        .Leave(_) => app.modal("triangle-alert", "Leave without saving?", "The changes you made here aren't saved.", "", app.actions("danger", "Leave", true))
+        .Leave(_) => app.modal("Leave without saving?", "The changes you made here aren't saved.", "", app.actions("danger", "Leave", true))
         .Erase(storage, typed) => app.erase_dialog(storage, typed)
         .DropPapers(keys) => {
             let one = keys.len() == 1
-            app.modal("triangle-alert", if one { "Delete document?" } else { "Delete ${keys.len()} documents?" }, "This action cannot be undone.", app.doomed(keys), app.actions("danger", "Delete", true))
+            app.modal(if one { "Delete document?" } else { "Delete ${keys.len()} documents?" }, "This can't be undone.", app.doomed(keys), app.actions("danger", if one { "Delete document" } else { "Delete documents" }, true))
         }
-        .DropPicture(_) => app.modal("trash", "Delete Image", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete", true))
+        .DropPicture(_) => app.modal("Delete image?", "Invoices that already use it keep their copy.", "", app.actions("danger", "Delete image", true))
     }
 }
 
 fn App.move_advice(app: App) -> (str, str) {
-    if app.library.me is .Waiting { return ("Checking your account", "Please wait while we check whether server storage is enabled.") }
-    if app.library.user is .None { return ("Sign in to continue", "Sign in from the sidebar, then enable Allow Data Sync in Settings to move this invoice to your account.") }
-    if !app.library.syncs() { return ("Allow Data Sync is off", "Enable Allow Data Sync in Settings to move this invoice to your account.") }
-    ("Your local copy stays safe", "The local copy is removed only after the server confirms it has saved your invoice, including its images and payments.")
+    if app.library.me is .Waiting { return ("Checking your account", "") }
+    if app.library.user is .None { return ("Log in to continue", "Log in from the sidebar, then turn on data sync in Settings.") }
+    if !app.library.syncs() { return ("Data sync is off", "Turn it on in Settings first.") }
+    ("It leaves this browser", "The copy here is removed once your account has the invoice, with its images and payments.")
 }

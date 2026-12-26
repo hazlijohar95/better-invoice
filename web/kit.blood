@@ -37,7 +37,6 @@ struct Input {
     path: str
     value: str
     placeholder: str = ""
-    hint: str = ""
     optional: bool = false
     kind: str = "text"
     event: str = "field"
@@ -52,12 +51,8 @@ fn issue_at(issues: [invoice.Issue], path: str) -> str {
     ""
 }
 
-/// What stands under a field: what's wrong with it, or else its hint.
-fn below(error: str, hint: str) -> str {
-    if !error.is_empty() { return "<small class=\"error\">${icon("triangle-alert")}${esc(error)}</small>" }
-    if !hint.is_empty() { return "<small>${icon("info")}$hint</small>" }
-    ""
-}
+/// What stands under a field when something is wrong with it.
+fn below(error: str) -> str { when(!error.is_empty(), "<small class=\"error\">${icon("triangle-alert")}${esc(error)}</small>") }
 
 fn Input.view(f: Input, issues: [invoice.Issue]) -> str {
     let error = issue_at(issues, f.path)
@@ -68,7 +63,7 @@ fn Input.view(f: Input, issues: [invoice.Issue]) -> str {
         let mode: str = if f.kind == "number" { "text\" inputmode=\"decimal" } else { f.kind }
         "<input type=\"$mode\"${when(f.kind == "text", " dir=\"auto\"")} $state value=\"${esc(f.value)}\">"
     }
-    "<label class=\"field\"><span>${f.label}${when(f.optional, badge("xs", "Optional"))}</span>$control${below(error, f.hint)}</label>"
+    "<label class=\"field\"><span>${f.label}${when(f.optional, "<small>Optional</small>")}</span>$control${below(error)}</label>"
 }
 
 fn option(value: str, label: str, chosen: str) -> str {
@@ -89,14 +84,14 @@ fn rows_view(title: str, path: str, rows: [invoice.Field], issues: [invoice.Issu
         out.push(icon_button("danger", "remove", "$path.$i", "trash", "Remove this field"))
         out.push("</div>")
     }
-    out.push(button("outline", "add", path, "${icon("plus")}Add New Field"))
+    out.push(button("outline", "add", path, "${icon("plus")}Add field"))
     out.push("</div>")
     out
 }
 
 /// A section that folds. The page keeps whether it's open.
-fn fold(picture: str, title: str, inner: str) -> str {
-    "<details class=\"fold\" open><summary>${icon(picture)}<span>$title</span>${icon("chevron-down")}</summary><div class=\"fold-body\">$inner</div></details>"
+fn fold(title: str, inner: str) -> str {
+    "<details class=\"fold\" open><summary><span>$title</span>${icon("chevron-down")}</summary><div class=\"fold-body\">$inner</div></details>"
 }
 
 /// A button whose panel opens next to it. `id` must be unique on the screen.
@@ -108,9 +103,15 @@ fn menu_item(event: str, key: str, picture: str, label: str) -> str {
     "<button type=\"button\" data-on=\"$event\" data-key=\"${esc(key)}\">${icon(picture)}<span>$label</span></button>"
 }
 
-fn empty(picture: str, title: str, text: str, action: str) -> str {
-    "<div class=\"empty\">${icon(picture)}<h2>$title</h2><p>${esc(text)}</p>$action</div>"
+fn empty(title: str, text: str, action: str) -> str {
+    "<div class=\"empty\"><h2>$title</h2>${when(!text.is_empty(), "<p>${esc(text)}</p>")}$action</div>"
 }
+
+/// What a whole screen or dialog shows while it waits.
+fn loading(title: str) -> str { "<div class=\"empty\" role=\"status\">${icon("loader-circle")}<p>$title</p></div>" }
+
+/// Short facts about one thing, on one line with room between them. Each is markup.
+fn apart(parts: [str]) -> str { "<span class=\"apart\">${std.text.join(["<span>$p</span>" for p in parts], "")}</span>" }
 
 /// An empty screen that shows with a drawing what will be there.
 fn blank(art: str, title: str, text: str, action: str) -> str {
@@ -131,7 +132,7 @@ fn segments(event: str, name: str, options: [(str, str)], chosen: str) -> str {
 }
 
 fn alert(look: str, title: str, text: str) -> str {
-    "<div class=\"alert $look\" role=\"alert\"><strong>$title</strong><p>$text</p></div>"
+    "<div class=\"alert $look\" role=\"alert\"><strong>$title</strong>${when(!text.is_empty(), "<p>$text</p>")}</div>"
 }
 
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]

@@ -74,20 +74,20 @@ fn App.webhooks_settings(app: App) -> str {
     if !app.webhooks.secret.is_empty() {
         out.push(new_secret("Copy this secret now", "It isn't shown again. Every message is signed with it, so your program can tell that it's from here.", "The secret of your new webhook", app.webhooks.secret, "webhook.copy"))
     }
-    out.push("<div class=\"key-form\">${Input { label: "Address", path: "", value: app.webhooks.url.clone(), placeholder: "https://example.com/invoices", event: "webhook.url", kind: "url" }.view([])}${busy_button("", "webhook.add", "", app.webhooks.busy, "plus", "Add a webhook")}</div>")
+    out.push("<div class=\"key-form\">${Input { label: "Address", path: "", value: app.webhooks.url.clone(), placeholder: "https://example.com/invoices", event: "webhook.url", kind: "url" }.view([])}${busy_button("", "webhook.add", "", app.webhooks.busy, "plus", "Add webhook")}</div>")
     let rows = [webhook_view(w) for w in app.webhooks.list]
     "${group("Webhooks", about, out)}${account_list("webhooks", app.webhooks.state, rows)}"
 }
 
 fn webhook_view(w: invoice.Webhook) -> str {
     let failing = w.failing_since is .Some(_)
-    let look = if w.off { badge("red", "Off") } else if failing { badge("yellow", "Failing") } else { badge("green", "On") }
-    let sent = if w.sent_day.is_empty() { "nothing sent yet" } else { "last sent ${day_text(w.sent_day)}" }
-    let trouble = if w.off { " ${esc(w.problem)} We tried for three days and gave up." } else if failing { " ${esc(w.problem)} We'll try again by ourselves." } else { "" }
-    setting("${esc(w.url)} $look", "Added ${day_text(w.created_day)} · $sent${when(!trouble.is_empty(), ".$trouble")}", "${when(failing, button("outline", "webhook.retry", w.id, if w.off { "Turn on" } else { "Try now" }))}${button("outline", "webhook.delete", w.id, "Delete")}")
+    let look = if w.off { badge("red", "Off") } else if failing { badge("yellow", "Failing") } else { "" }
+    let sent = if w.sent_day.is_empty() { "Nothing sent yet" } else { "Last sent ${day_text(w.sent_day)}" }
+    let trouble = if w.off { "<span class=\"trouble\">${esc(w.problem)} We tried for three days and gave up.</span>" } else if failing { "<span class=\"trouble\">${esc(w.problem)} We'll keep trying.</span>" } else { "" }
+    setting("${esc(w.url)} $look", "${apart(["Added ${day_text(w.created_day)}", sent])}$trouble", "${when(failing, button("outline", "webhook.retry", w.id, if w.off { "Turn on" } else { "Try now" }))}${button("outline", "webhook.delete", w.id, "Delete")}")
 }
 
 fn App.drop_webhook_dialog(app: App, id: str) -> str {
     let url = if app.webhooks.list.find_index({ w => w.id == id }) is .Some(i) { app.webhooks.list[i].url.clone() } else { "this address" }
-    app.modal("trash", "Delete webhook", "This action cannot be undone.", alert("bad", "It isn't told anything more", "Changes are no longer sent to ${esc(url)}. Your invoices stay."), app.actions("danger", "Delete", true))
+    app.modal("Delete webhook?", "Changes are no longer sent to ${esc(url)}. This can't be undone.", "", app.actions("danger", "Delete webhook", true))
 }

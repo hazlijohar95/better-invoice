@@ -206,7 +206,7 @@ fn App.drafts_view(app: App) -> str {
     for d in drafts {
         let inv = d.invoice
         let client: str = if inv.client_details.name.is_empty() { "No client yet" } else { inv.client_details.name.clone() }
-        out.push("<li data-id=\"${esc(d.id)}\"><a href=\"${esc(d.address())}\"><strong>${esc(client)}</strong><small>${if d.is_new() { "New ${std.text.lower(inv.invoice_details.kind.title())}" } else { "Changes to ${esc(inv.number())}" }} · ${day_text(d.day)}</small></a><span class=\"number\">${money(inv.invoice_details.currency, try inv.total())}</span>${icon_button("ghost", "draft.delete", d.id, "trash", "Delete this draft")}</li>")
+        out.push("<li data-id=\"${esc(d.id)}\"><a href=\"${esc(d.address())}\"><strong>${esc(client)}</strong><small>${apart([if d.is_new() { "New ${std.text.lower(inv.invoice_details.kind.title())}" } else { "Changes to ${esc(inv.number())}" }, day_text(d.day)])}</small></a><span class=\"number\">${money(inv.invoice_details.currency, try inv.total())}</span>${icon_button("ghost", "draft.delete", d.id, "trash", "Delete this draft")}</li>")
     }
     out.push("</ul></section>")
     out

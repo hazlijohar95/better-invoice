@@ -104,7 +104,7 @@ const KINDS: [(invoice.FormatGroup, str, str); 4] = [
     (.Images, "images", "Images"),
 ]
 
-const SORTS: [(str, str); 6] = [("created", "Uploaded On"), ("day", "Document Date"), ("name", "Document Name"), ("amount", "Amount"), ("size", "File Size"), ("category", "Document Type")]
+const SORTS: [(str, str); 6] = [("created", "Uploaded"), ("day", "Date"), ("name", "Name"), ("amount", "Amount"), ("size", "Size"), ("category", "Type")]
 
 /// What the list shows, and in what order. The address holds all of it, so a link or going back
 /// shows the same list.

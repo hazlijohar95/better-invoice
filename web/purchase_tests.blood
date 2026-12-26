@@ -94,7 +94,7 @@ test "expenses show where the money went, for a month and a category" {
     rent.lines[0].category = "Rent"
     let app = bought("/expenses", false, [purchase("a", "Acme", "2026-12-01", "100"), rent, purchase("old", "Past Ltd", "2026-11-05", "60")])
     let page = app.view()
-    assert page.contains("$1,000.00") && page.contains("$60.00 in November 2026") && page.contains("3 bills") && page.contains("2 expenses") && !page.contains("Past Ltd</a>")
+    assert page.contains("$1,000.00") && page.contains("$60.00 in November 2026") && page.contains("3 bills") && page.contains("Landlord</a>") && page.contains("Acme</a>") && !page.contains("Past Ltd</a>")
     tell(mut app, "purchase.category", "Rent", "")
     assert app.view().contains("Landlord</a>") && !app.view().contains("Acme</a>")
     tell(mut app, "purchase.category", "Rent", "")

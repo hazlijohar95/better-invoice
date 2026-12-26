@@ -8,18 +8,18 @@ struct Step { name: str, summary: str, figure: str, points: [(str, str); 3] }
 struct Part { name: str, why: str, standard: str, classic: str, minimal: str }
 
 const PARTS: [Part; 6] = [
-    Part { name: "Number and dates", why: "So both sides can find it, and nobody argues about when it was due.", standard: "5.2 8.7 26 6.9", classic: "2 1.6 30 13", minimal: "1 8.4 30 9.6" },
+    Part { name: "Number and dates", why: "So both sides can find it and see when it's due.", standard: "5.2 8.7 26 6.9", classic: "2 1.6 30 13", minimal: "1 8.4 30 9.6" },
     Part { name: "Who's billing whom", why: "Names and addresses, plus any extra line you need, like a tax number.", standard: "5.2 17.3 64 6.9", classic: "2.4 15 95.2 10.2", minimal: "0.8 18.8 98.4 10.4" },
     Part { name: "What was done", why: "Quantity and price on every line, so the total can be checked.", standard: "5.2 31.4 89.6 32.8", classic: "2.4 25.8 95.2 31.6", minimal: "0.8 29.4 98.4 34.9" },
     Part { name: "Tax and total", why: "Subtotal first, then discounts, then each tax by name.", standard: "49.2 64.8 45.6 8.2", classic: "54 85.8 43.6 7.8", minimal: "50.4 84 49 9.8" },
-    Part { name: "The total in words", why: "A second copy of the number that matters most.", standard: "49.2 73.2 45.6 1.9", classic: "54 93.8 43.6 3.4", minimal: "50.4 95 49 4.2" },
+    Part { name: "The total in words", why: "The same total, spelled out.", standard: "49.2 73.2 45.6 1.9", classic: "54 93.8 43.6 3.4", minimal: "50.4 95 49 4.2" },
     Part { name: "How to pay", why: "Bank details on the page, not in a separate email.", standard: "5.2 76.4 27 5.3", classic: "2 86.8 32 6.4", minimal: "1 84.4 48 7" },
 ]
 
 const QUESTIONS: [(str, str); 7] = [
     ("Is it really free?", "Yes. There's no paid plan and nowhere to enter a card."),
     ("Do I need an account?", "No. You can write, preview and download without one. An account is for opening the same invoices on another device."),
-    ("Where are my invoices kept?", "In this browser's storage. If you clear your browsing data they go with it, so download the PDF, or log in and turn on Allow Data Sync to save new ones to your account."),
+    ("Where are my invoices kept?", "In this browser's storage. If you clear your browsing data they go with it, so download the PDF, or log in and turn on data sync to save new ones to your account."),
     ("Will it send the invoice for me?", "No. You download the file and send it from your own email or chat."),
     ("Can I add tax and discounts?", "Yes, as many as you need, each with its own name. Say what each one is, and tax is worked out on what's left after discounts."),
     ("Which currencies can I use?", "187 of them, one per invoice. The dashboard keeps each currency's totals separate."),
@@ -50,7 +50,7 @@ fn steps() -> [Step; 4] {
             points: [
                 ("Taxes and discounts", "A percentage or a fixed amount, each with its own name."),
                 ("${invoice.CURRENCIES.len()} currencies", "Pick one for each invoice. The dashboard adds them up separately."),
-                ("Said twice", "The total is also spelled out in words, so nobody can misread it."),
+                ("Total in words", "The total is also spelled out, so it's hard to misread."),
             ]
         },
         Step {
@@ -78,9 +78,7 @@ fn steps() -> [Step; 4] {
 
 fn key(class: str, href: str, label: str) -> str { "<a class='key-button $class' href='$href'>$label</a>" }
 
-fn section_head(mut b: http.HtmlBuf, count: str, color: str, tag: str, title: str) {
-    b.raw("<div class='row section-head $color'><p class='count' aria-hidden='true'>( <b>$count</b> / 04 )</p><p class='tag'>$tag</p><h2>$title</h2></div>")
-}
+fn section_head(mut b: http.HtmlBuf, color: str, title: str) { b.raw("<div class='row section-head $color'><h2>$title</h2></div>") }
 
 /// The way to `/blood`. It's hidden for now: take `hidden` off to show it, and add `/blood` to the
 /// sitemap.
@@ -94,7 +92,7 @@ fn home_page(origin: str) -> http.SafeHtml {
     push_sample(mut b)
     push_privacy(mut b)
     push_questions(mut b)
-    b.raw("<section class='ending'><div class='slip'><div class='stub'><p>Remittance slip</p><p data-copy='client'>Harbour Pine Coffee</p><p class='serial'>No. 0001</p></div><div class='tear' aria-hidden='true'></div><div class='slip-body'><h2>Who owes you <mark>money?</mark></h2><p>Write it down properly and send it today.</p>${key("solid", CREATE, "Create an invoice")}<span class='stamp' aria-hidden='true'>Unpaid</span></div></div></section>$SIGNATURE</main>")
+    b.raw("<section class='ending'><div class='slip'><div class='stub'><p>Remittance slip</p><p data-copy='client'>Harbour Pine Coffee</p><p class='serial'>No. 0001</p></div><div class='tear' aria-hidden='true'></div><div class='slip-body'><h2>Create your first <mark>invoice</mark></h2>${key("solid", CREATE, "Create an invoice")}<span class='stamp' aria-hidden='true'>Unpaid</span></div></div></section>$SIGNATURE</main>")
     push_footer(mut b)
     b.raw("<script type='module' src='/app/home.js'></script></body></html>")
     b.finish()
@@ -141,9 +139,9 @@ fn push_gap(mut b: http.HtmlBuf) { b.raw("<div class='gap' aria-hidden='true'><d
 
 fn push_hero(mut b: http.HtmlBuf) {
     push_gap(mut b)
-    b.raw("<section class='row hero'><div class='hero-words'><div class='hero-title'><h1>The invoice your accountant wishes you sent</h1><p>Fill in the form, watch the page build itself, and download it as a PDF or PNG. Free, with no account to make.</p></div>")
+    b.raw("<section class='row hero'><div class='hero-words'><div class='hero-title'><h1>Create an invoice and download it as a PDF or PNG</h1><p>Fill in the form, and the page updates as you type. It's free, and you don't need an account.</p></div>")
     b.raw("<div class='panel hero-keys'>$RIVETS${key("solid", CREATE, "Create an invoice")}${key("", "#how", "See how it works")}</div>")
-    b.raw("<fieldset class='copies'><legend>Write once, get three copies</legend><div>")
+    b.raw("<fieldset class='copies'><legend>Copies</legend><div>")
     for i in 0..COPIES.len() {
         let (color, file, purpose) = COPIES[i]
         b.raw("<label class='copy $color'><input type='radio' name='copy' value='$color'${if i == 0 { " checked" } else { "" }}><span><b>$file</b><small>$purpose</small></span></label>")
@@ -152,26 +150,22 @@ fn push_hero(mut b: http.HtmlBuf) {
     push_gap(mut b)
     let codes: [str; 2] = ["", ""]
     for i in 0..invoice.CURRENCIES.len() { codes[i % 2].push("${invoice.CURRENCIES[i].code} ") }
-    b.raw("<section class='row facts' aria-label='In short'><div class='panel currencies'>$RIVETS<p><b>${invoice.CURRENCIES.len()}</b><span>currencies</span></p><div class='ticker' aria-hidden='true' data-live>")
+    b.raw("<section class='row facts' aria-label='Currencies'><div class='panel currencies'>$RIVETS<p><b>${invoice.CURRENCIES.len()}</b><span>currencies</span></p><div class='ticker' aria-hidden='true' data-live>")
     for line in codes { b.raw("<p><span>$line</span><span>$line</span></p>") }
-    b.raw("</div></div>")
-    for (count, name) in [("0", "accounts needed"), ("0", "watermarks"), ("0.00", "to pay")] {
-        b.raw("<div class='panel'>$RIVETS<b>$count</b><span>$name</span></div>")
-    }
-    b.raw("</section>")
+    b.raw("</div></div></section>")
     push_gap(mut b)
 }
 
 fn push_steps(mut b: http.HtmlBuf) {
     b.raw("<section id='how' data-steps>")
-    section_head(mut b, "01", "canary", "How it works", "From blank form to <mark>finished invoice</mark> <span>in four short steps.</span>")
+    section_head(mut b, "canary", "How it <mark>works</mark>")
     b.raw("<div class='row steps' data-live><div class='step-list'>")
     let all = steps()
     for i in 0..all.len() {
-        b.raw("<div class='step' ${if i == 0 { "data-open" } else { "" }}><h3><button type='button' aria-expanded='${i == 0}' aria-controls='step-$i'><small>[0${i + 1}]</small> ${all[i].name}</button></h3><div class='step-more' id='step-$i'><p>${all[i].summary}</p></div><i class='progress' aria-hidden='true'></i></div>")
+        b.raw("<div class='step' ${if i == 0 { "data-open" } else { "" }}><h3><button type='button' aria-expanded='${i == 0}' aria-controls='step-$i'>${all[i].name}</button></h3><div class='step-more' id='step-$i'><p>${all[i].summary}</p></div><i class='progress' aria-hidden='true'></i></div>")
     }
     b.raw("</div><div class='plate squared'>")
-    for i in 0..all.len() { b.raw("<div class='step-figure' ${if i == 0 { "" } else { "hidden" }}><span class='caption'>( Fig. ${i + 1} )</span>${all[i].figure}</div>") }
+    for i in 0..all.len() { b.raw("<div class='step-figure' ${if i == 0 { "" } else { "hidden" }}>${all[i].figure}</div>") }
     b.raw("</div><div class='step-points'>")
     for i in 0..all.len() {
         b.raw("<ul ${if i == 0 { "" } else { "hidden" }}>")
@@ -185,7 +179,7 @@ fn push_sample(mut b: http.HtmlBuf) {
     let inv = sample_invoice()
     let total = invoice.format_money(inv.invoice_details.currency, inv.total() ?? decimal.Decimal.ZERO)
     b.raw("<section id='page' class='tinted' data-sample>")
-    section_head(mut b, "02", "pink", "The invoice", "Everything a bookkeeper <mark>looks for</mark>, <span>already in its place.</span>")
+    section_head(mut b, "pink", "What's on the <mark>invoice</mark>")
     b.raw("<div class='row sample'><ol class='parts'>")
     for p in PARTS {
         b.raw("<li><button type='button' data-standard='${p.standard}' data-classic='${p.classic}' data-minimal='${p.minimal}'><b>${p.name}</b><span>${p.why}</span></button></li>")
@@ -195,7 +189,7 @@ fn push_sample(mut b: http.HtmlBuf) {
     for i in 0..TEMPLATES.len() { push_choice(mut b, "template", TEMPLATES[i].1, TEMPLATES[i].2, i == 0) }
     b.raw("</fieldset><fieldset><legend>Typeface</legend>")
     for i in 0..FACES.len() { push_choice(mut b, "face", FACES[i].1, FACES[i].2, i == 0) }
-    b.raw("</fieldset><p>Drawn by the code that makes your download.</p></div></section>")
+    b.raw("</fieldset><p>Your download looks the same.</p></div></section>")
 }
 
 fn push_choice(mut b: http.HtmlBuf, group: str, label: str, value: str, chosen: bool) {
@@ -204,8 +198,8 @@ fn push_choice(mut b: http.HtmlBuf, group: str, label: str, value: str, chosen: 
 
 fn push_privacy(mut b: http.HtmlBuf) {
     b.raw("<section id='privacy' class='dark-band'>")
-    section_head(mut b, "03", "blue", "Privacy", "Your invoices stay in your browser <mark>until you say so.</mark>")
-    b.raw("<div class='row privacy' data-sync><div class='plate' data-live>${sync_figure()}</div><div class='panel sync-box'>$RIVETS<label><span>Allow Data Sync</span><input type='checkbox' role='switch'></label><p aria-live='polite'>Off. New invoices are saved in this browser and nowhere else.</p><small>This is the switch you'll find in the app once you log in. Try it here.</small></div></div><div class='row promises'>")
+    section_head(mut b, "blue", "Your invoices stay in your browser <mark>until you turn on sync</mark>")
+    b.raw("<div class='row privacy' data-sync><div class='plate' data-live>${sync_figure()}</div><div class='panel sync-box'>$RIVETS<label><span>Data sync</span><input type='checkbox' role='switch'></label><p aria-live='polite'>Off. New invoices are saved in this browser and nowhere else.</p><small>The same switch is in the app's settings once you log in.</small></div></div><div class='row promises'>")
     for (name, text) in [
         ("Nothing to sign up for", "Open the editor and start typing. Logging in is only for syncing."),
         ("Off until you turn it on", "Logging in doesn't upload anything by itself. The switch does."),
@@ -217,7 +211,7 @@ fn push_privacy(mut b: http.HtmlBuf) {
 }
 
 fn push_questions(mut b: http.HtmlBuf) {
-    b.raw("<section id='questions'><div class='row questions'><div class='section-head gold'><p class='count' aria-hidden='true'>( <b>04</b> / 04 )</p><p class='tag'>Questions</p><h2>Fair <mark>questions</mark></h2></div><div>")
+    b.raw("<section id='questions'><div class='row questions'><div class='section-head gold'><h2><mark>Questions</mark></h2></div><div>")
     for (question, answer) in QUESTIONS { b.raw("<details name='questions'><summary>$question<i aria-hidden='true'></i></summary><p>$answer</p></details>") }
     b.raw("</div></div></section>")
 }

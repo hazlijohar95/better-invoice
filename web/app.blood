@@ -49,6 +49,8 @@ pub struct App {
     route: Route = .Missing
     /// What the new invoice at `Route.Create` starts from.
     start: Start = .Blank
+    /// The address that the browser shows.
+    at: str = ""
     today: str = ""
     point: str = "."
     /// A random id that came with the event being handled.
@@ -306,6 +308,16 @@ fn App.handle(mut app: App, e: Event) {
     app.settle()
     app.settle_purchase()
     app.settle_adjustment()
+    app.show_address()
+}
+
+/// Keeps what's chosen on a screen in its address, so that a reload or going back shows the same.
+fn App.show_address(mut app: App) {
+    if !(app.route is .Dashboard | .Invoices | .Expenses | .Books) { return }
+    let now = app.address()
+    if now == app.at { return }
+    app.commands.push(Command { name: "replace", key: now.clone() })
+    app.at = move now
 }
 
 /// Has the other tabs know who's logged in here, "" for nobody.
@@ -355,6 +367,20 @@ fn App.forget_account(mut app: App) {
 fn App.arrive(mut app: App, address: str) {
     let (_, query) = split_address(address)
     let route = route_of(address)
+    app.at = address.clone()
+    // Without a query these stay as they were left.
+    if !query.is_empty() {
+        match route {
+            .Dashboard => app.read_dashboard(query)
+            .Invoices => {
+                app.filter = Filter.read(query)
+                app.page = 0
+            }
+            .Expenses => app.read_expenses(query)
+            .Books => app.read_ledger(query)
+            _ => {}
+        }
+    }
     if route is .Vault {
         app.vault.filter = VaultFilter.read(query)
         app.vault.found = Set.new<str>()

@@ -140,10 +140,10 @@ fn App.connect_view(app: App) -> str {
         "<div class=\"meet\"><span class=\"tile-app\">$mark</span></div><h1>Log in to connect an app</h1><p class=\"lead\">Then you choose what it may do.</p>${app.google_button()}"
     } else if c.done {
         let (title, text): (str, str) = if c.allowed { ("Your agent is connected", "Go back to it. It goes on by itself in a few seconds.") } else { ("Your agent wasn't let in", "It can't reach your account.") }
-        empty(if c.allowed { "tick" } else { "x" }, title, text, TO_INVOICES)
+        empty(title, text, TO_INVOICES)
     } else if c.ask is .Some(ask) {
         let here = ask.site.is_empty() && !ask.by_code
-        let from = if here { "${icon("computer")}On this computer (localhost)" } else { esc(ask.site) }
+        let from = if here { "On this computer (localhost)" } else { esc(ask.site) }
         let warning = if ask.by_code {
             alert("warn", "Did your own agent show you this link?", "If someone else sent you the link or the code, cancel. They would get into your account.")
         } else {
@@ -156,9 +156,9 @@ fn App.connect_view(app: App) -> str {
         let not_yet = when(c.busy || c.lacks_code(), " disabled")
         "<div class=\"meet\"><span class=\"tile-app\" aria-hidden=\"true\">${esc(first_letter(ask.name))}</span><i></i><span class=\"tile-app\">$mark</span></div><h1>${esc(ask.name)} wants to use your invoices</h1>${when(!from.is_empty(), "<p class=\"from\">$from</p>")}$warning<div class=\"as\"><span class=\"avatar\">${esc(first_letter(ask.email))}</span><span>${esc(ask.email)}</span><a href=\"${app.sign_in_address()}\">Switch account</a></div>$code$choice${may_do(c.access, ask.syncs)}<div class=\"answers\"><button type=\"button\" class=\"button outline\" data-on=\"connect.answer\" data-key=\"cancel\"$off>Cancel</button><button type=\"button\" class=\"button\" data-on=\"connect.answer\" data-key=\"allow\"$not_yet>${when(c.busy, icon("loader-circle"))}Allow</button></div><p class=\"later\">You can disconnect it any time in Settings.</p>"
     } else if c.lost.is_empty() {
-        empty("loader-circle", "Opening…", "", "")
+        loading("Opening…")
     } else {
-        empty("triangle-alert", "This app can't be connected", c.lost, if c.other { "<a class=\"button\" href=\"${app.sign_in_address()}\">Switch account</a>" } else { TO_INVOICES })
+        empty("This app can't be connected", c.lost, if c.other { "<a class=\"button\" href=\"${app.sign_in_address()}\">Switch account</a>" } else { TO_INVOICES })
     }
     "<div class=\"connect${when(c.ask.is_some() && !c.done, " asks")}\"><main data-id=\"connect\">$inner</main></div>"
 }
@@ -167,19 +167,19 @@ fn App.connect_title(app: App) -> str { if app.connect.ask is .Some(ask) { "Conn
 
 fn App.apps_settings(app: App) -> str {
     let about = "Let an AI app work with the invoices in your account."
-    if app.library.user is .None { return group("Connected Apps", about, app.account_settings()) }
+    if app.library.user is .None { return group("Connected apps", about, app.account_settings()) }
     let address = "<div class=\"new-key plain\"><strong>Connect an app</strong><p>In the app's settings, add a connector or MCP server with this address. It then sends you here to allow it.</p><div><input readonly aria-label=\"The address to give the app\" value=\"${esc(app.apps.address)}\"><button type=\"button\" class=\"button\" data-on=\"apps.copy\" data-key=\"\"${when(app.apps.address.is_empty(), " disabled")}>Copy</button></div></div>"
     let rows = [app_view(a) for a in app.apps.list]
-    "${group("Connected Apps", about, address)}${account_list("apps", app.apps.state, rows)}"
+    "${group("Connected apps", about, address)}${account_list("apps", app.apps.state, rows)}"
 }
 
 fn app_view(a: invoice.ConnectedApp) -> str {
-    let used = if a.used_day.is_empty() { "never used" } else { "last used ${day_text(a.used_day)}" }
+    let used = if a.used_day.is_empty() { "Never used" } else { "Last used ${day_text(a.used_day)}" }
     let site: str = if a.by_code { "With a code" } else if a.site.is_empty() { "On a computer" } else { a.site.clone() }
-    setting("${esc(a.name)} ${access_badge(a.access)}", "${esc(site)} · connected ${day_text(a.created_day)} · $used", button("outline", "apps.drop", a.id, "Disconnect"))
+    setting(esc(a.name), access_facts(a.access, [esc(site), "Connected ${day_text(a.created_day)}", used]), button("outline", "apps.drop", a.id, "Disconnect"))
 }
 
 fn App.drop_app_dialog(app: App, id: str) -> str {
     let name = if app.apps.list.find_index({ a => a.id == id }) is .Some(i) { app.apps.list[i].name.clone() } else { "this app" }
-    app.modal("trash", "Disconnect ${esc(name)}?", "It can't reach your account any more. Your invoices stay.", "", app.actions("danger", "Disconnect", true))
+    app.modal("Disconnect ${esc(name)}?", "It can't reach your account any more. Your invoices stay.", "", app.actions("danger", "Disconnect", true))
 }

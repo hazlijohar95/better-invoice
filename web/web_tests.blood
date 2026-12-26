@@ -577,7 +577,7 @@ test "a quote has numbers of its own, and becomes an invoice that refers to it" 
     let app = started("/create/invoice", false)
     tell(mut app, "field", "invoiceDetails.kind", "quote")
     let quote = app.editor.form.clone() ?? { return assert false }
-    assert quote.invoice.number() == "Quote QUO-0001" && app.view().contains("Valid Until")
+    assert quote.invoice.number() == "Quote QUO-0001" && app.view().contains("Valid until")
     let inv = new_invoice("2026-12-01")
     inv.invoice_details.kind = .Quote
     inv.invoice_details.prefix = "Quote QUO-"
@@ -696,6 +696,40 @@ test "filters and the empty table" {
     tell(mut app, "filter", "date", "paid")
     tell(mut app, "filter", "to", "2026-12-31")
     assert app.shown().is_empty()
+}
+
+test "what's chosen on a screen is in its address" {
+    let app = with_one(true)
+    tell(mut app, "filter", "status", "part paid")
+    tell(mut app, "filter", "text", "a & b")
+    tell(mut app, "sort", "total", "")
+    tell(mut app, "sort", "total", "")
+    let address = (asked(app, "replace") ?? { return assert false }).key
+    assert address == app.address()
+    let read = Filter.read(split_address(address).1)
+    assert read.status == "part paid" && read.text == "a & b" && read.sort == "total" && !read.descending
+    // Nothing is said twice, and the way back in shows the same.
+    tell(mut app, "close", "", "")
+    assert asked(app, "replace") is .None
+    tell(mut app, "go", "/invoices?status=overdue", "")
+    assert app.filter.status == "overdue" && app.filter.text.is_empty() && asked(app, "replace") is .None
+    // An address can say anything.
+    tell(mut app, "go", "/invoices?status=<b>&sort=items&from=soon", "")
+    assert app.filter.status.is_empty() && app.filter.sort == "created" && app.filter.from.is_empty()
+
+    tell(mut app, "go", "/dashboard?months=12&currency=EUR", "")
+    assert app.months == 12 && app.currency == "EUR"
+    tell(mut app, "months", "", "6")
+    assert (asked(app, "replace") ?? { return assert false }).key == "/dashboard?currency=EUR"
+    tell(mut app, "go", "/books?period=all&account=Sales", "")
+    assert app.ledger.period == .Some("") && app.ledger.account == "Sales" && app.address() == "/books?period=all&account=Sales"
+    tell(mut app, "go", "/expenses?period=2026-11&category=Rent", "")
+    assert app.address() == "/expenses?period=2026-11&category=Rent"
+}
+
+test "where an invoice is kept is only said when it isn't in the account" {
+    assert !with_one(false).view().contains("Only in this browser")
+    assert with_one(true).view().contains("Only in this browser")
 }
 
 test "uploads are checked before they're stored" {
@@ -875,7 +909,7 @@ test "the vault shows both places' documents, filtered, sorted and under an addr
     tell(mut app, "vault.filter", "text", "alpha")
     assert shown(app) == "server/bb"
     tell(mut app, "vault.filter", "text", "nothing & like/it?")
-    assert shown(app).is_empty() && app.view().contains("No results found")
+    assert shown(app).is_empty() && app.view().contains("No documents match")
     let link = app.address()
     assert VaultFilter.read(split_address(link).1) == VaultFilter { text: "nothing & like/it?", sort: "size" }
     tell(mut app, "vault.unfilter", "clear", "")
@@ -1387,7 +1421,7 @@ test "an API key is made, shown until its owner leaves, and deleted" {
     assert (asked(app, "clip") ?? { return assert false }).value == "bai_write_12"
     tell(mut app, "keys", "", "[${key_json("k", "<Shop>", "")},${key_json("l", "Bank", "2026-12-24")}]")
     let page = app.view()
-    assert page.contains("&lt;Shop&gt;") && page.contains("never used") && page.contains("last used Dec 24, 2026")
+    assert page.contains("&lt;Shop&gt;") && page.contains("Never used") && page.contains("Last used Dec 24, 2026")
     tell(mut app, "go", "/settings", "")
     tell(mut app, "go", "/settings/keys", "")
     assert !app.view().contains("bai_write_12")
@@ -1431,9 +1465,9 @@ test "a webhook is added, shown with its trouble, tried again and deleted" {
     assert (asked(app, "clip") ?? { return assert false }).value == "whsec_12"
 
     tell(mut app, "webhooks", "", r#"[{"id":"w","url":"https://shop.test/<a>","createdAt":5,"createdDay":"2026-12-20"}]"#)
-    assert app.view().contains("&lt;a&gt;") && app.view().contains("nothing sent yet") && !app.view().contains("webhook.retry")
+    assert app.view().contains("&lt;a&gt;") && app.view().contains("Nothing sent yet") && !app.view().contains("webhook.retry")
     tell(mut app, "webhooks", "", r#"[{"id":"w","url":"https://shop.test/","createdAt":5,"createdDay":"2026-12-20","sentAt":6,"sentDay":"2026-12-21","failingSince":7,"problem":"It answered 500.","off":true}]"#)
-    assert app.view().contains("last sent Dec 21, 2026") && app.view().contains("It answered 500. We tried for three days")
+    assert app.view().contains("Last sent Dec 21, 2026") && app.view().contains("It answered 500. We tried for three days")
     tell(mut app, "webhook.retry", "w", "")
     assert (asked(app, "http") ?? { return assert false }).key == "POST /api/webhooks/w/retry"
 
@@ -1475,7 +1509,7 @@ test "an invoice in the account gets a link, which can be copied and taken away"
     let r = invoice.Record { id: "x", storage: .Server, invoice_fields: new_invoice("2026-01-01") }
     tell(mut app, "server", "1", std.json.encode(r))
     tell(mut app, "share", "server/x", "")
-    assert app.view().contains("Make a link")
+    assert app.view().contains("Make link")
     tell(mut app, "confirm", "", "")
     let ask = asked(app, "http") ?? Command { name: "" }
     assert ask.key == "POST /api/invoices/x/link"
@@ -1496,14 +1530,14 @@ test "an invoice in the account gets a link, which can be copied and taken away"
     tell(mut app, "unshare", "", "")
     r.link = .None
     tell(mut app, "confirmed", end.tag, std.json.encode(r))
-    assert app.view().contains("Make a link")
+    assert app.view().contains("Make link")
 }
 
 test "an invoice in this browser has to be moved before it gets a link" {
     let app = started("/invoices", true)
     tell(mut app, "local", "", std.json.encode(invoice.Record { id: "x", storage: .Local, invoice_fields: new_invoice("2026-01-01") }))
     tell(mut app, "share", "local/x", "")
-    assert app.view().contains("Move to server") && !app.view().contains("Make a link")
+    assert app.view().contains("Move to your account") && !app.view().contains("Make link")
     tell(mut app, "confirm", "", "")
     assert asked(app, "http") is .None
     tell(mut app, "transfer", "local/x", "")
@@ -1635,7 +1669,7 @@ test "connected apps are listed, and disconnected" {
     assert (asked(app, "http") ?? { return assert false }).key == "GET /api/apps"
     tell(mut app, "apps", "", r#"{"address":"https://ours.test/api/mcp","apps":[{"id":"c","name":"<AI>","site":"ai.test","access":"write","createdAt":5,"createdDay":"2026-12-20"},{"id":"d","name":"Code","site":"","access":"read","createdAt":5,"createdDay":"2026-12-20","usedAt":6,"usedDay":"2026-12-24"},{"id":"e","name":"Agent","site":"","byCode":true,"access":"read","createdAt":5,"createdDay":"2026-12-20"}]}"#)
     let page = app.view()
-    assert page.contains("With a code") && page.contains("&lt;AI&gt;") && page.contains("On a computer") && page.contains("never used") && page.contains("last used Dec 24, 2026")
+    assert page.contains("With a code") && page.contains("&lt;AI&gt;") && page.contains("On a computer") && page.contains("Never used") && page.contains("Last used Dec 24, 2026")
     tell(mut app, "apps.copy", "", "")
     assert (asked(app, "clip") ?? { return assert false }).value == "https://ours.test/api/mcp"
     tell(mut app, "apps.drop", "c", "")
@@ -1688,12 +1722,12 @@ test "the books open on the latest month, and count sales by invoice or by payme
     assert (asked(app, "remember") ?? { return assert false }).key == "books-basis" && app.view().contains("Tax payable: VAT</td>")
     tell(mut app, "books.period", "", "2026")
     tell(mut app, "books.recalled", "", "accrual")
-    assert app.view().contains("2 entries")
+    assert app.view().split("<tbody data-id=").len() == 3
     // Choosing an account shows its entries, and choosing it again shows them all.
     tell(mut app, "books.account", "Sales", "")
-    assert app.view().contains("aria-pressed=\"true\">Sales") && app.view().contains("Sales · 2026 · USD · 1 entry")
+    assert app.view().contains("aria-pressed=\"true\">Sales") && app.view().contains("Entries in Sales") && app.view().split("<tbody data-id=").len() == 2
     tell(mut app, "books.account", "Sales", "")
-    assert app.view().contains("2 entries")
+    assert app.view().split("<tbody data-id=").len() == 3
 }
 
 test "the books are handed over as a file" {
@@ -1703,7 +1737,7 @@ test "the books are handed over as a file" {
     assert file.tag == "books-2026-10-usd-accrual.csv" && file.key == "text/csv" && file.value.contains("Accounts receivable,110.00,,USD")
     let none = started("/books", false)
     tell(mut none, "books.export", "", "")
-    assert asked(none, "text") is .None && none.view().contains("Your books write themselves")
+    assert asked(none, "text") is .None && none.view().contains("No entries yet")
 }
 
 test "a currency with nothing paid stays when only payments count" {
@@ -1747,7 +1781,7 @@ test "a payment without a day gets one where it is" {
 test "books that are missing invoices say so" {
     let app = started("/books", true)
     refuse(mut app, "server", "1", "No answer.")
-    assert app.view().contains("Your books are unavailable") && !app.view().contains("write themselves")
+    assert app.view().contains("Your books couldn't be loaded") && !app.view().contains("No entries yet")
     tell(mut app, "local", "", std.json.encode(booked("1", "2026-10-05", [])))
     tell(mut app, "books.export", "", "")
     assert (asked(app, "text") ?? { return assert false }).tag.ends_with("-incomplete.csv") && (asked(app, "toast") ?? { return assert false }).key == "bad"

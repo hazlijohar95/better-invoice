@@ -1,6 +1,6 @@
 # auth.md
 
-You are an agent. This page tells you how to get into someone's account at Invoice by Better-Accountant ({origin}), to work with their invoices. Not an agent? Read [Build on it]({origin}/developers).
+You are an agent. This page tells you how to get into someone's account at Invoice by Better-Accountant ({origin}), to work with their invoices. Not an agent? Read [the developer guide]({origin}/developers).
 
 You register with the email address of the account's owner, they log in and type a code that you show them, and you get a token. There's no way in without them: `anonymous` and `identity_assertion` aren't supported here. Someone who has no account yet gets one when they log in with Google.
 
@@ -124,7 +124,7 @@ The same assertion works as often as you like, until nobody has used it for 30 d
 
 ## When you're done
 
-Send either token to `{origin}/api/oauth/revoke` as `token=...`, form-encoded. That ends the connection, so both stop working. The user can do the same under [Settings, Connected Apps]({origin}/settings/apps).
+Send either token to `{origin}/api/oauth/revoke` as `token=...`, form-encoded. That ends the connection, so both stop working. The user can do the same under [Settings, Connected apps]({origin}/settings/apps).
 
 ## Errors when you register
 

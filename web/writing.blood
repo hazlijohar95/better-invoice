@@ -302,18 +302,18 @@ fn App.on_saved(mut app: App, e: Event) {
             app.prompt.dialog = .Conflict
             app.load_local()
         } else {
-            app.bad("Failed to save invoice", if e.ok { "The answer could not be read. Try again." } else { e.value.clone() })
+            app.bad("Could not save the invoice", if e.ok { "The answer could not be read. Try again." } else { e.value.clone() })
         }
         return
     }
     let name = r.invoice_fields.invoice_details.kind.title()
     if !mine {
-        app.good("$name saved successfully", r.invoice_fields.number())
+        app.good("$name saved", r.invoice_fields.number())
     } else if was_new {
-        app.good("$name saved successfully", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
+        app.good("$name saved", if r.storage is .Server { "Saved to your account." } else { "Saved in this browser." })
         app.go("/edit/${record_place(r).key()}")
     } else {
-        app.good("$name edited successfully", "Your changes are saved.")
+        app.good("$name saved", "")
     }
 }
 
@@ -337,12 +337,12 @@ fn App.store(mut app: App, form: Form, e: Event) -> bool {
     // Invoices that already share a number may keep it.
     let renumbered = if old is .Some(r) { r.invoice_fields.number() != form.invoice.number() } else { form.saved is .None }
     if renumbered && app.library.number_used(form) {
-        app.bad("Failed to save invoice", "You already have an invoice numbered ${form.invoice.short_number()}. Change the serial number.")
+        app.bad("Could not save the invoice", "You already have an invoice numbered ${form.invoice.short_number()}. Change the serial number.")
         return false
     }
     let ask: Option<Command> = if form.saved is .Some(place) { save_edit(place, move old, form, e.now) } else { .Some(save_new(app.library.target(), form, e.now)) }
     let command = ask ?? {
-        app.bad("Failed to save invoice", "It's no longer in this browser.")
+        app.bad("Could not save the invoice", "It's no longer in this browser.")
         return false
     }
     app.commands.push(command.then("saved", "${form.key} ${form.edits}"))

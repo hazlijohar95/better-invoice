@@ -8,12 +8,12 @@ pub enum Section { General, Details, Images, Apps, Keys, Webhooks, Data }
 /// Each section's address, icon and name, in the order they're listed.
 const SECTIONS: [(Section, str, str, str); 7] = [
     (.General, "/settings", "settings", "General"),
-    (.Details, "/settings/details", "id-badge", "Default Details"),
+    (.Details, "/settings/details", "id-badge", "Default details"),
     (.Images, "/settings/images", "image-sparkle", "Images"),
-    (.Apps, "/settings/apps", "connect", "Connected Apps"),
-    (.Keys, "/settings/keys", "fingerprint", "API Keys"),
+    (.Apps, "/settings/apps", "connect", "Connected apps"),
+    (.Keys, "/settings/keys", "fingerprint", "API keys"),
     (.Webhooks, "/settings/webhooks", "arrow-up-right", "Webhooks"),
-    (.Data, "/settings/data", "database", "Your Data"),
+    (.Data, "/settings/data", "database", "Your data"),
 ]
 
 fn Section.at(path: str) -> Option<Section> {
@@ -44,7 +44,7 @@ fn App.settings_view(app: App, section: Section) -> str {
     out.push(match section {
         .General => "${group("Appearance", "", app.theme_setting())}${group("Account", "", app.account_settings())}"
         .Details => app.details_settings()
-        .Images => "${when(app.library.server_pictures is .Failed, alert("bad", "Error while fetching images!", "The images in your account couldn't be loaded."))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
+        .Images => "${when(app.library.server_pictures is .Failed, alert("bad", "Your account's images couldn't be loaded", ""))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
         .Apps => app.apps_settings()
         .Keys => app.keys_settings()
         .Webhooks => app.webhooks_settings()
@@ -70,13 +70,18 @@ fn group(title: str, text: str, inner: str) -> str {
 fn account_list(what: str, state: Load, rows: Vec<str>) -> str {
     let inner = match state {
         .Waiting => bones("Loading your $what")
-        .Failed => setting("Your $what couldn't be loaded", "The server didn't answer.", button("outline", "$what.load", "", "Retry"))
+        .Failed => setting("Your $what couldn't be loaded", "", button("outline", "$what.load", "", "Retry"))
         .Ready => std.text.join(rows, "")
     }
     when(!inner.is_empty(), group("Your $what", "", inner))
 }
 
-fn access_badge(access: invoice.Access) -> str { if access is .Write { badge("blue", "Read and write") } else { badge("gray", "Read only") } }
+/// A key or app that was let in: what it may do, and the rest that's known about it.
+fn access_facts(access: invoice.Access, rest: [str]) -> str {
+    let parts: Vec<str> = [if access is .Write { "Read and write" } else { "Read only" }]
+    for r in rest { parts.push(r.clone()) }
+    apart(parts)
+}
 
 /// Asks for all of these lists that are wanted now.
 fn App.load_settings(mut app: App) {
@@ -85,31 +90,31 @@ fn App.load_settings(mut app: App) {
     app.load_apps()
 }
 
-/// One setting: what it does on the left, and what changes it on the right.
+/// One setting: its name on the left, with what it does when that needs saying, and what changes it on the right.
 fn setting(title: str, text: str, control: str) -> str {
-    "<div class=\"setting\"><div><strong>$title</strong><p>$text</p></div>$control</div>"
+    "<div class=\"setting\"><div><strong>$title</strong>${when(!text.is_empty(), "<p>$text</p>")}</div>$control</div>"
 }
 
 fn App.theme_setting(app: App) -> str {
-    setting("Theme", "How the app looks in this browser. Your invoices have their own theme.", segments("theme", "Theme", THEMES, app.theme))
+    setting("Theme", "", segments("theme", "Theme", THEMES, app.theme))
 }
 
 fn App.account_settings(app: App) -> str {
     if app.library.user is .Some(u) {
-        let sync = "<input type=\"checkbox\" class=\"switch-input\" role=\"switch\" aria-label=\"Allow Data Sync\" data-input=\"sync\"${when(u.syncs, " checked")}>"
-        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Allow Data Sync", "When this is on, new invoices, images and documents are saved to your account. When it's off, they stay in this browser.", sync)}"
+        let sync = "<input type=\"checkbox\" class=\"switch-input\" role=\"switch\" aria-label=\"Data sync\" data-input=\"sync\"${when(u.syncs, " checked")}>"
+        return "${setting(esc(u.name), esc(u.email), button("outline", "sign-out", "", "${icon("log-out")}Log out"))}${setting("Data sync", "Saves new invoices, images and documents to your account. When it's off, they stay in this browser.", sync)}"
     }
     match app.library.me {
-        .Waiting => setting("Checking your account...", "", "")
-        .Failed => setting("Your account couldn't be checked", "The server didn't answer.", button("outline", "refresh", "", "Retry"))
+        .Waiting => setting("Checking your account…", "", "")
+        .Failed => setting("Your account couldn't be checked", "", button("outline", "refresh", "", "Retry"))
         .Ready => setting("Not logged in", "Your invoices are kept in this browser.", when(app.library.can_sign_in, app.google_button()))
     }
 }
 
 fn App.details_settings(app: App) -> str {
-    if app.library.defaults_state is .Waiting { return empty("loader-circle", "Loading default details...", "", "") }
+    if app.library.defaults_state is .Waiting { return loading("Loading default details…") }
     let d: Defaults = if app.details is .Some(d) { d } else { app.library.defaults }
-    "${group("Company Details", "Your sender details, used to pre-fill every new invoice. Stored in this browser.", party_fields(d.company_details, "defaults.", []))}${group("Client Details", "Optional default client, editable on each invoice.", client_fields(d.client_details, "defaults.", []))}${button("", "defaults.save", "", "Save Details")}"
+    "${group("Your details", "Filled in on every new invoice. Kept in this browser.", party_fields(d.company_details, "defaults.", []))}${group("Usual client", "", client_fields(d.client_details, "defaults.", []))}${button("", "defaults.save", "", "Save details")}"
 }
 
 fn App.gallery(app: App, title: str, kind: invoice.ImageKind) -> str {
@@ -117,7 +122,7 @@ fn App.gallery(app: App, title: str, kind: invoice.ImageKind) -> str {
     for p in app.library.pictures {
         if p.kind != kind { continue }
         let key = "${p.storage.name()}/${esc(p.id)}"
-        tiles.push("<figure class=\"tile\"><img src=\"${esc(p.url)}\" alt=\"A saved ${kind.name()}\" loading=\"lazy\"><figcaption>${storage_badge(p.storage)}${icon_button("danger", "picture", key, "trash", "Delete this ${kind.name()}")}</figcaption></figure>")
+        tiles.push("<figure class=\"tile\"><img src=\"${esc(p.url)}\" alt=\"A saved ${kind.name()}\" loading=\"lazy\"><figcaption>${app.only_here(p.storage)}${icon_button("danger", "picture", key, "trash", "Delete this ${kind.name()}")}</figcaption></figure>")
     }
     group(title, "", "${app.add_picture(kind)}<div class=\"tiles\">$tiles</div>")
 }
@@ -133,7 +138,7 @@ fn App.data_settings(app: App) -> str {
 
 fn App.copy_setting(app: App, storage: invoice.Storage) -> str {
     let control = busy_button("outline", "copy", storage.name(), app.copying, "file-download", "Download")
-    setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included. Documents are only listed in it: download their files from the vault.", control)
+    setting("Download a copy", "One JSON file with ${if storage is .Local { "everything saved here" } else { "everything in your account" }}, logos and signatures included. Documents are only listed in it. Download their files from the vault.", control)
 }
 
 /// What has to be typed before everything in one place is deleted.
@@ -148,7 +153,7 @@ fn App.erase_dialog(app: App, storage: invoice.Storage, typed: str) -> str {
         ("Delete your account", "This removes your account and everything in it: ${app.library.holds(.Server)}. You're logged out everywhere. What's in this browser stays. Backups of the database keep a copy for up to 14 days.")
     }
     let field = Input { label: "Type \"$ERASE_WORD\" to confirm", path: "", value: typed.clone(), event: "erase.field" }.view([])
-    app.modal("trash", title, "This action cannot be undone.", "${alert("bad", "Proceed with caution!", text)}$field", app.actions("danger", if storage is .Local { "Delete data" } else { "Delete account" }, may_erase(typed)))
+    app.modal("$title?", text, field, app.actions("danger", if storage is .Local { "Delete data" } else { "Delete account" }, may_erase(typed)))
 }
 
 /// Typing and buttons on the default details, whose fields all start with `defaults.`.
@@ -171,7 +176,7 @@ fn App.on_settings(mut app: App, e: Event) -> bool {
             app.commands.push(save_defaults(app.library.defaults).then("defaults.saved", ""))
         }
         "defaults.saved" => {
-            if e.ok { app.good("Default details saved", "These details will pre-fill your new invoices.") } else { app.bad("Caution! Error Occurred!", e.value) }
+            if e.ok { app.good("Default details saved", "") } else { app.bad("Could not save your details", e.value) }
         }
         _ => return false
     }

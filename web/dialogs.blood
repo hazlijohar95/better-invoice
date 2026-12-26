@@ -92,11 +92,11 @@ fn App.on_prompt(mut app: App, e: Event) {
         "uploaded" => {
             app.prompt.busy = false
             if e.ok {
-                app.good("Image uploaded successfully", "")
+                app.good("Image uploaded", "")
                 if app.prompt.dialog is .Draw { app.prompt.dialog = .None }
                 app.library.load_pictures(mut app.commands)
             } else {
-                app.bad("Failed to upload image", e.value)
+                app.bad("Could not upload the image", e.value)
             }
         }
         "events" | "transfer" | "delete" | "picture" => {
@@ -131,9 +131,9 @@ fn App.on_prompt(mut app: App, e: Event) {
             if e.ok {
                 app.library.show_deleted(Place { storage: .Local, id: e.key.clone() }, mut app.commands)
                 app.move_draft(e.key)
-                app.good("Invoice moved to server", "The invoice is saved to your account and its local copy has been removed.")
+                app.good("Invoice moved to your account", "")
             } else {
-                app.bad("Invoice saved to server; local copy still exists", "The local copy could not be removed. It shows again when you log out, and you can delete it then.")
+                app.bad("Saved to your account, but still in this browser too", "The copy here could not be removed. It shows again when you log out, and you can delete it then.")
             }
         }
         "reopen" => {
@@ -194,16 +194,16 @@ fn App.upload(mut app: App, e: Event) {
     let kind = invoice.ImageKind.parse(e.key) ?? { return }
     if app.prompt.busy { return }
     if !e.ok {
-        app.bad("Failed to upload image", e.value)
+        app.bad("Could not upload the image", e.value)
         return
     }
     if !invoice.holds_image(e.value) {
-        app.bad("Failed to upload image", "Only PNG and JPG images can be used.")
+        app.bad("Could not upload the image", "Only PNG and JPG images can be used.")
         return
     }
     let start = e.value.find(",") ?? 0
     if (e.value.len() - start) / 4 * 3 > kind.limit() {
-        app.bad("Failed to upload image", "It must be smaller than ${kind.limit() / 1000} KB.")
+        app.bad("Could not upload the image", "It must be smaller than ${kind.limit() / 1000} KB.")
         return
     }
     app.wait_for(save_picture(app.library.target(), kind, e.value, e.id, e.now).then("uploaded", ""))
@@ -314,7 +314,7 @@ fn App.confirm(mut app: App, e: Event) {
 fn App.on_confirmed(mut app: App, e: Event) {
     app.prompt.busy = false
     let parts = e.key.splitn(" ", 2)
-    let failure: str = match parts[0] { "event" => "Couldn't add this", "dated" => "Couldn't add the day", "unevent" => "Couldn't take this back", "delete" => "Failed to delete invoice!", "share" => "Could not make the link", "unshare" => "Could not stop sharing", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
+    let failure: str = match parts[0] { "event" => "Couldn't add this", "dated" => "Couldn't add the day", "unevent" => "Couldn't take this back", "delete" => "Could not delete the invoice", "share" => "Could not make the link", "unshare" => "Could not stop sharing", "erase" => "Failed to delete your data", _ => "Failed to delete image" }
     if !e.ok {
         app.bad(failure, e.value)
         // It may be stored all the same, with only the answer lost.
@@ -340,11 +340,11 @@ fn App.on_confirmed(mut app: App, e: Event) {
         "delete" => {
             if parts.len() == 2 && place_of(parts[1]) is .Some(place) { app.library.show_deleted(place, mut app.commands) }
             if parts.len() == 2 { app.library.drop_draft(parts[1], mut app.commands) }
-            app.good("Invoice deleted successfully!", "")
+            app.good("Invoice deleted", "")
         }
         "erase" => app.on_erased(if parts[1] == "server" { .Server } else { .Local })
         _ => {
-            app.good("Image deleted successfully", "")
+            app.good("Image deleted", "")
             app.library.load_pictures(mut app.commands)
         }
     }
@@ -354,7 +354,7 @@ fn App.on_confirmed(mut app: App, e: Event) {
 fn App.on_transferred(mut app: App, e: Event) {
     if !e.ok {
         app.prompt.busy = false
-        app.bad("Could not move invoice to server", "${e.value} Your local invoice has been kept.")
+        app.bad("Could not move the invoice", "${e.value} It's still in this browser.")
         return
     }
     if e.read<invoice.Record>() is .Some(r) { app.library.show(r, mut app.commands) }

@@ -41,20 +41,20 @@ fn App.share_dialog(app: App, place: Place) -> str {
     let about = app.about(place)
     let name = std.text.lower(r.invoice_fields.invoice_details.kind.title())
     if place.storage is .Local {
-        return app.modal("arrow-up-right", "Share link", "Only what's in your account can have a link.", "${alert("", "This $name is only in this browser", "Move it to your account first. Then you can make a link for it.")}$about", button("", "transfer", place.key(), "Move to server"))
+        return app.modal("Share link", "This $name is only in this browser. Move it to your account to make a link for it.", about, button("", "transfer", place.key(), "Move to your account"))
     }
     let .Some(link) = r.link else {
-        return app.modal("arrow-up-right", "Share link", "Let your client open this $name in a browser.", "$about${alert("", "Anyone with the link can see it", "They can also download it, without logging in. They always see it as it was last saved, and whether it's paid. They don't see the notes on its payments.")}", app.actions("", "Make a link", true))
+        return app.modal("Share link", "Anyone with the link can see and download this $name without logging in. They see it as it was last saved, and whether it's paid, but not the notes on its payments.", about, app.actions("", "Make link", true))
     }
     let off = when(app.prompt.busy, " disabled")
-    app.modal("arrow-up-right", "Share link", "Anyone with the link can see and download this $name.", "$about${alert("", "It has a link", "When you stop sharing, the link stops working for good. A new one will be different.")}", "<button type=\"button\" class=\"button outline\" data-on=\"unshare\" data-key=\"\"$off>Stop sharing</button><a class=\"button outline\" href=\"${invoice.LINK}${esc(link)}\" target=\"_blank\" rel=\"noreferrer\">Open</a><button type=\"button\" class=\"button\" data-on=\"link.copy\" data-key=\"${esc(link)}\"$off>Copy link</button>")
+    app.modal("Share link", "Anyone with the link can see and download this $name.", "$about<p>If you stop sharing, this link stops working for good.</p>", "<button type=\"button\" class=\"button outline\" data-on=\"unshare\" data-key=\"\"$off>Stop sharing</button><a class=\"button outline\" href=\"${invoice.LINK}${esc(link)}\" target=\"_blank\" rel=\"noreferrer\">Open</a><button type=\"button\" class=\"button\" data-on=\"link.copy\" data-key=\"${esc(link)}\"$off>Copy link</button>")
 }
 
 /// The page behind a link.
 fn App.shared_view(app: App) -> str {
     let brand = "<a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"22\" height=\"22\"><span>Invoice <small>by Better-Accountant</small></span></a>"
     let .Some(r) = app.shared.record else {
-        let main = if app.shared.lost.is_empty() { empty("loader-circle", "Opening…", "", "") } else { empty("file-alert", "There's nothing to show", app.shared.lost, "") }
+        let main = if app.shared.lost.is_empty() { loading("Opening…") } else { empty("There's nothing to show", app.shared.lost, "") }
         return "<div class=\"shared\"><header>$brand</header><main data-id=\"shared\">$main</main></div>"
     }
     // Whether it was sent is no news to whoever got it.

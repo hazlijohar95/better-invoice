@@ -1,5 +1,5 @@
 ---
-title: "Build on it"
+title: "Developer guide"
 summary: "Reach your invoices, payments and documents from another program."
 ---
 
@@ -7,7 +7,7 @@ Everything the app does with an account goes through a JSON API, and your own pr
 
 ## Make a key
 
-Log in, open [Settings, API Keys](/settings/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys or webhooks.
+Log in, open [Settings, API keys](/settings/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys or webhooks.
 
 Send it with every request:
 
@@ -17,7 +17,7 @@ curl {origin}/api/invoices -H "Authorization: Bearer $KEY"
 
 A key is shown once. Whoever has it can use the account, so keep it on a server and out of web pages: a browser on another site can't use it. If one gets out, delete it: it stops working at once.
 
-Saving needs **Allow Data Sync** to be on under Settings. A key can make 600 requests a minute, and gets a `429` after that. So can a connected app, with all of its tokens together.
+Saving needs **Data sync** to be on under Settings. A key can make 600 requests a minute, and gets a `429` after that. So can a connected app, with all of its tokens together.
 
 ## Add an invoice
 
