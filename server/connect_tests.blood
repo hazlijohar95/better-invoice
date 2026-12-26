@@ -155,6 +155,14 @@ test "a connection goes on for as long as it's used, and a stolen token ends it"
         assert renew(PAGE_APP, first.refresh_token).status == 400
         assert listing(second.access_token) == 401 && renew(PAGE_APP, second.refresh_token).status == 400 && apps_of(ada)?.is_empty()
 
+        // Also when whoever has the copy went on with it for days before the app came back.
+        let copied = connected(ada, .Write)?
+        let theirs = tokens_in(renew(PAGE_APP, copied.refresh_token))?
+        let _ = sql"UPDATE connection_tokens SET spent_at = spent_at - 259200000 WHERE spent_at IS NOT NULL".exec()?
+        let later = tokens_in(renew(PAGE_APP, theirs.refresh_token))?
+        assert renew(PAGE_APP, copied.refresh_token).status == 400
+        assert listing(later.access_token) == 401 && apps_of(ada)?.is_empty()
+
         let done = connected(ada, .Read)?
         assert http.call(.Post, "/api/oauth/revoke", FORM, fields([("token", done.refresh_token)])).status == 200 && listing(done.access_token) == 401
         assert http.call(.Post, "/api/oauth/revoke", FORM, fields([("token", "nothing")])).status == 200

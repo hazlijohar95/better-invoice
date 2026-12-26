@@ -14,9 +14,9 @@ const CODE_MS: i64 = 5 * 60 * 1000
 const ACCESS_MS: i64 = 60 * 60 * 1000
 /// How long a connection lasts that nobody uses.
 const REFRESH_MS: i64 = 30 * 24 * 60 * 60 * 1000
-/// How long a refresh token works once more, for an app that asks twice at a time or didn't get the answer.
+/// How long a refresh token still works after it's traded, for an app that asks twice at a time or didn't get
+/// the answer.
 const GRACE_MS: i64 = 60 * 1000
-const DAY_MS: i64 = 24 * 60 * 60 * 1000
 
 /// What access tokens start with, where API keys have `bai`.
 const TOKEN: str = "bat"
@@ -100,16 +100,7 @@ fn Config.client(c: Config, id: str) -> Option<Client> needs { Web } {
 /// anything that could be inside some network.
 fn is_page(id: str, origin: str) -> bool {
     let at = plain_url(id) ?? { return false }
-    at.scheme == "https" && is_public(at.host) && at.port is .None && at.path.len() > 1 && at.origin() != origin
-}
-
-/// Whether a host is a name on the internet, rather than an address or a name inside a network.
-fn is_public(host: str) -> bool {
-    let parts = host.split(".")
-    let last = parts[parts.len() - 1]
-    if parts.len() < 2 || last.is_empty() { return false }
-    for c in last.chars() { if c >= '0' && c <= '9' && !last.starts_with("xn--") { return false } }
-    !(std.text.lower(last) == "local" || std.text.lower(last) == "internal" || std.text.lower(last) == "localhost")
+    at.scheme == "https" && invoice.is_public(at.host) && at.port is .None && at.path.len() > 1 && at.origin() != origin
 }
 
 /// An address without a login or a fragment, and with nothing in it that browsers read their own way.
@@ -125,7 +116,7 @@ fn is_here(at: std.url.Url) -> bool { at.scheme == "http" && (at.host == "localh
 /// Whether people may be sent to an address: a site, or a program on their own computer.
 fn may_return(uri: str) -> bool {
     let at = plain_url(uri) ?? { return false }
-    is_here(at) || (at.scheme == "https" && is_public(at.host))
+    is_here(at) || (at.scheme == "https" && invoice.is_public(at.host))
 }
 
 /// Whether an address is one that the app named. A program on someone's computer gets whichever port is free.
@@ -281,6 +272,7 @@ fn connect_app(who: Caller, wish: Wish, access: invoice.Access, first: First) ->
     let id = new_id()?
     let b = sql.batch()
     let user = who.ask(mut b)
+    who.lock(mut b)
     // What's over goes first, anyone's.
     let _ = b.exec(sql"DELETE FROM connection_tokens WHERE ends_at < ${who.now}")
     let _ = b.exec(sql"DELETE FROM connections WHERE NOT EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id)")
@@ -356,8 +348,9 @@ fn Config.trade(c: Config, req: http.Request) -> http.Response needs { sql.Db, s
 
 fn scope_of(access: str) -> str { if access == "write" { "read write" } else { "read" } }
 
+/// One that was traded stays until it would have ended, to notice when a copy is used.
 fn drop_old_tokens(mut b: sql.Batch, connection: str, now: i64) {
-    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE connection_id = $connection AND (ends_at < $now OR spent_at < ${now - DAY_MS})")
+    let _ = b.exec(sql"DELETE FROM connection_tokens WHERE connection_id = $connection AND ends_at < $now")
 }
 
 /// Adds a token to a connection, or has one that's there last longer. Changes nothing when it was
@@ -416,9 +409,10 @@ fn ConnectionRow.app(row: ConnectionRow) -> invoice.ConnectedApp {
 }
 
 fn list_apps(who: Caller) -> Asked<Vec<invoice.ConnectedApp>> needs { sql.Db } fails { sql.Error } {
-    // One that never came for its tokens isn't connected.
+    // One that never came for its tokens isn't connected. An agent that was let in has a day to come, and
+    // has to be here for that long, or nobody could stop it.
     who.rows<ConnectionRow>(sql"SELECT id, client, name, site, access, created_at, used_at FROM connections
-        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind IN ('refresh', 'assertion') AND ends_at > ${who.now})
+        WHERE user_id = ${who.id()} AND EXISTS (SELECT 1 FROM connection_tokens WHERE connection_id = connections.id AND kind IN ('refresh', 'assertion', 'claim') AND ends_at > ${who.now})
         ORDER BY created_at DESC, id")?
         .map({ move rows => [row.app() for row in rows] })
 }

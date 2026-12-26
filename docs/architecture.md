@@ -44,7 +44,7 @@ A document is found by the words inside it. `documents.js` reads PDFs, CSV files
 
 A document can go with one invoice. It holds the invoice's id, which stays the same when the invoice moves to the account, so deleting an invoice leaves its documents in the vault.
 
-The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if they outnumber the files that do have a document, since that means something is wrong with the database; the Worker's log then says so.
+The row in Postgres is written after the file, and deleted before it. If the Worker stops in between, a file stays in R2 that nothing points at, and nobody can reach it. Once a day the Worker deletes such files, when they're more than a day old. It deletes none if most accounts have more such files than others, since that means something is wrong with the database; the Worker's log then says so.
 
 Documents kept in the browser are only as safe as the browser's storage. The app asks it not to clear them when it's short of room, and the browser may refuse.
 
@@ -71,6 +71,6 @@ An AI app gets in with a key, or by asking the account's owner at `/connect`, wh
 An agent without a screen, such as one in a terminal, follows [auth.md](https://workos.com/auth-md), WorkOS's protocol for agents that register themselves. `content/auth.md` tells it how, and the site shows that at `/auth.md`; `agent_auth` in the metadata says the same for programs. It gets a link and a six-digit code to show the account's owner, who logs in at `/connect` and types it. From there it's a connection like any app's. `server/agent.blood` has what differs:
 
 - Only `service_auth` is supported. `anonymous` needs accounts without an owner, and `identity_assertion` a list of companies whose word we take for who someone is.
-- What an agent asks is stored in `claims` before anyone allows it, for a day at most, with the email address it gave. The Worker lets one address register 10 times a minute.
+- What an agent asks is stored in `claims` before anyone allows it, with the email address it gave. It counts for a day, and the daily job deletes it after that. The Worker lets one address register 10 times a minute.
 - A code belongs to one link and one email address, lasts 10 minutes and can be typed five times.
 - The `identity_assertion` is a JWT in the protocol. Ours is a random token like the others, so disconnecting ends it at once and there's no signing key to keep. Only we ever read it.

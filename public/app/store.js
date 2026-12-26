@@ -67,10 +67,10 @@ export const all = async (store) => {
 export const put = (store, record) => run(store, "readwrite", (s) => s.put(record))
 export const remove = (store, id) => run(store, "readwrite", (s) => s.delete(id))
 
-/** What every store holds, with invoices the app can't read too. */
-export async function everything() {
+/** What every store holds, with invoices the app can't read too. Of the drafts only those that `email` may see. */
+export async function everything(email = "") {
   const [invoices, images, defaultDetails, documents, drafts] = await Promise.all(["inv_invoices", "inv_images", "inv_default_details", "inv_documents", "inv_drafts"].map(all))
-  return { invoices, images, defaultDetails, documents, drafts }
+  return { invoices, images, defaultDetails, documents, drafts: drafts.filter((d) => !d.owner || d.owner === email) }
 }
 
 /** Does `work` on the documents, their files and their texts, all of it or none. */

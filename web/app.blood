@@ -99,13 +99,14 @@ fn route_of(address: str) -> Route {
     }
 }
 
-/// `local/9f2c`, as addresses and buttons name a saved invoice or picture.
+/// `local/9f2c`, as addresses and buttons name a saved invoice or picture. The id of one in the account
+/// becomes part of the address it's asked from, where `../` would lead to something else.
 fn place_of(text: str) -> Option<Place> {
     let parts = text.splitn("/", 2)
     if parts.len() != 2 || parts[1].is_empty() { return .None }
     match parts[0] {
         "local" => .Some(Place { storage: .Local, id: parts[1].clone() })
-        "server" => .Some(Place { storage: .Server, id: parts[1].clone() })
+        "server" if invoice.is_id(parts[1]) => .Some(Place { storage: .Server, id: parts[1].clone() })
         _ => .None
     }
 }

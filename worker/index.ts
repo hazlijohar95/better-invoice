@@ -36,6 +36,13 @@ type Ask =
 
 /** Room for an invoice with the largest logo and signature the app takes. */
 const MAX_BODY = 2 * 1024 * 1024;
+/** What programs without a key send is small. */
+const MAX_OPEN_BODY = 16 * 1024;
+/**
+ * The most commas in a body. The API needs memory for each value between them, a hundred times what `{},`
+ * takes, and it reads the body before it knows who sent it. A picture has none.
+ */
+const MAX_COMMAS = 200_000;
 /** How long Postgres or Google may take to answer. */
 const WAIT_MS = 10_000;
 
@@ -60,8 +67,8 @@ export default {
 		if (await isTooMuch(request)) return refuse(429, "This API key is used too often. Wait a minute.", { "Retry-After": "60" });
 		// A file goes to R2 without passing through the API, which only says where to.
 		if (isFile(request)) return handle(request, new Uint8Array());
-		const body = await read(request);
-		if (!body) return refuse(413, "This is too large to save. Try a smaller logo or signature.");
+		const body = await read(request, /^\/api\/(oauth|agent)\//.test(new URL(request.url).pathname) ? MAX_OPEN_BODY : MAX_BODY);
+		if (!body || hasTooMany(body)) return refuse(413, "This is too large. Try a smaller logo or signature, or fewer lines.");
 		return handle(request, body);
 	},
 	async queue({ messages }) {
@@ -81,8 +88,10 @@ function refuse(status: number, message: string, headers?: Record<string, string
 async function isTooMuch(request: Request): Promise<boolean> {
 	const shown = request.headers.get("Authorization");
 	if (!shown) return false;
+	// The API takes `bearer` in any case and with more spaces, and each way of writing it mustn't have a count of its own.
+	const key = shown.replace(/^bearer +/i, "");
 	// Counted by a hash, so that the key itself is handed to nothing else.
-	const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(shown)));
+	const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(key)));
 	return !(await env.KEY_LIMIT.limit({ key: hex(sum) })).success;
 }
 
@@ -90,13 +99,32 @@ async function isTooMuch(request: Request): Promise<boolean> {
 async function isCrowding(request: Request): Promise<boolean> {
 	const from = request.headers.get("CF-Connecting-IP");
 	if (!from || !new URL(request.url).pathname.startsWith("/api/agent/")) return false;
-	return !(await env.AGENT_LIMIT.limit({ key: from })).success;
+	return !(await env.AGENT_LIMIT.limit({ key: network(from) })).success;
+}
+
+/** An IPv4 address, or the first half of an IPv6 one: whoever has one of those has all that start the same. */
+function network(address: string): string {
+	if (!address.includes(":")) return address;
+	const [start = "", end] = address.split("::");
+	const groups = start ? start.split(":") : [];
+	if (end !== undefined) {
+		const last = end ? end.split(":") : [];
+		while (groups.length + last.length < 8) groups.push("0");
+		groups.push(...last);
+	}
+	return groups.slice(0, 4).join(":");
 }
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 function isFile(request: Request): boolean {
 	return request.body !== null && request.headers.get("Content-Type") === "application/octet-stream";
+}
+
+function hasTooMany(body: Uint8Array): boolean {
+	let commas = 0;
+	for (const byte of body) if (byte === 0x2c) commas++;
+	return commas > MAX_COMMAS;
 }
 
 /** The body, or nothing as soon as it turns out to be larger than `most`. */
@@ -150,7 +178,7 @@ async function handle(request: Request, body: Uint8Array): Promise<Response> {
 		method: request.method,
 		target: url.pathname + url.search,
 		// The only ones the API reads.
-		headers: ["Host", "Origin", "Cookie", "Authorization", "Content-Type", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"]
+		headers: ["Origin", "Cookie", "Authorization", "Content-Type", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"]
 			.map((name) => [name, request.headers.get(name)])
 			.filter(([, value]) => value)
 			.map(([name, value]) => `${name}: ${value}\r\n`)
@@ -226,6 +254,8 @@ async function dropFiles(names: string[]): Promise<void> {
 async function sweep(before: number): Promise<void> {
 	const sql = neon(env.DATABASE_URL);
 	const strays: string[] = [];
+	/** For each account, how many more of its files have a document than don't. */
+	const balance = new Map<string, number>();
 	let kept = 0;
 	let cursor: string | undefined;
 	do {
@@ -242,10 +272,16 @@ async function sweep(before: number): Promise<void> {
 		);
 		const owned = new Set(known.map((row) => row.name));
 		kept += owned.size;
+		for (const name of names) {
+			const owner = name.split("/")[1] ?? "";
+			balance.set(owner, (balance.get(owner) ?? 0) + (owned.has(name) ? 1 : -1));
+		}
 		strays.push(...names.filter((name) => !owned.has(name)));
 	} while (cursor);
-	// Strays are rare. This many means that it's the wrong database, or one that lost its rows.
-	if (strays.length > kept) throw new Error(`${strays.length} files have no document and only ${kept} do, so none were deleted`);
+	// Strays are rare. When most accounts have mostly those, it's the wrong database, or one that lost its rows.
+	// Accounts are counted and not files, or one with many strays could stop this for everyone.
+	const odd = [...balance.values()].filter((more) => more < 0).length;
+	if (odd * 2 > balance.size) throw new Error(`${strays.length} files have no document and only ${kept} do, so none were deleted`);
 	console.log(`sweeping up ${strays.length} files, keeping ${kept}`);
 	await dropFiles(strays);
 }

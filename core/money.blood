@@ -54,6 +54,19 @@ fn Rate.is_included(rate: Rate, details: Details) -> bool {
     details.prices_include_tax && rate.role is .Tax && rate.kind is .Percentage && rate.value.is_positive()
 }
 
+/// The most lines an invoice can have, and the most discounts, fees and taxes. Every tax looks at every
+/// line, so without a limit a small document could take minutes to add up.
+pub const MAX_ITEMS: u64 = 5000
+pub const MAX_RATES: u64 = 30
+/// The most groups of lines that hold different percentages of tax.
+const MAX_PARTS: u64 = 100
+
+/// Whether an invoice is small enough to be added up.
+fn Invoice.is_countable(inv: Invoice) -> bool {
+    inv.items.len() <= MAX_ITEMS && inv.invoice_details.billing_details.len() <= MAX_RATES
+        && !std.slice.any(inv.items, { i => i.untaxed.len() > MAX_RATES })
+}
+
 /// Whether a percentage tax is charged on the line.
 pub fn Item.owes(item: Item, tax: Rate) -> bool { tax.id.is_empty() || !std.slice.any(item.untaxed, { id => id == tax.id }) }
 
@@ -61,6 +74,7 @@ pub fn Item.owes(item: Item, tax: Rate) -> bool { tax.id.is_empty() || !std.slic
 /// charged on, less those lines' share of the discounts and fees. None is ever taken of another of
 /// its own kind.
 pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
+    if !inv.is_countable() { fail std.Overflow {} }
     let d = inv.invoice_details
     let code = d.currency
     let subtotal = decimal.Decimal.ZERO
@@ -74,11 +88,13 @@ pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
         charges.push(move charge)
     }
     let total = net
+    let insides: Vec<decimal.Decimal> = []
+    for item in inv.items { insides.push(d.inside(item)?) }
     for rate in d.billing_details {
         if !(rate.role is .Tax) { continue }
         // One that no line has isn't mentioned at all.
         if rate.kind is .Percentage && !inv.items.is_empty() && !std.slice.any(inv.items, { i => i.owes(rate) }) { continue }
-        let charge = inv.tax(rate, subtotal, net)?
+        let charge = inv.tax(rate, insides, subtotal, net)?
         if !charge.included { total = total.checked_add(charge.amount)? }
         charges.push(move charge)
     }
@@ -89,22 +105,32 @@ pub fn Invoice.totals(inv: Invoice) -> Totals fails { std.Overflow } {
 @derive(Copy)
 struct Part { inside: decimal.Decimal, amount: decimal.Decimal }
 
-fn Invoice.tax(inv: Invoice, rate: Rate, subtotal: decimal.Decimal, net: decimal.Decimal) -> Charge fails { std.Overflow } {
+/// How much tax the price of a line holds, as a part of one.
+fn Details.inside(d: Details, item: Item) -> decimal.Decimal fails { std.Overflow } {
+    let sum = decimal.Decimal.ZERO
+    for r in d.billing_details { if r.is_included(d) && item.owes(r) { sum = sum.checked_add(percent(r.value)?)? } }
+    sum
+}
+
+fn Invoice.tax(inv: Invoice, rate: Rate, insides: [decimal.Decimal], subtotal: decimal.Decimal, net: decimal.Decimal) -> Charge fails { std.Overflow } {
     let d = inv.invoice_details
     let code = d.currency
     if rate.kind is .Fixed { return rate.charge(net, code)? }
     let included = rate.is_included(d)
     let parts: Vec<Part> = []
     let taxed = decimal.Decimal.ZERO
-    for item in inv.items {
+    for n in 0..inv.items.len() {
+        let item = inv.items[n]
         if !item.owes(rate) { continue }
-        let inside = decimal.Decimal.ZERO
-        for r in d.billing_details { if r.is_included(d) && item.owes(r) { inside = inside.checked_add(percent(r.value)?)? } }
+        let inside = insides[n]
         let amount = item.total(code)?
         taxed = taxed.checked_add(amount)?
         match parts.find_index({ p => p.inside == inside }) {
             .Some(i) => { parts[i].amount = parts[i].amount.checked_add(amount)? }
-            .None => parts.push(Part { inside, amount })
+            .None => {
+                if parts.len() == MAX_PARTS { fail std.Overflow {} }
+                parts.push(Part { inside, amount })
+            }
         }
     }
     let base = decimal.Decimal.ZERO

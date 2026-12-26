@@ -49,7 +49,10 @@ pub fn is_day(text: str) -> bool {
 const MAX_EXTENSIONS: u64 = 65_536
 
 fn check_extensions(mut out: Vec<Issue>, text: str, path: str) {
-    require(mut out, text.len() <= MAX_EXTENSIONS, path, "Extensions can't be over ${MAX_EXTENSIONS / 1024} KB")
+    if text.len() > MAX_EXTENSIONS {
+        out.push(Issue { path: path.clone(), message: "Extensions can't be over ${MAX_EXTENSIONS / 1024} KB" })
+        return
+    }
     let found = std.json.Value.parse(text) ?? {
         out.push(Issue { path: path.clone(), message: "Extensions must be JSON" })
         return
@@ -67,6 +70,9 @@ pub fn Item.issues(item: Item, path: str) -> Vec<Issue> {
 
 pub fn Invoice.issues(inv: Invoice) -> Vec<Issue> {
     let out: Vec<Issue> = []
+    require(mut out, inv.items.len() <= MAX_ITEMS, "items", "An invoice can have $MAX_ITEMS lines at most")
+    require(mut out, inv.invoice_details.billing_details.len() <= MAX_RATES, "invoiceDetails.billingDetails", "An invoice can have $MAX_RATES discounts, fees and taxes at most")
+    if !out.is_empty() { return out }
     let company = inv.company_details
     need(mut out, company.name, "companyDetails.name", "Enter your name, or your business's")
     check_fields(mut out, company.metadata, "companyDetails.metadata")

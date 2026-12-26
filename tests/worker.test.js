@@ -234,6 +234,35 @@ test("files that no document has are swept up after a day", async () => {
   assert.deepEqual(await stored(), ours)
 })
 
+test("one account with many stray files doesn't keep the others' from being swept up", async () => {
+  for (const who of ["ada", "eve"]) assert.equal((await add(who, "one", who)).status, 201)
+  const bucket = await worker.getR2Bucket("DOCUMENTS")
+  for (let i = 0; i < 9; i++) await bucket.put(`documents/eve/stray-${i}`, "x")
+  await sweep(2)
+  assert.deepEqual(await stored(), ["documents/ada/one", "documents/eve/one"])
+})
+
+test("two files under one id at once can't be stored as the smaller one", async () => {
+  let go
+  const gate = new Promise((done) => { go = done })
+  const size = 100_000
+  const body = new ReadableStream({
+    async start(out) {
+      out.enqueue(new Uint8Array(1000))
+      await gate
+      out.enqueue(new Uint8Array(size - 1000))
+      out.close()
+    },
+  })
+  const large = call("ada", "POST", "?id=one&name=one.csv", { body, duplex: "half", headers: { "Content-Length": String(size) } })
+  await new Promise((done) => setTimeout(done, 300))
+  assert.equal((await add("ada", "one", "a,b")).status, 201)
+  go()
+  assert.equal((await large).status, 409)
+  assert.deepEqual(await stored(), [])
+  assert.equal((await db.query("SELECT * FROM documents")).rows.length, 0)
+})
+
 test("nothing is swept up when most files seem to have no document", async () => {
   assert.equal((await add("ada", "one", "a,b")).status, 201)
   await db.exec("DELETE FROM documents")
@@ -284,7 +313,10 @@ test("payments are added once and taken back in Postgres", async () => {
   // The same id again replaces it, and moving an invoice again leaves only the events it has now.
   assert.deepEqual((await send("POST", "/b/events", { ...first, amount: "0.5" })).events, [{ ...first, amount: "0.5" }])
   assert.equal((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid })).events.length, 1)
-  assert.deepEqual((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid, events: [] })).events, [])
+  // But not one that was noted here since.
+  assert.deepEqual((await send("POST", "", { id: "b", revision: "r", invoiceFields: valid, events: [] })).events, [{ ...first, amount: "0.5" }])
+  await send("POST", "", { id: "c", revision: "r", invoiceFields: { ...valid, invoiceDetails: { ...valid.invoiceDetails, serialNumber: "2" } }, events: [first] })
+  assert.deepEqual((await send("POST", "", { id: "c", revision: "r", invoiceFields: { ...valid, invoiceDetails: { ...valid.invoiceDetails, serialNumber: "2" } }, events: [] })).events, [])
   assert.equal((await send("DELETE", "/a/events/p1")).events.length, 1)
 })
 
@@ -326,14 +358,15 @@ test("a program adds an invoice, notes a payment and uploads a file with only a 
 })
 
 test("a key can only read, is counted by itself, and stops at once when it's deleted", async () => {
-  const { key, use } = await withKey("ada", "read")
+  const { key, secret, use } = await withKey("ada", "read")
   const other = await withKey("ada", "read")
   assert.equal((await use("POST", "/invoices", { invoiceFields: valid })).status, 403)
   assert.equal((await use("DELETE", "/me")).status, 403)
   // The count starts again with each minute of the clock, which may turn once on the way.
   let last = 200
   for (let i = 0; i < 2 * KEY_LIMIT + 1 && last === 200; i++) {
-    const answer = await use("GET", "/health")
+    // However it's written, it's the same key.
+    const answer = await use("GET", "/health", undefined, { Authorization: `${["Bearer", "bearer ", "BEARER  "][i % 3]} ${secret}` })
     await answer.text()
     last = answer.status
   }
@@ -359,6 +392,68 @@ async function until(check) {
   }
   assert.fail(`never happened: ${check}`)
 }
+
+test("a change is only taken from our own pages, and not from the http address of the same site", async () => {
+  const put = async (origin) => {
+    const r = await worker.dispatchFetch(`${SITE}/api/me`, { method: "PUT", headers: { Cookie: "invoicely_session=ada", Origin: origin }, body: '{"syncs":true}' })
+    await r.text()
+    return r.status
+  }
+  assert.equal(await put(SITE), 204)
+  for (const other of ["http://vault.test", "https://shop.vault.test", "https://evil.test", "null"]) assert.equal(await put(other), 403)
+})
+
+test("a small invoice stays small, whatever numbers others keep with it", async () => {
+  const body = JSON.stringify({ id: "a", revision: "1", invoiceFields: { ...valid, extensions: { "com.erp": "N" } } }).replace('"N"', `[${Array(500).fill("1e131071").join()}]`)
+  const made = await worker.dispatchFetch(`${SITE}/api/invoices`, { method: "POST", headers: { Cookie: "invoicely_session=ada" }, body })
+  assert.equal(made.status, 201)
+  const text = await made.text()
+  assert.ok(text.length < 2 * body.length && text.includes("1e131071"))
+})
+
+test("a body that takes much more memory or time than it's long is refused before anyone's looked up", async () => {
+  const send = async (path, body) => {
+    const r = await worker.dispatchFetch(`${SITE}/api${path}`, { method: "POST", headers: { Cookie: "invoicely_session=nobody" }, body })
+    await r.text()
+    return r.status
+  }
+  const invoice = (rates, items) => JSON.stringify({ invoiceFields: { ...valid, invoiceDetails: { ...valid.invoiceDetails, pricesIncludeTax: true, billingDetails: Array(rates).fill({ label: "Tax", value: 1 }) }, items: Array(items).fill({ name: "A" }) } })
+  assert.equal(await send("/invoices", invoice(1, 300_000)), 413)
+  assert.equal(await send("/oauth/token", "a&".repeat(10_000)), 413)
+  assert.equal(await send("/agent/identity", " ".repeat(20_000)), 413)
+  const start = performance.now()
+  assert.equal(await send("/invoices", invoice(3000, 3000)), 422)
+  assert.ok(performance.now() - start < 2000)
+  assert.equal(await send("/invoices", invoice(1, 100)), 401)
+})
+
+test("accounts can use the same ids, for invoices and for events", async () => {
+  for (const who of ["ada", "eve"]) {
+    assert.equal((await api(who, "POST", "/invoices", { id: "order-1", revision: "1", invoiceFields: { ...valid, clientDetails: { name: who } } })).status, 201)
+    assert.equal((await api(who, "POST", "/invoices/order-1/events", { id: "p", type: "paid", note: who })).status, 200)
+  }
+  assert.equal((await api("eve", "DELETE", "/invoices/order-1")).status, 204)
+  const ours = await (await api("ada", "GET", "/invoices/order-1")).json()
+  assert.deepEqual([ours.invoiceFields.clientDetails.name, ours.events.map((e) => e.note)], ["ada", ["ada"]])
+})
+
+test("what Postgres can't store is refused as a mistake in the request", async () => {
+  assert.equal((await api("ada", "POST", "/keys", { name: "a\u0000", access: "read" })).status, 422)
+  assert.equal((await api("ada", "GET", "/documents/search?q=%00a")).status, 422)
+  assert.equal((await api("ada", "GET", "/changes?after=-9223372036854775808")).status, 422)
+})
+
+test("agents from one IPv6 network are counted together", async () => {
+  const register = async (from) => {
+    const r = await worker.dispatchFetch(`${SITE}/api/agent/identity`, { method: "POST", headers: { "CF-Connecting-IP": from }, body: "{}" })
+    await r.text()
+    return r.status
+  }
+  const seen = []
+  for (let i = 0; i < 2 * AGENT_LIMIT + 1; i++) seen.push(await register(i % 2 ? `2001:db8::${i}` : `2001:db8:0:0:${i}::1`))
+  assert.ok(seen.includes(429))
+  assert.equal(await register("2001:db8:0:1::1"), 400)
+})
 
 test("a webhook gets each change once, in order and signed, as the API lists them", async () => {
   const { secret, webhook } = await (await api("ada", "POST", "/webhooks", { url: "https://shop.test/hook" })).json()
@@ -522,6 +617,15 @@ test("a code that's traded twice at once ends the connection", async () => {
   const answers = await Promise.all([trade(), trade(), trade()])
   assert.ok(answers.filter((status) => status === 200).length <= 1)
   assert.equal((await db.query("SELECT * FROM connections")).rows.length, 0)
+})
+
+test("what an agent asked is deleted once it's too old, though no other agent comes", async () => {
+  const claim = (id, endsAt) => db.query("INSERT INTO claims(hash, id, email, link_hash, code_hash, code_ends_at, ends_at) VALUES($1, $1, 'ada@example.com', $1, $1, 0, $2)", [id, endsAt])
+  await db.exec("DELETE FROM claims")
+  await claim("old", Date.now() - 1000)
+  await claim("new", Date.now() + DAY / 2)
+  await sweep(0)
+  assert.deepEqual((await db.query("SELECT id FROM claims")).rows, [{ id: "new" }])
 })
 
 test("an agent registers, is let in with its code, and can't register without end", async () => {

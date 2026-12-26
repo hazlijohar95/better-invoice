@@ -40,7 +40,7 @@ curl {origin}/api/invoices \
   }'
 ```
 
-Choose the `id` yourself, of up to 64 letters, digits, `-` and `_`. Sending the same `id` and `revision` again stores the invoice once, so after an answer that got lost you can simply try again. Without an `id` you get a random one, and a retry is refused because the first try has the number.
+Choose the `id` yourself, of up to 64 letters, digits, `-` and `_`. It only has to be unique in your account. Sending the same `id` and `revision` again stores the invoice once, so after an answer that got lost you can simply try again. Without an `id` you get a random one, and a retry is refused because the first try has the number.
 
 - An invoice number, which is `prefix` and `serialNumber` together, can be used once per account.
 - `kind` in `invoiceDetails` is `invoice`, `quote` or `credit`.

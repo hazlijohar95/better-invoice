@@ -141,9 +141,9 @@ fn Call.wrong(c: Call, status: u16, code: i64, message: str, data: str) -> http.
 
 fn id_text(c: Call) -> str { if c.id is .Some(id) { id.encode() } else { "null" } }
 
-fn answer_mcp(req: http.Request, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
+fn answer_mcp(config: Config, req: http.Request, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.Answered, sql.Error, std.os.Errno } {
     // Some other site's page has no business here, whatever key it found.
-    if !same_site(req) { return refuse(403, "This request came from another site.") }
+    if !same_site(config, req) { return refuse(403, "This request came from another site.") }
     let key = req.bearer() ?? { return refuse(401, NEEDS_KEY) }
     let who = holder(key)
     let nobody = Call {}
@@ -427,10 +427,7 @@ fn create_from_last(who: Caller, patch: Patch, today: str) -> http.Response need
         // Nobody's there to see which one it starts with.
         inv.invoice_details.currency = ""
     }
-    let out = save_invoice(who, invoice.NewInvoice { id: patch.id.clone(), invoice_fields: inv.patched(patch.fields)? }, today)?
-    // Ids are shared by all accounts, and this one isn't in ours.
-    if out.status == 409 && response_text(out).contains("\"${invoice.CHANGED}\"") { return refuse(409, "id: This one is taken. Choose another, such as a UUID.") }
-    out
+    save_invoice(who, invoice.NewInvoice { id: patch.id.clone(), invoice_fields: inv.patched(patch.fields)? }, today)?
 }
 
 fn find_papers(who: Caller, query: str) -> http.Response needs { sql.Db } fails { http.Answered, sql.Error } {

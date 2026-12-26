@@ -14,7 +14,7 @@ const MAX_CHANGES: i64 = 100
 const SECRET_BYTES: u64 = 32
 
 /// Queues the note of a change, and gives the webhooks to tell. This goes before the change itself and
-/// before any other write: it's noted only if `when` holds for the row in `users` just then, and from
+/// after `lock` or before any other write: it's noted only if `when` holds for the row in `users` just then, and from
 /// here on nobody else changes this account's invoices until the batch is done.
 fn Caller.note(who: Caller, mut b: sql.Batch, kind: invoice.ChangeKind, id: str, event: Option<str>, when: sql.Query) -> sql.RowsSlot<Id> {
     let _ = b.exec(sql"UPDATE users SET last_change = last_change + 1 WHERE id = ${who.id()}")
@@ -77,7 +77,7 @@ fn add_webhook(who: Caller, new: invoice.NewWebhook) -> Asked<Option<invoice.Mad
     let id = new_id()?
     // As the Standard Webhooks libraries take it.
     let secret = "whsec_${std.enc.base64_str(std.sys.Random.bytes(SECRET_BYTES)?, .Standard)}"
-    who.row<WebhookRow>(sql"INSERT INTO webhooks(id, user_id, url, secret, created_at, received)
+    who.add<WebhookRow>(sql"INSERT INTO webhooks(id, user_id, url, secret, created_at, received)
         SELECT $id, id, ${new.url}, $secret, ${who.now}, last_change FROM users
         WHERE id = ${who.id()} AND (SELECT count(*) FROM webhooks WHERE user_id = ${who.id()}) < ${invoice.MAX_WEBHOOKS.to_i64()}
         RETURNING ${sql.frag(WEBHOOK)}")?

@@ -119,6 +119,22 @@ fn Caller.change(who: Caller, q: sql.Query) -> Asked<bool> needs { sql.Db } fail
     Asked { user: out.opt(user)?, found: out.exec(done)? > 0 }
 }
 
+/// Changes nothing, but has whatever else changes this account wait until the batch is done. In Postgres
+/// two requests at once would otherwise both count what's there before either adds to it.
+fn Caller.lock(who: Caller, mut b: sql.Batch) {
+    let _ = b.exec(sql"UPDATE users SET syncs = syncs WHERE id = ${who.id()}")
+}
+
+/// Runs a query that adds one row, unless the account has as many as it may.
+fn Caller.add<T: sql.Row>(who: Caller, q: sql.Query) -> Asked<Option<T>> needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    let user = who.ask(mut b)
+    who.lock(mut b)
+    let row = b.returning_opt<T>(q)
+    let out = b.run()?
+    Asked { user: out.opt(user)?, found: out.opt(row)? }
+}
+
 fn find_user(who: Caller) -> Option<User> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let user = who.ask(mut b)
@@ -322,8 +338,10 @@ fn store_picture(mut b: sql.Batch, who: Caller, url: Option<str>) -> Option<str>
 
 /// Queues the removal of pictures that no invoice shows any more.
 fn drop_pictures(mut b: sql.Batch, who: Caller) {
-    let _ = b.exec(sql"DELETE FROM pictures WHERE user_id = ${who.id()} AND NOT EXISTS (
-        SELECT 1 FROM invoices i WHERE i.user_id = pictures.user_id AND (i.logo = pictures.hash OR i.signature = pictures.hash))")
+    // Two questions, since each has an index to answer it.
+    let _ = b.exec(sql"DELETE FROM pictures WHERE user_id = ${who.id()}
+        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = pictures.user_id AND i.logo = pictures.hash)
+        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = pictures.user_id AND i.signature = pictures.hash)")
 }
 
 /// The most invoices one account may hold.
@@ -335,8 +353,19 @@ struct Added {
     full: bool
 }
 
+/// Whether an invoice `i` holds something else than this.
+fn Parts.differ(p: Parts) -> sql.Query {
+    sql"(CAST(i.document AS TEXT) <> ${p.document} OR COALESCE(i.logo, '') <> ${p.logo.clone() ?? ""} OR COALESCE(i.signature, '') <> ${p.signature.clone() ?? ""})"
+}
+
+/// Whether an event was added, changed or taken back here since its invoice was added.
+fn Caller.touched(who: Caller, id: str, event: sql.Query) -> sql.Query {
+    sql"EXISTS (SELECT 1 FROM changes c WHERE c.user_id = ${who.id()} AND c.invoice_id = $id AND c.event_id = $event
+        AND c.number > COALESCE((SELECT max(number) FROM changes WHERE user_id = ${who.id()} AND invoice_id = $id AND kind = ${invoice.ChangeKind.Created.name()}), 0))"
+}
+
 /// Adds an invoice for someone who syncs. The same id and revision again replace the first try,
-/// whose answer may have been lost. Fails with `UniqueViolation` when its number is in use.
+/// whose answer may have been lost, but not the events that were noted here since. Fails with `UniqueViolation` when its number is in use.
 fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql.Db, Webhooks, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = if invoice.is_id(new.id) { new.id.clone() } else { new_id()? }
     let revision = if invoice.is_id(new.revision) { new.revision.clone() } else { new_id()? }
@@ -347,20 +376,23 @@ fn add_invoice(who: Caller, new: invoice.NewInvoice) -> Asked<Added> needs { sql
 
     let b = sql.batch()
     let user = who.ask(mut b)
-    let told = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE id = $id)")
+    who.lock(mut b)
     let parts = store_pictures(mut b, who, new.invoice_fields)
+    let _ = who.note(mut b, .Created, id, .None, sql"$may AND NOT EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)")
+    let told = who.note(mut b, .Edited, id, .None, sql"$may AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND i.revision = $revision AND ${parts.differ()})")
     let row = b.returning_opt<InvoiceRow>(sql"INSERT INTO invoices(id, user_id, document, logo, signature, number, revision, created_at, updated_at)
         SELECT $id, id, ${parts.document}, ${parts.logo}, ${parts.signature}, $number, $revision, $created_at, ${who.now} FROM users
         WHERE id = ${who.id()} AND $may
-        ON CONFLICT(id) DO UPDATE SET document = excluded.document, logo = excluded.logo,
+        ON CONFLICT(user_id, id) DO UPDATE SET document = excluded.document, logo = excluded.logo,
             signature = excluded.signature, number = excluded.number, updated_at = excluded.updated_at
-        WHERE invoices.user_id = excluded.user_id AND invoices.revision = excluded.revision
+        WHERE invoices.revision = excluded.revision
         RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)
     if new.events is .Some(list) {
         // One that was taken back since the first try goes too.
         let _ = b.exec(sql"DELETE FROM events WHERE user_id = ${who.id()} AND invoice_id = $id
-            AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = events.invoice_id AND i.revision = $revision)")
+            AND EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = events.user_id AND i.id = events.invoice_id AND i.revision = $revision)
+            AND NOT ${who.touched(id, sql.frag("events.id"))}")
         for i in 0..list.len() { store_event(mut b, who, id, .Some(revision.clone()), list[i], who.now + i.to_i64()) }
     }
     let events = b.query_all<EventRow>(who.events_of(id))
@@ -391,8 +423,9 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     }
     let b = sql.batch()
     let user = who.ask(mut b)
-    let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id AND revision <> $revision $unchanged)")
+    who.lock(mut b)
     let parts = store_pictures(mut b, who, edit.invoice_fields)
+    let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND (i.revision <> $revision OR ${parts.differ()}) $unchanged)")
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
             repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
         WHERE user_id = ${who.id()} AND id = $id $unchanged RETURNING ${sql.frag(PLAIN)}")
@@ -407,15 +440,15 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
 /// Queues an event of an invoice of theirs. It replaces the one that has its id.
 fn store_event(mut b: sql.Batch, who: Caller, invoice_id: str, revision: Option<str>, e: invoice.Event, at: i64) {
     let same = match revision {
-        .Some(r) => sql"AND revision = $r"
+        .Some(r) => sql"AND revision = $r AND NOT ${who.touched(invoice_id, sql"${e.id}")}"
         .None => sql.frag("")
     }
     let amount: Option<str> = if e.amount is .Some(a) { .Some(a.to_str()) } else { .None }
     let _ = b.exec(sql"INSERT INTO events(invoice_id, id, user_id, act, day, amount, note, created_at)
         SELECT id, ${e.id}, user_id, ${e.act.name()}, ${e.day}, $amount, ${e.note}, $at FROM invoices
         WHERE user_id = ${who.id()} AND id = $invoice_id $same
-            AND (SELECT count(*) FROM events WHERE invoice_id = $invoice_id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
-        ON CONFLICT(invoice_id, id) DO UPDATE SET act = excluded.act, day = excluded.day, amount = excluded.amount, note = excluded.note")
+            AND (SELECT count(*) FROM events WHERE user_id = ${who.id()} AND invoice_id = $invoice_id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
+        ON CONFLICT(user_id, invoice_id, id) DO UPDATE SET act = excluded.act, day = excluded.day, amount = excluded.amount, note = excluded.note")
 }
 
 /// Queues what follows a change to the events, and gives the invoice as it is then.
@@ -433,8 +466,8 @@ fn add_event(who: Caller, id: str, e: invoice.Event) -> Asked<Option<Kept>> need
     let b = sql.batch()
     let user = who.ask(mut b)
     let told = who.note(mut b, .EventAdded, id, .Some(e.id.clone()), sql"EXISTS (SELECT 1 FROM invoices WHERE user_id = users.id AND id = $id)
-        AND (SELECT count(*) FROM events WHERE invoice_id = $id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
-        AND NOT EXISTS (SELECT 1 FROM events WHERE invoice_id = $id AND id = ${e.id} AND act = ${e.act.name()}
+        AND (SELECT count(*) FROM events WHERE user_id = users.id AND invoice_id = $id AND id <> ${e.id}) < ${invoice.MAX_EVENTS.to_i64()}
+        AND NOT EXISTS (SELECT 1 FROM events WHERE user_id = users.id AND invoice_id = $id AND id = ${e.id} AND act = ${e.act.name()}
             AND day = ${e.day} AND COALESCE(amount, '') = $amount AND note = ${e.note})")
     store_event(mut b, who, id, .None, e, who.now)
     finish_event(who, move b, user, told, id)?
@@ -470,7 +503,8 @@ fn set_link(who: Caller, id: str, shared: bool) -> Asked<Option<Kept>> needs { s
 fn find_shared(link: str) -> Option<Kept> needs { sql.Db } fails { sql.Error } {
     let b = sql.batch()
     let row = b.query_opt<InvoiceRow>(sql"SELECT ${sql.frag(WHOLE)} FROM invoices i WHERE i.link = $link")
-    let events = b.query_all<EventRow>(sql"SELECT ${sql.frag(EVENT)} FROM events WHERE invoice_id = (SELECT id FROM invoices WHERE link = $link) ORDER BY created_at, id")
+    let events = b.query_all<EventRow>(sql"SELECT ${sql.frag(EVENT)} FROM events
+        WHERE user_id = (SELECT user_id FROM invoices WHERE link = $link) AND invoice_id = (SELECT id FROM invoices WHERE link = $link) ORDER BY created_at, id")
     let out = b.run()?
     with_events(out.opt(row)?, out.rows(events)?)
 }
@@ -496,13 +530,13 @@ fn list_images(who: Caller) -> Asked<Vec<ImageInfo>> needs { sql.Db } fails { sq
 }
 
 /// Adds an image for someone who syncs. `.None` when the account already holds the most images it
-/// may. Counting and adding are one statement, so two uploads at once can't both take the last place.
+/// may.
 fn add_image(who: Caller, kind: str, url: str) -> Asked<Option<str>> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let id = new_id()?
-    let added = who.change(sql"INSERT INTO images(id, user_id, kind, url, created_at)
+    let added = who.add<Id>(sql"INSERT INTO images(id, user_id, kind, url, created_at)
         SELECT $id, id, $kind, $url, ${who.now} FROM users
-        WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES")?
-    added.map({ move yes => if yes { .Some(id.clone()) } else { .None } })
+        WHERE id = ${who.id()} AND syncs = 1 AND (SELECT count(*) FROM images WHERE user_id = ${who.id()}) < $MAX_IMAGES RETURNING id")?
+    added.map({ move row => (move row).map({ move r => r.id }) })
 }
 
 @derive(sql.Row, std.Json)

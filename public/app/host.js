@@ -211,8 +211,8 @@ async function wholeAccount() {
 }
 
 /** Everything in this browser or in the account, as one JSON file. */
-async function saveCopy({ key }) {
-  const data = key === "server" ? await wholeAccount() : await everything()
+async function saveCopy({ key, value }) {
+  const data = key === "server" ? await wholeAccount() : await everything(value)
   const now = Date.now()
   const text = JSON.stringify({ savedAt: new Date(now).toISOString(), ...data }, null, 2)
   saveFile(new Blob([text], { type: "application/json" }), `invoices-${key === "server" ? "account" : "browser"}-${dayOf(now)}.json`)

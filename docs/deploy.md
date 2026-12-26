@@ -24,10 +24,11 @@
 
    The file holds `DATABASE_URL` for production, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and nothing else: every line of it becomes a secret. Later deploys keep the secrets and don't need the option.
 
-Two migrations need care:
+Three migrations need care:
 
 - `0003_fill_pictures.sql`: when the version you replace is from before `0002`, run it once more after deploying. It picks up invoices saved in between.
 - `0007_fill_events.sql` drops two columns that the version before it still used, so deploy right after it.
+- `0013_account_ids.sql` changes the keys that the version before it adds invoices and events by. That version can't add any once this has run, so deploy right after it.
 
 ## If data is lost
 

@@ -166,6 +166,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, We
             std.sys.Stdio.eprintln("no random numbers from the system")
             refuse(500, "Error Occurred!")
         }
+        sql.Error.Constraint => refuse(422, "Something in this can't be stored: a character that isn't text, or a number that's too large.")
         e => {
             std.sys.Stdio.eprintln("database: $e")
             refuse(500, "Database Error")
@@ -180,7 +181,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         // Nothing of the browser's counts here.
     } else if req.bearer() is .Some(key) {
         if refuse_key(key, entry, req.method()) is .Some(refusal) { return refusal }
-    } else if !(req.method() is .Get) && !same_site(req) {
+    } else if !(req.method() is .Get) && !same_site(config, req) {
         return refuse(403, "This request came from another site.")
     }
     let id = req.param(0) ?? ""
@@ -280,8 +281,8 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let found = find_image(caller(req)?, id)?.known()?
             let .Some(row) = found else { return refuse(404, "Image not found.") }
             match image_bytes(row.url) {
-                // An image never changes under its id.
-                .Some((mime, bytes)) => http.Response.bytes(200, move bytes).with_content_type(mime).with_header("Cache-Control", "private, max-age=31536000, immutable")
+                // Not kept, so that nobody finds it in the browser after its owner logs out.
+                .Some((mime, bytes)) => http.Response.bytes(200, move bytes).with_content_type(mime).with_header("Cache-Control", "no-store")
                 .None => refuse(404, "Image not found.")
             }
         }
@@ -300,7 +301,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .DocumentText => give_text(req, id)?
         .SetText => take_text(req, id)?
         .FindDocuments => give_found(req)?
-        .Mcp => answer_mcp(req, today)?
+        .Mcp => answer_mcp(config, req, today)?
         .ToolsMetadata => config.resource_metadata()
         .OauthMetadata => config.oauth_metadata()
         .RegisterApp => register_app(req)?
@@ -414,11 +415,11 @@ fn set_cookie(config: Config, name: str, value: str, seconds: u64) -> str {
 }
 
 /// Browsers say where a request that changes something came from. Tools that don't say aren't
-/// carrying someone else's cookies.
-fn same_site(req: http.Request) -> bool {
+/// carrying someone else's cookies. The http address of an https site is another site: anyone on the way
+/// can answer for it.
+fn same_site(config: Config, req: http.Request) -> bool {
     let .Some(origin) = req.header("origin") else { return true }
-    let host = req.header("host") ?? ""
-    origin == "http://$host" || origin == "https://$host"
+    origin == config.origin
 }
 
 /// The day that decides whether something is overdue: `?today=`, since it isn't the same day

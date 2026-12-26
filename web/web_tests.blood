@@ -243,6 +243,12 @@ test "a known client or item fills in the rest, until the name goes on" {
     assert (app.editor.form.clone() ?? { return assert false }).lines[0].price.is_empty()
 }
 
+test "a link can't have something else copied than an invoice of one's own" {
+    assert place_of("server/../shared/0f") is .None && place_of("server/") is .None
+    assert (place_of("server/0f-A_") ?? { return assert false }).id == "0f-A_"
+    assert !(route_of("/edit/server/../shared/0f") is .Edit(_))
+}
+
 test "a copy has a number and dates of its own" {
     let app = after_one("/create/invoice?copy=local/old")
     let form = app.editor.form.clone() ?? { return assert false }
@@ -806,7 +812,7 @@ test "the chart's scale is round and holds zero" {
     assert below.low <= 0.0 - 50.0 && below.high >= 120.0
     assert compact(1200000.0) == "1.2M"
     assert day_text("2026-12-04") == "Dec 4, 2026"
-    assert day_text("") == "–"
+    assert day_text("") == "–" && day_text("\"x='-01-01") == "–"
 }
 
 /// A document as the page describes it, stored in `storage`.
