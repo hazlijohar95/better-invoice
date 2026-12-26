@@ -235,6 +235,7 @@ fn App.dialog_view(app: App) -> str {
         .Conflict => app.modal("This was changed somewhere else", "It was saved in another tab or on another device since you opened it. Replace that version with yours, or open it and lose the changes you made here.", "", "${button("outline", "reopen", "", "Open the latest")}<button type=\"submit\" class=\"button danger\">Replace with mine</button>")
         .DropAdjustment(place) => app.modal("Delete adjustment?", "It leaves your books for good. If its month is closed, that's posted as a correction.", app.about_adjustment(place), app.actions("danger", "Delete adjustment", true))
         .DropPurchase(place) => app.modal("Delete expense?", "It leaves your books for good, with its payments. A document that goes with it stays in the vault.", app.about_purchase(place), app.actions("danger", "Delete expense", true))
+        .Rename(was, typed) => app.rename_dialog(was, typed)
         .Close(month) => app.close_dialog(month)
         .Reopen(month) => app.reopen_dialog(month)
         .DropDraft(_) => app.modal("Delete draft?", "What was typed since the last save is gone for good.", "", app.actions("danger", "Delete draft", true))

@@ -630,7 +630,7 @@ i.collected { width: 14px; height: 2px; background: var(--collected); }
 .month:nth-child(n + 6) .column { animation-delay: 110ms; }
 .column.down { transform-origin: top; }
 @keyframes grow { from { transform: scaleY(0); } }
-.month-name { position: absolute; top: calc(100% + 8px); width: 100%; color: var(--muted-foreground); font-size: 11px; text-align: center; }
+.month-name { position: absolute; left: 0; top: calc(100% + 8px); width: 100%; color: var(--muted-foreground); font-size: 11px; text-align: center; }
 .line { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; animation: appear 0.5s var(--out) backwards 0.2s; }
 .line polyline { fill: none; stroke: var(--collected); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .dot { position: absolute; width: 10px; height: 10px; translate: -50% 50%; border: 2px solid var(--background); background: var(--collected); pointer-events: none; animation: appear 0.4s var(--out) backwards 0.25s; }
@@ -703,6 +703,15 @@ i.collected { width: 14px; height: 2px; background: var(--collected); }
 .offers strong { font-weight: 500; }
 .offers p { color: var(--muted-foreground); font-size: 13px; }
 .offers > .note { padding: 0 0 8px; }
+.sorting > p:not(.note) { margin-top: -4px; }
+.picks { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.picks select { width: auto; height: 28px; font-size: 13px; }
+.spent .plot { height: 150px; }
+.spent .month[aria-pressed="true"] { background: color-mix(in oklab, var(--primary) 9%, transparent); }
+.spent .month[aria-pressed="true"] .month-name { color: var(--foreground); font-weight: 550; }
+.spent .tip { text-align: left; }
+.spent .tip b { display: block; margin: 2px 0 0; padding: 0; }
+.cost > .hint { margin-top: -6px; color: var(--muted-foreground); font-size: 12px; }
 .bills .panel { gap: 4px; }
 .bills .panel.late h2 { color: var(--destructive); }
 .bills .panel header > strong { font-size: 15px; font-weight: 550; }
@@ -719,11 +728,12 @@ i.collected { width: 14px; height: 2px; background: var(--collected); }
 .shares h3 { margin-bottom: 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .shares button > span { display: flex; align-items: center; gap: 6px; }
 .shares ul { max-height: 300px; margin-inline: -8px; overflow-y: auto; }
-.shares li > * { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; width: 100%; padding: 7px 8px; border-radius: 8px; font-size: 13px; text-align: left; transition: background-color var(--quick); }
+.shares small { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.shares li > * { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 12px; width: 100%; padding: 7px 8px; border-radius: 8px; font-size: 13px; text-align: left; transition: background-color var(--quick); }
 .shares button:hover { background: color-mix(in oklab, var(--foreground) 4%, transparent); }
 .shares button[aria-pressed="true"] { background: color-mix(in oklab, var(--primary) 10%, transparent); }
 .shares span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.shares b { font-weight: 550; font-variant-numeric: tabular-nums; }
+.shares b { grid-column: 3; font-weight: 550; font-variant-numeric: tabular-nums; }
 .expenses .categories { max-width: 220px; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; }
 
 .purchase { display: grid; grid-template-columns: minmax(0, 640px); justify-content: center; min-height: 100%; }
@@ -765,6 +775,8 @@ i.collected { width: 14px; height: 2px; background: var(--collected); }
   .month:nth-child(n) .tip { right: auto; left: 50%; translate: var(--back); }
   .cards.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .went { grid-template-columns: minmax(0, 1fr); }
+  .sorting li { flex-direction: column; align-items: stretch; }
+  .picks { justify-content: flex-start; }
   .purchase, .purchase.beside { grid-template-columns: minmax(0, 1fr); height: auto; }
   .purchase.beside .viewer { height: 70dvh; border-top-width: 1px; }
   .beside .purchase-form { border-right: 0; }

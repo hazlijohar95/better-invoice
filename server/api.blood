@@ -23,6 +23,7 @@ enum Route {
     SignOut
     Me
     SetSyncs
+    RenameCategory
     DeleteAccount
     Everything
     Keys
@@ -93,13 +94,14 @@ enum Route {
 /// at who is logged in.
 struct Entry { method: http.Method, path: str, route: Route, keys: bool = false, reads: bool = false, open: bool = false }
 
-const ROUTES: [Entry; 68] = [
+const ROUTES: [Entry; 69] = [
     Entry { method: .Get, path: "/api/health", route: .Health, keys: true },
     Entry { method: .Get, path: "/api/auth/google", route: .SignIn },
     Entry { method: .Get, path: "/api/auth/callback/google", route: .SignedIn },
     Entry { method: .Post, path: "/api/auth/sign-out", route: .SignOut },
     Entry { method: .Get, path: "/api/me", route: .Me, keys: true },
     Entry { method: .Put, path: "/api/me", route: .SetSyncs },
+    Entry { method: .Put, path: "/api/me/categories", route: .RenameCategory },
     Entry { method: .Delete, path: "/api/me", route: .DeleteAccount },
     Entry { method: .Get, path: "/api/me/data", route: .Everything, keys: true },
     Entry { method: .Get, path: "/api/keys", route: .Keys },
@@ -240,6 +242,7 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             let _ = set_syncs(who, req.json<invoice.Syncs>()?.syncs)?.known()?
             http.Response.no_content()
         }
+        .RenameCategory => rename_category(caller(req)?, req.json<invoice.Name>()?)?
         .DeleteAccount => {
             let gone = delete_account(caller(req)?)?
             let owner = gone.owner()
@@ -304,8 +307,10 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
             json(200, list)
         }
         .Purchase => {
-            let row = find_row(caller(req)?, PURCHASES, id)?.known()? ?? { return refuse(404, NO_PURCHASE) }
-            if row.purchase() is .Some(p) { json(200, ShownPurchase.new(p.clone(), today)) } else { refuse(500, UNREADABLE_PURCHASE) }
+            let asked = find_row(caller(req)?, PURCHASES, id)?
+            let names = asked.names()
+            let row = (move asked).known()? ?? { return refuse(404, NO_PURCHASE) }
+            if row.purchase(names) is .Some(p) { json(200, ShownPurchase.new(p.clone(), today)) } else { refuse(500, UNREADABLE_PURCHASE) }
         }
         .SavePurchase => save_purchase(caller(req)?, id, req.json<invoice.SavePurchase>()?, today)?
         .DeletePurchase => deleted(delete_row(caller(req)?, PURCHASES, id)?.known()?, NO_PURCHASE)

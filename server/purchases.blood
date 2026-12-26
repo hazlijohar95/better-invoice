@@ -8,7 +8,11 @@ const TOO_MANY_PAYMENTS: str = "A purchase can have ${invoice.MAX_EVENTS} paymen
 
 const PURCHASES: Table = Table { name: "purchases", created: .PurchaseCreated, edited: .PurchaseEdited, deleted: .PurchaseDeleted, most: 10_000, bytes: 4_000_000 }
 
-fn TextRow.purchase(row: TextRow) -> Option<invoice.Purchase> needs { std.sys.Stdio } { row.read<invoice.Purchase>("purchase") }
+/// The purchase in it, with its categories under the names they have now.
+fn TextRow.purchase(row: TextRow, names: invoice.Names) -> Option<invoice.Purchase> needs { std.sys.Stdio } {
+    let found = row.read<invoice.Purchase>("purchase")?
+    .Some((move found).renamed(names))
+}
 
 /// A purchase with where it stands.
 @derive(std.Json)
@@ -26,7 +30,18 @@ fn ShownPurchase.new(move p: invoice.Purchase, today: str) -> ShownPurchase {
 /// None for each that can't be read, so that its owner is told about it.
 fn list_purchases(who: Caller) -> Asked<Vec<Option<invoice.Purchase>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let asked = who.rows<TextRow>(who.texts(PURCHASES))?
-    Asked { user: asked.user.clone(), found: [row.purchase() for row in asked.found] }
+    let names = asked.names()
+    Asked { user: asked.user.clone(), found: [row.purchase(names) for row in asked.found] }
+}
+
+/// Fills in the categories that nobody gave, from what the owner chose for the purchases in their account.
+fn fill_categories(who: Caller, mut p: invoice.Purchase) needs { sql.Db, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    if !std.slice.any(p.lines, { l => l.category.is_empty() }) { return }
+    let asked = list_purchases(who)?
+    let names = asked.names()
+    let known: Vec<invoice.Purchase> = []
+    for each in move asked.known()? { if move each is .Some(found) { known.push(move found) } }
+    let _ = invoice.Sorter.of(invoice.merge_stored([], known), names).sort(mut p)
 }
 
 /// Saves a purchase, new or changed, under the id its owner chose. The same one again, after an answer that
@@ -43,11 +58,15 @@ fn save_purchase(who: Caller, id: str, move body: invoice.SavePurchase, today: s
     p.updated_at = who.now
     let given = invoice.is_id(p.revision)
     if !given { p.revision = new_id()? }
+    fill_categories(who, mut p)?
     for _ in 0..TRIES {
-        let row = find_row(who, PURCHASES, id)?.known()?
+        let asked = find_row(who, PURCHASES, id)?
+        let names = asked.names()
+        let row = (move asked).known()?
+        p = (move p).renamed(names)
         let was: Option<str> = .None
         if row is .Some(r) {
-            let now = r.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
+            let now = r.purchase(names) ?? { return refuse(500, UNREADABLE_PURCHASE) }
             p.events = now.events.clone()
             p.created_at = now.created_at
             let same = invoice.Purchase { updated_at: now.updated_at, ..p.clone() }
@@ -72,8 +91,10 @@ fn purchase_changed() -> http.Response { http.Response.error_json(409, invoice.C
 /// Notes a payment or a refund, or takes back the one named `id` when there's no `event`.
 fn change_payment(who: Caller, purchase: str, id: str, event: Option<invoice.Event>, today: str) -> http.Response needs { sql.Db, Webhooks, std.sys.Stdio } fails { http.Answered, sql.Error } {
     for _ in 0..TRIES {
-        let row = find_row(who, PURCHASES, purchase)?.known()? ?? { return refuse(404, NO_PURCHASE) }
-        let now = row.purchase() ?? { return refuse(500, UNREADABLE_PURCHASE) }
+        let asked = find_row(who, PURCHASES, purchase)?
+        let names = asked.names()
+        let row = (move asked).known()? ?? { return refuse(404, NO_PURCHASE) }
+        let now = row.purchase(names) ?? { return refuse(500, UNREADABLE_PURCHASE) }
         let p = now.clone()
         if event is .Some(e) {
             let wrong = invoice.payment_problem(e, now.currency)

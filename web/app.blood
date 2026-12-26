@@ -289,7 +289,7 @@ fn App.handle(mut app: App, e: Event) {
         _ if e.name.starts_with("adjustment.") => app.on_adjustments(e)
         _ if e.name.starts_with("books.") => app.on_books(e)
         _ if e.name.starts_with("search") => app.on_search(e)
-        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
+        _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_categories(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
     }
     match e.name {
         "papers" => {
@@ -305,6 +305,11 @@ fn App.handle(mut app: App, e: Event) {
         "local" | "server" | "defaults" | "purchases" => app.interpret()
         _ => {}
     }
+    if e.name == "me" || e.name == "defaults" || e.name == "purchases" || e.name == "closings" {
+        app.library.rename_all()
+        app.buying.sorter = .None
+    }
+    app.settle_sorter()
     app.settle()
     app.settle_purchase()
     app.settle_adjustment()
@@ -349,6 +354,7 @@ fn App.forget(mut app: App, storage: invoice.Storage) {
     }
     app.library.forget(storage)
     app.details = .None
+    app.forget_sorting()
     app.vault.sending.retain({ s => s.paper.storage != storage })
     app.vault.chosen = []
 }
@@ -356,6 +362,7 @@ fn App.forget(mut app: App, storage: invoice.Storage) {
 /// The same for what came from the account, whose drafts stay for when its owner is back.
 fn App.forget_account(mut app: App) {
     app.library.forget(.Server)
+    app.forget_sorting()
     app.keys = Keys {}
     app.webhooks = Webhooks {}
     app.apps = Apps {}

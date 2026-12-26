@@ -35,7 +35,7 @@ const FIELDS: str = r#""fields":{"type":"object","description":"Parts of the inv
 const PURCHASE_ID: str = r#""id":{"type":"string","description":"The purchase's id, from find_purchases."}"#
 
 /// The parts of a purchase.
-const PURCHASE_FIELDS: str = r#""fields":{"type":"object","description":"Parts of the purchase. Lists are replaced whole, and null clears a field.","properties":{"vendor":{"type":"string","description":"Who it was bought from."},"number":{"type":"string","description":"The number that the vendor gave it."},"date":{"type":"string","description":"The date on it, YYYY-MM-DD."},"dueDate":{"type":["string","null"],"description":"YYYY-MM-DD, for a bill that's paid later."},"currency":{"type":"string","description":"An ISO 4217 code."},"lines":{"type":"array","items":{"type":"object","properties":{"category":{"type":"string","description":"The kind of expense, such as Travel. Use the ones on earlier purchases where they fit."},"description":{"type":"string"},"amount":{"type":"string","description":"With every tax, such as \"19.90\"."},"tax":{"type":"string","description":"The part of the amount that's tax the user can claim back. Leave it out unless the user says they can."}},"required":["amount"]}},"note":{"type":"string"}}}"#
+const PURCHASE_FIELDS: str = r#""fields":{"type":"object","description":"Parts of the purchase. Lists are replaced whole, and null clears a field.","properties":{"vendor":{"type":"string","description":"Who it was bought from."},"number":{"type":"string","description":"The number that the vendor gave it."},"date":{"type":"string","description":"The date on it, YYYY-MM-DD."},"dueDate":{"type":["string","null"],"description":"YYYY-MM-DD, for a bill that's paid later."},"currency":{"type":"string","description":"An ISO 4217 code."},"lines":{"type":"array","items":{"type":"object","properties":{"category":{"type":"string","description":"The kind of expense, such as Travel, when the user says which. Otherwise leave it out: it's worked out from what they chose before. One that's empty in the answer needs their choice, and one that's `guessed` is ours. Leave `guessed` out of a line whose category they chose."},"description":{"type":"string"},"amount":{"type":"string","description":"With every tax, such as \"19.90\"."},"tax":{"type":"string","description":"The part of the amount that's tax the user can claim back. Leave it out unless the user says they can."}},"required":["amount"]}},"note":{"type":"string"}}}"#
 
 const TOOLS: [Tool; 13] = [
     Tool {
@@ -327,8 +327,10 @@ fn run_tool(who: Caller, name: str, input: str, today: str) -> http.Response nee
         }
         "save_purchase" => {
             let patch = std.json.decode<Patch>(input)?
-            let row = find_row(who, PURCHASES, patch.id)?.known()?
-            let now: Option<invoice.Purchase> = if row is .Some(r) { r.purchase() } else { .None }
+            let asked = find_row(who, PURCHASES, patch.id)?
+            let names = asked.names()
+            let row = (move asked).known()?
+            let now: Option<invoice.Purchase> = if row is .Some(r) { r.purchase(names) } else { .None }
             if row is .Some(_) && now is .None { return refuse(500, UNREADABLE_PURCHASE) }
             let from: Option<str> = if !patch.revision.is_empty() { .Some(patch.revision.clone()) } else if now is .Some(p) { .Some(p.revision.clone()) } else { .None }
             let p = (now ?? invoice.Purchase {}).patched(patch.fields)?

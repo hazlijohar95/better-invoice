@@ -46,6 +46,8 @@ pub struct Defaults {
     pub id: str = "default"
     pub company_details: invoice.Company = invoice.Company { name: "" }
     pub client_details: invoice.Client = invoice.Client { name: "" }
+    /// What the categories of expenses are called, for whoever has no account.
+    pub categories: invoice.Names = invoice.Names {}
     pub updated_at: i64 = 0
 }
 

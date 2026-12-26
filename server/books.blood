@@ -9,6 +9,7 @@ const OPENED_AGAIN: str = "The months you have were opened again. Load everythin
 struct Facts {
     /// Read before the rest, so a change that comes in between makes this out of date.
     last_change: i64
+    names: invoice.Names
     invoices: Vec<InvoiceRow>
     events: std.Map<str, Vec<EventRow>>
     bought: Vec<TextRow>
@@ -30,13 +31,15 @@ fn read_facts(who: Caller) -> Asked<Facts> needs { sql.Db } fails { sql.Error } 
     let closed = b.query_all<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")
     let out = b.run()?
     let last_change: i64 = if out.opt(version)? is .Some(v) { v.last_change } else { 0 }
-    Asked { user: out.opt(user)?, found: Facts { last_change, invoices: out.rows(invoices)?, events: by_invoice(out.rows(events)?), bought: out.rows(bought)?, adjusted: out.rows(adjusted)?, closed: out.rows(closed)? } }
+    let user = out.opt(user)?
+    let names = if user is .Some(u) { u.names() } else { invoice.Names {} }
+    Asked { user: move user, found: Facts { last_change, names: move names, invoices: out.rows(invoices)?, events: by_invoice(out.rows(events)?), bought: out.rows(bought)?, adjusted: out.rows(adjusted)?, closed: out.rows(closed)? } }
 }
 
 /// The closings, oldest first, or None when one can't be read.
 fn Facts.closings(f: Facts) -> Option<Vec<invoice.Closing>> needs { std.sys.Stdio } {
     let out: Vec<invoice.Closing> = []
-    for row in f.closed { out.push(row.closing()?) }
+    for row in f.closed { out.push(row.closing(f.names)?) }
     .Some(move out)
 }
 
@@ -45,7 +48,7 @@ fn Facts.closings(f: Facts) -> Option<Vec<invoice.Closing>> needs { std.sys.Stdi
 fn Facts.books(f: Facts, basis: invoice.Basis) -> Option<invoice.Books> needs { std.sys.Stdio } {
     let out = invoice.Books.new()
     for row in f.invoices { out.count(row.record(f.events.lookup(row.id) ?? [])?, basis) }
-    for row in f.bought { out.count_purchase(row.purchase()?, basis) }
+    for row in f.bought { out.count_purchase(row.purchase(f.names)?, basis) }
     for row in f.adjusted { out.count_adjustment(row.adjustment()?) }
     .Some(move out)
 }

@@ -13,16 +13,17 @@ const MAX_CLOSED: i64 = 8_000_000
 @derive(sql.Row, std.Json)
 struct ClosingRow { through: str, document: str }
 
-fn ClosingRow.closing(row: ClosingRow) -> Option<invoice.Closing> needs { std.sys.Stdio } {
+fn ClosingRow.closing(row: ClosingRow, names: invoice.Names) -> Option<invoice.Closing> needs { std.sys.Stdio } {
     let found = (try std.json.decode<invoice.Closing>(row.document)).ok()
     if found is .None { std.sys.Stdio.eprintln("closing ${row.through} can't be read") }
-    found
+    .Some((found?).renamed(names))
 }
 
 /// None for each that can't be read, so that its owner is told about it.
 fn list_closings(who: Caller) -> Asked<Vec<Option<invoice.Closing>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let asked = who.rows<ClosingRow>(sql"SELECT through, document FROM closings WHERE user_id = ${who.id()} ORDER BY through")?
-    Asked { user: asked.user.clone(), found: [row.closing() for row in asked.found] }
+    let names = asked.names()
+    Asked { user: asked.user.clone(), found: [row.closing(names) for row in asked.found] }
 }
 
 /// Closes the account's books up to a month. The same again, after an answer that got lost, changes nothing.

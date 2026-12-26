@@ -3,12 +3,13 @@
 namespace web
 
 @derive(Copy, Eq)
-pub enum Section { General, Details, Images, Apps, Keys, Webhooks, Data }
+pub enum Section { General, Details, Categories, Images, Apps, Keys, Webhooks, Data }
 
 /// Each section's address, icon and name, in the order they're listed.
-const SECTIONS: [(Section, str, str, str); 7] = [
+const SECTIONS: [(Section, str, str, str); 8] = [
     (.General, "/settings", "settings", "General"),
     (.Details, "/settings/details", "id-badge", "Default details"),
+    (.Categories, "/settings/categories", "tag", "Categories"),
     (.Images, "/settings/images", "image-sparkle", "Images"),
     (.Apps, "/settings/apps", "connect", "Connected apps"),
     (.Keys, "/settings/keys", "fingerprint", "API keys"),
@@ -44,6 +45,7 @@ fn App.settings_view(app: App, section: Section) -> str {
     out.push(match section {
         .General => "${group("Appearance", "", app.theme_setting())}${group("Account", "", app.account_settings())}"
         .Details => app.details_settings()
+        .Categories => app.categories_settings()
         .Images => "${when(app.library.server_pictures is .Failed, alert("bad", "Your account's images couldn't be loaded", ""))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
         .Apps => app.apps_settings()
         .Keys => app.keys_settings()
@@ -171,7 +173,8 @@ fn App.on_settings(mut app: App, e: Event) -> bool {
     }
     match e.name {
         "defaults.save" => {
-            if std.mem.take(mut app.details) is .Some(d) { app.library.defaults = d.clone() }
+            // A category may have been renamed since these were opened.
+            if std.mem.take(mut app.details) is .Some(d) { app.library.defaults = Defaults { categories: app.library.defaults.categories.clone(), ..d.clone() } }
             app.library.defaults.updated_at = e.now
             app.commands.push(save_defaults(app.library.defaults).then("defaults.saved", ""))
         }

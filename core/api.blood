@@ -3,7 +3,12 @@ namespace invoice
 
 /// What the browser is told about the person using it.
 @derive(std.Json)
-pub struct Account { pub email: str, pub name: str, pub syncs: bool }
+pub struct Account {
+    pub email: str
+    pub name: str
+    pub syncs: bool
+    pub categories: Names = Names {}
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")

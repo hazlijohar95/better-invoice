@@ -1,0 +1,324 @@
+/// Categories, which mostly take care of themselves: `invoice.Sorter` fills them in, the strip on Expenses asks
+/// once about a vendor that nothing is known of, and Settings has what they're called.
+namespace web
+
+/// How many categories the strip offers for each vendor, besides all the others.
+const CHOICES: u64 = 3
+
+/// Lines that nobody could sort, which get one answer together.
+struct Unsorted { vendor: str, description: str, lines: Vec<(Place, u64)>, sums: Vec<Sum>, sure: str }
+
+/// What the owner calls the categories: in their account, and otherwise in this browser.
+fn Library.names(lib: Library) -> invoice.Names { if lib.user is .Some(u) { u.categories.and(lib.defaults.categories) } else { lib.defaults.categories.clone() } }
+
+/// Puts everything that's here under the names the categories have now.
+fn Library.rename_all(mut lib: Library) {
+    let names = lib.names()
+    if names.list.is_empty() { return }
+    lib.purchases.local = [(p.clone()).renamed(names) for p in lib.purchases.local]
+    lib.purchases.server = [(p.clone()).renamed(names) for p in lib.purchases.server]
+    lib.closings.rows = [(c.clone()).renamed(names) for c in lib.closings.rows]
+}
+
+/// Drops what was learned and what's still to be saved, since it may be somebody else's from here on.
+fn App.forget_sorting(mut app: App) {
+    app.buying.sorter = .None
+    app.buying.sorting = []
+    app.buying.sorted = 0
+}
+
+/// Shows a purchase as it's stored now, and has what's learned worked out again.
+fn App.put_purchase(mut app: App, p: invoice.Purchase) {
+    app.library.purchases.put(p, mut app.commands)
+    app.buying.sorter = .None
+}
+
+/// Learns from everything that's here, for the screens that need it.
+fn App.settle_sorter(mut app: App) {
+    if app.buying.sorter is .Some(_) || !(app.route is .Expenses | .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
+    app.buying.sorter = .Some(invoice.Sorter.of(app.library.purchases.all(), app.library.names()))
+    // What's open was filled in before there was anything to learn from.
+    let form = std.mem.take(mut app.buying.form) ?? { return }
+    app.guess_categories(mut form)
+    app.buying.form = .Some(move form)
+}
+
+/// Fills in the categories on the form that nobody chose.
+fn App.guess_categories(app: App, mut form: PurchaseForm) {
+    let .Some(s) = app.buying.sorter else { return }
+    for i in 0..form.rows.len() {
+        let same = form.saved is .Some(_) && !form.touched.contains("vendor") && !form.touched.contains("lines.$i.description")
+        let row = form.rows[i].clone()
+        if row.chosen || !(row.guessed || row.category.is_empty()) { continue }
+        let found = s.guess(form.purchase.vendor, row.description)
+        // What was filled in before stays when it can't tell any more.
+        if same && !(if found is .Some(g) { g.sure } else { false }) { continue }
+        row.category = if found is .Some(g) && g.sure { g.category.clone() } else { "" }
+        row.guessed = !row.category.is_empty()
+        form.rows[i] = move row
+    }
+}
+
+/// Why this category is on the form, for the ones that nobody chose.
+fn App.guess_note(app: App, form: PurchaseForm, row: CostRow) -> str {
+    if !row.guessed { return "" }
+    let .Some(s) = app.buying.sorter else { return "" }
+    let found = s.guess(form.purchase.vendor, row.description) ?? { return "" }
+    let text = match found.clue { .Vendor => "Like your others from ${esc(form.purchase.vendor.trim())}.", .Habit => "Like similar expenses of yours.", .Known => "Filled in for you. Change it, and the next ones follow." }
+    "<small class=\"hint\">$text</small>"
+}
+
+/// Whether the month of this one is closed, so that its category is settled too.
+fn App.is_closed(app: App, p: invoice.Purchase) -> bool {
+    let last = invoice.closed_through(app.library.closings.rows, p.storage)
+    !last.is_empty() && p.date.len() >= 7 && !(std.text.cmp(p.date[0..7], last) is .Greater)
+}
+
+/// What still needs a category, the vendor with the most first.
+fn App.unsorted(app: App) -> Vec<Unsorted> {
+    let out: Vec<Unsorted> = []
+    let .Some(s) = app.buying.sorter else { return out }
+    for p in app.library.purchases.all() {
+        if std.slice.any(app.buying.sorting, { x => x.id == p.id }) || app.library.purchases.moving.contains(p.id) || app.is_closed(p) { continue }
+        for i in 0..p.lines.len() {
+            let l = p.lines[i]
+            if !l.category.is_empty() { continue }
+            // Where a vendor sells many things, each is asked about by itself.
+            let what: str = if s.sells_much(p.vendor) { l.description.clone() } else { "" }
+            let at = out.find_index({ u => invoice.same_vendor(u.vendor, p.vendor) && u.description == what }) ?? out.len()
+            if at == out.len() {
+                let found = s.guess(p.vendor, l.description)
+                out.push(Unsorted { vendor: p.vendor.clone(), description: move what, lines: [], sums: [], sure: if found is .Some(g) && g.sure { g.category.clone() } else { "" } })
+            }
+            out[at].lines.push((place_in(p), i))
+            add_sum(mut out[at].sums, p.currency, l.amount)
+        }
+    }
+    out.sort_by { a, b => if a.lines.len() == b.lines.len() { std.text.cmp(a.vendor, b.vendor) } else if a.lines.len() > b.lines.len() { .Less } else { .Greater } }
+    out
+}
+
+/// Asks about the vendors that nothing is known of, once for each.
+fn App.unsorted_view(app: App) -> str {
+    let .Some(s) = app.buying.sorter else { return "" }
+    let all = app.unsorted()
+    let known: u64 = 0
+    for u in all { if !u.sure.is_empty() { known += u.lines.len() } }
+    let out = when(known > 0, "<div class=\"nudge\"><span>${plural(known, "older expense has", "older expenses have")} no category, and we know where ${if known == 1 { "it goes" } else { "they go" }}</span>${button("outline xs", "purchase.sort-all", "", "${icon("tick")}Sort ${if known == 1 { "it" } else { "them" }}")}</div>")
+    all.retain({ u => u.sure.is_empty() })
+    if all.is_empty() { return out }
+    let names = app.library.purchases.categories()
+    let common = app.library.purchases.common_categories()
+    out.push("<section class=\"offers sorting\" aria-labelledby=\"sorting\"><h2 id=\"sorting\">What were these for?</h2><p>Say it once for each vendor. The next ones are sorted for you.</p><ul>")
+    for i in 0..std.num.min(all.len(), OFFERS) {
+        let u = all[i]
+        let (place, line) = u.lines[0]
+        let key = "${place.key()} $line"
+        let n = u.lines.len()
+        let picks = ""
+        for name in s.offers(u.vendor, u.description, common, CHOICES) { picks.push(button("outline xs", "purchase.sort", "$key $name", esc(name))) }
+        let rest = option("", "Other…", "")
+        for name in names { rest.push(option(name, name, "")) }
+        out.push("<li><div><strong><a href=\"/expenses/${esc(place.key())}\">${esc(u.vendor)}</a></strong><p>${when(!u.description.is_empty(), "${esc(u.description)}, ")}${when(n > 1, "$n expenses, ")}${sums_text(u.sums)}</p></div><div class=\"picks\" role=\"group\" aria-label=\"Category for ${esc(u.vendor)}\">$picks${picker("purchase.sort", esc(key), "Another category for ${esc(u.vendor)}", rest)}</div></li>")
+    }
+    out.push("</ul>${when(all.len() > OFFERS, "<p class=\"note\">${all.len() - std.num.min(all.len(), OFFERS)} more after these.</p>")}</section>")
+    out
+}
+
+/// The categories used most, for a vendor that says nothing by itself.
+fn Kept.common_categories(p: Kept<invoice.Purchase>) -> Vec<str> {
+    let uses: Vec<(str, u64)> = []
+    for each in p.all() {
+        for l in each.lines {
+            if l.category.is_empty() { continue }
+            match uses.find_index({ u => u.0 == l.category }) {
+                .Some(i) => { uses[i].1 = uses[i].1 + 1 }
+                .None => uses.push((l.category.clone(), 1))
+            }
+        }
+    }
+    uses.sort_by { a, b => if a.1 == b.1 { std.text.cmp(a.0, b.0) } else if a.1 > b.1 { .Less } else { .Greater } }
+    let out = [u.0.clone() for u in uses]
+    for usual in ["Office supplies", "Professional fees", "Equipment"] { out.push(usual.clone()) }
+    out
+}
+
+/// Puts these in line to be saved with their new categories.
+fn App.sort_these(mut app: App, move changed: Vec<invoice.Purchase>) {
+    let idle = app.buying.sorting.is_empty()
+    for p in move changed { if !std.slice.any(app.buying.sorting, { x => x.id == p.id && x.storage == p.storage }) { app.buying.sorting.push(move p) } }
+    if idle { app.sort_next() }
+}
+
+/// Saves the next one. They go one at a time, so that a long list doesn't hold up anything else.
+fn App.sort_next(mut app: App) {
+    if app.buying.sorting.is_empty() {
+        let n = app.buying.sorted
+        app.buying.sorted = 0
+        if n > 0 { app.good("${plural(n, "expense", "expenses")} sorted", "") }
+        return
+    }
+    let p = app.buying.sorting[0].clone()
+    let from = p.revision.clone()
+    // Another one may be sent for this event already, with its id.
+    p.revision = "${app.fresh}-s"
+    app.commands.push(save_kept(PURCHASES, p, .Some(from)).then("purchase.sorted", place_in(p).key()))
+}
+
+/// The answer to saving one. One that was changed somewhere else is left as it is there.
+fn App.on_sorted(mut app: App, e: Event) {
+    if app.buying.sorting.is_empty() || place_in(app.buying.sorting[0]).key() != e.key { return }
+    let _ = try app.buying.sorting.remove(0)
+    if e.read<invoice.Purchase>() is .Some(p) {
+        app.buying.sorted += 1
+        let now = p.clone().renamed(app.library.names())
+        app.put_purchase(now)
+        return app.sort_next()
+    }
+    app.buying.sorting = []
+    app.buying.sorted = 0
+    app.bad("Could not sort everything", if e.ok { "The answer can't be read. Try again." } else { e.value })
+    if place_of(e.key) is .Some(place) { app.library.purchases.load(place.storage, mut app.commands) }
+}
+
+/// Somebody said where the lines go that are asked about together with this one: `server/9f2c 0 Travel`.
+fn App.answer_sorting(mut app: App, e: Event) {
+    let parts = e.key.splitn(" ", 3)
+    if parts.len() < 2 { return }
+    let category: str = if parts.len() == 3 { parts[2].clone() } else { e.value.clone() }
+    if category.is_empty() { return }
+    let place = place_of(parts[0]) ?? { return }
+    let line = std.num.parse_u64(parts[1]) ?? { return }
+    let changed: Vec<invoice.Purchase> = []
+    for u in app.unsorted() {
+        if !std.slice.any(u.lines, { l => l.0 == place && l.1 == line }) { continue }
+        for (at, i) in u.lines {
+            let k = changed.find_index({ p => place_in(p) == at }) ?? changed.len()
+            if k == changed.len() { changed.push((app.library.purchases.find(at) ?? { continue }).to_owned()) }
+            changed[k].lines[i].category = category.clone()
+            changed[k].lines[i].guessed = false
+        }
+    }
+    app.sort_these(changed)
+}
+
+/// Sorts what has no category yet and would get one now.
+fn App.sort_all(mut app: App) {
+    let changed: Vec<invoice.Purchase> = []
+    if app.buying.sorter is .Some(s) {
+        for u in app.unsorted() {
+            if u.sure.is_empty() { continue }
+            for (at, _) in u.lines {
+                if std.slice.any(changed, { p => place_in(p) == at }) { continue }
+                let p = (app.library.purchases.find(at) ?? { continue }).to_owned()
+                if s.sort(mut p) { changed.push(move p) }
+            }
+        }
+    }
+    app.sort_these(changed)
+}
+
+/// Has the others from this vendor follow what was just chosen: only those that nobody chose, and not in a
+/// month that's closed.
+fn App.follow_choice(mut app: App, saved: invoice.Purchase) {
+    if !std.slice.any(saved.lines, { l => !l.guessed && !l.category.is_empty() }) { return }
+    let s = invoice.Sorter.of(app.library.purchases.all(), app.library.names())
+    let changed: Vec<invoice.Purchase> = []
+    for p in app.library.purchases.all() {
+        if p.id == saved.id || !invoice.same_vendor(p.vendor, saved.vendor) || app.library.purchases.moving.contains(p.id) || app.is_closed(p) { continue }
+        let next = p.to_owned()
+        if s.sort(mut next) { changed.push(move next) }
+    }
+    app.sort_these(changed)
+}
+
+// Settings
+
+/// One category: how many expenses are in it, and who they're from.
+struct Used { name: str, count: u64, vendors: Vec<str> }
+
+fn Kept.used_categories(p: Kept<invoice.Purchase>) -> Vec<Used> {
+    let out: Vec<Used> = []
+    for each in p.all() {
+        let seen: Vec<str> = []
+        for l in each.lines {
+            if l.category.is_empty() || seen.contains(l.category) { continue }
+            seen.push(l.category.clone())
+            let i = out.find_index({ u => std.text.lower(u.name) == std.text.lower(l.category) }) ?? out.len()
+            if i == out.len() { out.push(Used { name: l.category.clone(), count: 0, vendors: [] }) }
+            out[i].count += 1
+            if !std.slice.any(out[i].vendors, { v => invoice.same_vendor(v, each.vendor) }) { out[i].vendors.push(each.vendor.clone()) }
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    out
+}
+
+/// How many vendors are named for each category.
+const NAMED: u64 = 3
+
+fn App.categories_settings(app: App) -> str {
+    if !app.library.purchases_settled() || app.library.defaults_state is .Waiting { return loading("Loading your categories…") }
+    let used = app.library.purchases.used_categories()
+    let rows = ""
+    for u in used {
+        let names = [esc(u.vendors[i]) for i in 0..std.num.min(u.vendors.len(), NAMED)]
+        let more = u.vendors.len() - names.len()
+        let who = "${std.text.join(names, ", ")}${when(more > 0, " and $more more")}"
+        rows.push(setting(esc(u.name), "${plural(u.count, "expense", "expenses")} from $who", button("outline xs", "category", u.name, "Rename")))
+    }
+    let rest = ""
+    let known = app.library.names()
+    let done: Vec<str> = []
+    for usual in invoice.EXPENSES {
+        let name = known.of(usual)
+        if done.contains(name) || std.slice.any(used, { u => std.text.lower(u.name) == std.text.lower(name) }) { continue }
+        rest.push(setting(esc(name), "", button("outline xs", "category", name, "Rename")))
+        done.push(move name)
+    }
+    let how = "Expenses are sorted by who they're from and by what you chose before. If one is wrong, change it on the expense, and the others from that vendor follow. To add a category, type a new one there."
+    "${group("In use", how, if rows.is_empty() { "<p>Nothing yet. They show here once you add expenses.</p>" } else { rows })}${when(!rest.is_empty(), group("Ready to use", "Your expenses go to these when they fit.", rest))}"
+}
+
+fn App.rename_dialog(app: App, was: str, typed: str) -> str {
+    let now = typed.trim()
+    let there = std.text.lower(now) != std.text.lower(was) && std.slice.any(app.library.purchases.categories(), { c => std.text.lower(c) == std.text.lower(now) })
+    let field = Input { label: "Name", path: "", value: typed.clone(), event: "category.field" }.view([])
+    let text = if there { "You have ${esc(now)} already, so the two become one." } else { "Its name changes everywhere, in closed months too. The amounts stay the same." }
+    app.modal("Rename ${esc(was)}", text, field, app.actions("", if there { "Merge" } else { "Rename" }, !now.is_empty() && now != was))
+}
+
+/// Keeps a new name in the account, or in this browser when nobody is logged in.
+fn App.rename_category(mut app: App, was: str, typed: str, now: i64) {
+    let name = invoice.same_category(typed.trim(), app.library.purchases.categories())
+    // The same word in capitals is a new name, not another category.
+    if std.text.lower(name) == std.text.lower(was) { name = typed.trim() }
+    if name.is_empty() || name == was { return }
+    if app.library.user is .Some(_) { return app.wait_for(http("PUT /api/me/categories", std.json.encode(invoice.Name { was: was.clone(), now: move name })).then("category.renamed", "server")) }
+    let d = app.library.defaults.clone()
+    d.categories.rename(was, name)
+    let wrong = d.categories.problem()
+    if !wrong.is_empty() { return app.bad("Could not rename it", wrong) }
+    d.updated_at = now
+    app.library.defaults = d.clone()
+    app.wait_for(save_defaults(d).then("category.renamed", "local"))
+}
+
+/// Buttons and answers about categories. `false` when `e` isn't one.
+fn App.on_categories(mut app: App, e: Event) -> bool {
+    match e.name {
+        "category" => { app.prompt.dialog = .Rename(e.key.clone(), e.key.clone()) }
+        "category.field" => { if app.prompt.dialog is .Rename(was, _) { app.prompt.dialog = .Rename(was.clone(), e.value.clone()) } }
+        "category.renamed" => {
+            app.on_dropped(e, "Renamed", "", "Could not rename it")
+            if !e.ok { return true }
+            if e.key == "server" && e.read<invoice.Names>() is .Some(names) && std.mem.take(mut app.library.user) is .Some(u) {
+                app.library.user = .Some(invoice.Account { categories: names.clone(), ..u })
+            }
+            app.library.rename_all()
+            app.buying.sorter = .None
+        }
+        _ => return false
+    }
+    true
+}
