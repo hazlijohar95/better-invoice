@@ -28,24 +28,24 @@ test "a statement compares months, and each account leads to its entries" {
     assert page.contains("Profit and loss") && page.contains("Nov 2026") && page.contains("Dec 2026") && page.contains("Gross profit") && page.contains("Net profit")
     assert page.contains("/books?period=2026-12&amp;currency=USD&amp;account=Expenses%3A+Software") || page.contains("/books?period=2026-12&amp;currency=USD&amp;account=Expenses%3A%20Software")
     assert page.contains("This period isn't over yet.") && page.contains("+150%")
-    tell(mut app, "reports.tab", "", "balance")
+    tell(mut app, "go", "/statements?show=balance&span=2&period=2026-12", "")
     assert app.view().contains("Liabilities and equity") && !app.view().contains(">Total</th>")
-    assert app.address() == "/reports?show=balance&span=2&period=2026-12"
+    assert app.address() == "/statements?show=balance&span=2&period=2026-12"
     tell(mut app, "reports.span", "", "12")
-    tell(mut app, "books.period", "", "2026")
+    tell(mut app, "period", "2026", "")
     assert app.view().contains("Jan 2026") && app.view().contains("Dec 2026")
     // Years before the first entry aren't shown.
     tell(mut app, "reports.span", "", "3")
     assert !app.view().contains("<th scope=\"col\" class=\"number\">2025</th>") && app.view().contains("<th scope=\"col\" class=\"number\">2026</th>")
     // What's made up in an address is left alone.
     tell(mut app, "go", "/reports?show=%3Cb%3E&span=9", "")
-    assert app.reporting.tab == "trends" && app.reporting.span == 3
+    assert app.route is .Reports && app.reporting.tab == "trends" && app.reporting.span == 3
 }
 
 test "what changed names who made the difference" {
-    let page = reporting("/reports?period=2026-12").view()
+    let page = reporting("/reports?show=trends&period=2026-12").view()
     assert page.contains("Earned in December 2026") && page.contains("$$200.00 more than November 2026 (+22%)")
-    assert !reporting("/reports?period=2026-11").view().contains("What made the difference")
+    assert !reporting("/reports?show=trends&period=2026-11").view().contains("What made the difference")
     assert page.contains("Lumen") && page.contains("Nothing in November 2026") && page.contains("Cloudy +$$30.00") && page.contains("Nothing in December 2026")
 }
 
@@ -59,7 +59,7 @@ test "what's owed is listed by how late it is, and exported" {
     // Counting money as it's paid changes nothing here: that way nobody would owe anything.
     tell(mut app, "books.basis", "", "cash")
     assert app.view().contains("$$2,000.00")
-    tell(mut app, "reports.tab", "", "owing")
+    tell(mut app, "go", "/statements?show=owing", "")
     assert app.view().contains("You owe nothing")
     tell(mut app, "reports.print", "", "")
     assert asked(app, "print") is .Some(_)
@@ -68,28 +68,35 @@ test "what's owed is listed by how late it is, and exported" {
 test "contacts follow from the documents, and lead to them" {
     let app = reporting("/contacts")
     let page = app.view()
-    assert page.contains("flow=earned&amp;party=Orbit") && page.contains("of 2 in all") && page.contains("$$1,300.00")
+    // Both kinds in one list, by letter.
+    assert page.contains("/customers?period=all&amp;currency=USD&amp;name=Orbit") && page.contains("/vendors?period=all&amp;currency=USD&amp;name=Cloudy") && page.contains("href=\"#letter-O\"") && page.contains("$$1,300.00")
     tell(mut app, "contacts.text", "", "lum")
-    assert app.view().contains("Lumen") && !app.view().contains("party=Orbit")
+    assert app.view().contains("Lumen") && !app.view().contains("name=Orbit") && app.address() == "/contacts?text=lum"
     tell(mut app, "contacts.text", "", "zz")
     assert app.view().contains("Nobody matches")
-    tell(mut app, "contacts.tab", "", "vendors")
-    tell(mut app, "contacts.text", "", "")
-    assert app.view().contains("flow=spent&amp;party=Cloudy") && app.address() == "/contacts?show=vendors"
+    // The addresses from before are of the two lists.
+    tell(mut app, "go", "/contacts?show=vendors", "")
+    assert app.address() == "/vendors" && !app.view().contains("Mill")
+    tell(mut app, "period", "2026-11", "")
+    // Mill and Cloudy were both active then, for the first time.
+    assert app.view().contains("Mill") && app.view().contains("<dt>New vendors</dt><dd>2</dd>") && app.view().contains("aria-pressed=\"true\">Nov 2026<b>2")
+    assert !app.view().contains("First seen")
+    tell(mut app, "contacts.open", "Cloudy", "")
+    assert app.view().contains("First seen") && app.view().contains("Nov 9, 2026")
 }
 
 test "the dashboard says what's in the bank and how long it lasts" {
     let app = reporting("/dashboard")
     // Nothing was put in, so the books are below zero, which only opening balances can put right.
-    assert app.view().contains("Your money") && app.view().contains("Enter opening balances")
+    assert app.view().contains("Total cash") && app.view().contains("Enter opening balances") && app.view().contains("Check your balance")
     let start = invoice.Adjustment { title: "Opening balances", date: "2026-10-01", lines: [invoice.Line { account: .Bank, amount: dec("1000") }, invoice.Line { account: .Equity, label: "Opening balance", amount: dec("-1000") }], ..worn("i", .Local) }
     tell(mut app, "adjustments", "local", std.json.encode(start))
     let page = app.view()
     // 120 went out over two whole months.
-    assert page.contains("$$830.00") && page.contains("13.8 months") && page.contains("$$60.00 a month, over the last 2 months") && page.contains("Profit so far in December 2026")
+    assert page.contains("$$830.00") && page.contains("13.8 months") && page.contains("$$60.00 a month, over the last 2 months") && page.contains("class=\"ahead\"")
     tell(mut app, "money.month", "2026-11", "")
-    assert (asked(app, "go") ?? { return assert false }).key == "/reports?show=cash&period=2026-11"
-    assert !started("/dashboard", false).view().contains("Your money")
+    assert (asked(app, "go") ?? { return assert false }).key == "/statements?show=cash&period=2026-11"
+    assert !started("/dashboard", false).view().contains("Total cash")
 }
 
 test "what was sold comes to the sales in the profit and loss" {
@@ -99,30 +106,29 @@ test "what was sold comes to the sales in the profit and loss" {
     tell(mut app, "reports.export", "", "")
     let file = asked(app, "text") ?? { return assert false }
     assert file.tag == "items-2026-12-usd.csv" && file.value.starts_with("Item,Quantity,Amount,Currency") && file.value.contains("Sales,,1100.00,USD")
-    tell(mut app, "books.period", "", "2026")
+    tell(mut app, "period", "2026", "")
     assert app.view().contains("2,000.00")
 }
 
 test "a category, client or vendor has a page of its own" {
     let app = reporting("/reports?period=2026-12&currency=USD&flow=spent&kind=Software")
     let page = app.view()
-    assert page.contains("Spent on this in December 2026") && page.contains("$$30.00 more than November 2026 (+150%)") && page.contains("$$70.00") && page.contains("flow=spent&amp;party=Cloudy") && page.contains("/expenses/local/s") && !page.contains("Mill")
-    assert app.address() == "/reports?flow=spent&kind=Software&period=2026-12&currency=USD"
-    tell(mut app, "reports.month", "2026-11", "")
+    assert page.contains("Spent on this in December 2026") && page.contains("$$30.00 more than November 2026 (+150%)") && page.contains("$$70.00") && page.contains("/vendors?") && page.contains("name=Cloudy") && page.contains("/expenses/local/s") && !page.contains("Mill")
+    assert app.address() == "/expenses?period=2026-12&currency=USD&kind=Software"
+    tell(mut app, "flow.month", "2026-11", "")
     assert app.view().contains("/expenses/local/q") && !app.view().contains("/expenses/local/s")
     tell(mut app, "go", "/reports?period=all&currency=USD&flow=earned&party=orbit", "")
     assert app.view().contains("Earned from them in all") && app.view().contains("Owes you now") && app.view().contains("$$1,300.00") && app.view().contains("/invoices?query=orbit") && app.view().contains("/edit/local/a") && !app.view().contains("/edit/local/c")
-    // A tab leaves it, and what's made up is escaped or left alone.
-    tell(mut app, "reports.tab", "", "trends")
-    assert app.address() == "/reports?period=all&currency=USD" && app.view().contains("Earned in all time")
+    // The way back leaves it, and what's made up is escaped or left alone.
+    assert app.address() == "/customers?period=all&currency=USD&name=orbit" && app.view().contains("href=\"/customers?period=all&amp;currency=USD\"")
     tell(mut app, "go", "/reports?flow=spent&kind=%3Cb%3E", "")
-    assert app.view().contains("&lt;b&gt;") && !app.view().contains("<b>&") && app.view().contains("Choose another month above")
+    assert app.view().contains("&lt;b&gt;") && !app.view().contains("<b>&") && app.view().contains("Choose another")
     tell(mut app, "go", "/reports?flow=sideways&kind=Software", "")
     assert app.reporting.focus is .None
 }
 
 test "highlights list what grew and what shrank" {
-    let app = reporting("/reports?period=2026-12")
+    let app = reporting("/reports?show=trends&period=2026-12")
     assert app.view().contains("Highlights") && app.view().contains("Largest entries")
     tell(mut app, "reports.spent", "", "growing")
     assert app.view().contains("+$$30.00") && app.view().contains("<small>+150%</small>") && !app.view().contains("<small>Gone</small>")
@@ -131,15 +137,15 @@ test "highlights list what grew and what shrank" {
     // The other half keeps its own.
     tell(mut app, "reports.earned", "", "growing")
     assert app.view().contains("<small>New</small>") && app.reporting.spent == "shrinking"
-    assert !reporting("/reports?period=2026-11").view().contains("Growing")
+    assert !reporting("/reports?show=trends&period=2026-11").view().contains("Growing")
 }
 
 test "the dashboard lists what's left to do, until it's done" {
-    let app = reporting("/dashboard")
+    let app = reporting("/checklist")
     assert app.view().contains("3 invoices are overdue") && app.view().contains("/invoices?status=overdue") && !app.view().contains("no category") && !app.view().contains("can be closed")
     tell(mut app, "purchases", "local", std.json.encode(invoice.Purchase { events: [], ..paid_for("p", "Mill", "2026-11-03", "", "100") }))
     assert app.view().contains("1 cost has no category")
-    assert !started("/dashboard", false).view().contains("To do")
+    assert !started("/checklist", false).view().contains("class=\"todo\"")
 }
 
 /// The same business, with a department on some of it.
@@ -157,26 +163,25 @@ fn departments(path: str) -> App {
 }
 
 test "a profit and loss is split by department, or is of one" {
-    assert !reporting("/reports?show=profit").view().contains("department")
+    assert !reporting("/reports?show=profit").view().contains("reports.by")
     let app = departments("/reports?show=profit&period=2026-12&by=department")
     let page = app.view()
-    assert page.contains(">Design</th>") && page.contains(">Sales</th>") && page.contains(">No department</th>") && page.contains("1,020.00") && !page.contains(">Change</th>") && page.contains("flow=spent&amp;kind=Software")
-    assert app.address() == "/reports?show=profit&by=department&period=2026-12"
+    assert page.contains(">Design</th>") && page.contains(">Sales</th>") && page.contains(">No department</th>") && page.contains("1,020.00") && !page.contains(">Change</th>") && page.contains("kind=Software")
+    assert app.address() == "/statements?show=profit&by=department&period=2026-12"
     tell(mut app, "reports.export", "", "")
     assert (asked(app, "text") ?? { return assert false }).value.contains("Account,Design,Sales,No department,Total,Currency")
     // One of them, on its own and then on the page of a category.
     tell(mut app, "reports.span", "", "1")
     tell(mut app, "reports.department", "", "=Design")
-    assert app.address() == "/reports?show=profit&span=1&department=%3DDesign&period=2026-12" && app.view().contains("370.00") && app.view().contains("department=%3DDesign&amp;period=2026-12")
+    assert app.address() == "/statements?show=profit&span=1&department=%3DDesign&period=2026-12" && app.view().contains("370.00") && app.view().contains("department=%3DDesign")
     tell(mut app, "go", "/reports?period=2026-12&department=%3DDesign&flow=spent&kind=Software", "")
     assert app.view().contains("$$30.00") && !app.view().contains("$$80.00")
-    tell(mut app, "reports.department", "", "=")
+    tell(mut app, "go", "/expenses?period=2026-12&department=%3D&kind=Software", "")
     assert app.view().contains("$$0.00")
     // What there is belongs to the whole business.
-    tell(mut app, "reports.tab", "", "balance")
+    tell(mut app, "go", "/statements?show=balance", "")
     assert !app.view().contains("Every department")
-    tell(mut app, "reports.tab", "", "profit")
-    tell(mut app, "reports.department", "", "")
+    tell(mut app, "go", "/statements?show=profit&span=1", "")
     assert app.view().contains("1,020.00")
 }
 
@@ -202,9 +207,9 @@ test "a department is typed on a cost, an entry and an invoice" {
 
 test "a month without entries is shown as it is" {
     let app = reporting("/reports?show=profit&period=2026-09&span=1")
-    assert app.view().contains("<option value=\"2026-09\" selected>") && !app.view().contains("Dec 2026")
+    assert app.view().contains("<span>September 2026</span>") && !app.view().contains("Dec 2026")
     tell(mut app, "go", "/reports?show=balance&period=2027-03&span=1", "")
-    assert app.view().contains("<option value=\"2026-12\" selected>")
+    assert app.view().contains("<span>December 2026</span>")
 }
 
 test "going back to a screen without anything chosen takes back what was" {
@@ -244,7 +249,7 @@ test "the dashboard is in one currency, and offers every one there is" {
     let e = billed_on("z", "Euro", "2026-12-05", "10")
     e.invoice_fields.invoice_details.currency = "EUR"
     tell(mut app, "local", "", std.text.join([std.json.encode(r) for r in [e, billed_on("a", "Orbit", "2026-11-05", "900"), billed_on("b", "Orbit", "2026-12-05", "400")]], "\n"))
-    assert app.view().contains("<option value=\"USD\" selected>") && app.view().contains("/reports?period=2026-12&amp;currency=USD")
+    assert app.view().contains("<option value=\"USD\" selected>") && app.view().contains("currency=USD&amp;name=Orbit")
     let p = paid_for("x", "Kopi", "2026-12-09", "Software", "50")
     p.currency = "MYR"
     tell(mut app, "purchases", "local", std.json.encode(p))

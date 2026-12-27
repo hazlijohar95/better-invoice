@@ -36,6 +36,7 @@ fn App.contacts_address(app: App) -> str {
 fn App.read_contacts(mut app: App, query: str) {
     if app.ledger.period is .None || !(std.url.query_param(query, "period") ?? "").is_empty() { app.read_period(query) }
     app.currency = std.url.query_param(query, "currency") ?? ""
+    app.reporting.page = 0
     app.contacts = Contacts { text: std.url.query_param(query, "text") ?? "", name: std.url.query_param(query, "name") ?? "" }
 }
 
@@ -153,7 +154,7 @@ fn App.party_page(app: App) -> Page {
     let head = if one { back_link("${app.path()}${app.period_query()}", "All ${std.text.lower(title)}") } else { "" }
     if !app.library.books_settled() { return Page { tabs: head, right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your ${std.text.lower(title)}…")}</div>" } }
     if one {
-        let s = app.shown_books(Reporting { tab: "trends" })
+        let s = app.shown_books(app.reporting.of_one())
         return Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right, body: "<div class=\"page-body flows\">${app.trouble_note()}${app.focus_view(s, Focus { flow, side: .Party, name: app.contacts.name.clone() })}</div>" }
     }
     let b = app.books(.Accrual)

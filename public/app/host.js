@@ -313,8 +313,11 @@ document.addEventListener("click", (e) => {
     return
   }
   if (e.target.closest("[data-sidebar]")) {
-    const small = matchMedia("(max-width: 800px)").matches
-    document.documentElement.classList.toggle(small ? "sidebar-open" : "sidebar-closed")
+    document.documentElement.classList.toggle("sidebar-open")
+    return
+  }
+  if (e.target.closest("[data-widen]")) {
+    commands.remember({ key: "width", value: document.documentElement.classList.toggle("narrow") ? "narrow" : "" })
     return
   }
   if (e.target.matches(".screen") || !e.target.closest(".sidebar")) document.documentElement.classList.remove("sidebar-open")
@@ -620,6 +623,7 @@ addEventListener("beforeunload", (e) => {
   if (unsaved || writing) e.preventDefault()
 })
 
+document.documentElement.classList.toggle("narrow", commands.recall({ key: "width" }) === "narrow")
 send("start", { key: location.pathname + location.search, value: chosenTheme() })
 if (new URLSearchParams(location.search).get("login") === "failed") {
   history.replaceState(null, "", location.pathname)

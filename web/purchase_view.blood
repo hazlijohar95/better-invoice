@@ -125,7 +125,7 @@ fn App.bills_board(app: App) -> str {
             owed += 1
             if owed > LANE { continue }
             let late = p.due(app.today) is .Late
-            waiting.push("<li class=\"lane-card${when(late, " late")}\"><div><strong><a href=\"/expenses/${esc(key)}\">${esc(p.vendor)}</a></strong><b class=\"number\">${esc(invoice.format_money(p.currency, left))}</b></div><p class=\"due\">${when(!p.number.is_empty(), "${esc(p.number)}, ")}${due_text(p, app.today)}</p><div class=\"row-actions\">${busy_button("outline xs", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}${button("ghost xs", "purchase.events", key, "Pay part")}</div></li>")
+            waiting.push("<li class=\"lane-card${when(late, " late")}\"><div><strong><a href=\"/expenses/${esc(key)}\">${esc(p.vendor)}</a></strong><b class=\"number\">${esc(invoice.format_money(p.currency, left))}</b></div><p class=\"due\">${when(!((try p.total()).ok() ?? left).saturating_sub(left).is_zero(), "of ${esc(invoice.format_money(p.currency, (try p.total()).ok() ?? left))}, ")}${when(!p.number.is_empty(), "${esc(p.number)}, ")}${due_text(p, app.today)}</p><div class=\"row-actions\">${busy_button("outline xs", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}${button("ghost xs", "purchase.events", key, "Pay part")}</div></li>")
             continue
         }
         // Only what was a bill before: something that's paid at once never waited.

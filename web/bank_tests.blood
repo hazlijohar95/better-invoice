@@ -24,7 +24,7 @@ fn sent_statement(app: App) -> SentStatement fails { std.json.Bad } { std.json.d
 
 /// Brings in a file and saves it.
 fn with_file(text: str) -> App fails { std.json.Bad } {
-    let app = banked("/bank")
+    let app = banked("/reconciliations")
     tell(mut app, "statement.file", "december.csv", text)
     tell(mut app, "statement.field", "account", "Main")
     tell(mut app, "statement.save", "", "")
@@ -34,7 +34,7 @@ fn with_file(text: str) -> App fails { std.json.Bad } {
 }
 
 test "a file is looked over before it's saved, and then compared" {
-    let app = banked("/bank")
+    let app = banked("/reconciliations")
     assert app.view().contains("Check your books against your bank")
     tell(mut app, "statement.file", "a.csv", "hello")
     assert (asked(app, "toast") ?? { return assert false }).value.contains("No transactions found") && app.banking.file is .None
@@ -111,13 +111,13 @@ test "an expense and an adjustment start from a line, and lead back" {
     tell(mut app, "go", "/expenses/new?date=2026-12-11&amount=-3.50&currency=USD&name=Bank+fee", "")
     let form = app.buying.form.clone() ?? { return assert false }
     assert form.purchase.vendor == "Bank fee" && form.purchase.date == "2026-12-11" && form.rows[0].amount == "3.50" && form.paid && !form.changed
-    assert app.path() == "/bank"
+    assert app.path() == "/reconciliations"
     tell(mut app, "purchase.save", "", "")
     let save = asked(app, "db.save") ?? { return assert false }
     let p = std.json.decode<SentPurchase>(save.value)?.record
     tell(mut app, "purchase.saved", save.tag, std.json.encode(p))
-    assert (asked(app, "go") ?? { return assert false }).key == "/bank"
-    tell(mut app, "go", "/bank", "")
+    assert (asked(app, "go") ?? { return assert false }).key == "/reconciliations"
+    tell(mut app, "go", "/reconciliations", "")
     assert app.view().contains("1 line isn't in your books")
 
     tell(mut app, "go", "/books/adjustments/new?as=opening&date=2026-12-05&amount=1000&currency=USD", "")
@@ -126,8 +126,8 @@ test "an expense and an adjustment start from a line, and lead back" {
     tell(mut app, "adjustment.save", "", "")
     let a = sent_adjustment(app)?.record
     tell(mut app, "adjustment.saved", a.id, std.json.encode(a))
-    assert (asked(app, "go") ?? { return assert false }).key == "/bank"
-    tell(mut app, "go", "/bank", "")
+    assert (asked(app, "go") ?? { return assert false }).key == "/reconciliations"
+    tell(mut app, "go", "/reconciliations", "")
     assert !app.view().contains("Before Dec 5, 2026") && !app.view().contains("on no statement</h2>")
 
     tell(mut app, "go", "/books/adjustments/new?as=other&date=2026-12-05&amount=7&name=Interest", "")
@@ -154,7 +154,7 @@ test "the same file again adds nothing, and a statement can be deleted" {
 }
 
 test "statements go to the account, and what they say is never markup" {
-    let app = started("/bank", true)
+    let app = started("/reconciliations", true)
     let s = invoice.BankStatement { id: "s", storage: .Local, account: "<b>Main", currency: "USD", revision: "r", created_at: 1, lines: [invoice.BankLine { day: "2026-12-05", text: "<img src=x>", amount: dec("-5") }] }
     tell(mut app, "statements", "local", std.json.encode(s))
     let page = app.view()
@@ -206,7 +206,7 @@ test "an expense from a line was paid when the bank says, whatever day is on the
     let p = std.json.decode<SentPurchase>(ask.value)?.record
     assert p.date == "2026-11-20" && p.events[0].day == "2026-12-11"
     tell(mut app, "purchase.saved", ask.tag, std.json.encode(p))
-    tell(mut app, "go", "/bank", "")
+    tell(mut app, "go", "/reconciliations", "")
     assert !app.view().contains("Bank fee")
     // A day outside of what's looked through is tied too.
     let app = with_file(DECEMBER_FILE)?
@@ -220,13 +220,13 @@ test "an expense from a line was paid when the bank says, whatever day is on the
 }
 
 test "a file that isn't saved is let go when it's left, and stays when someone logs in" {
-    let app = banked("/bank")
+    let app = banked("/reconciliations")
     tell(mut app, "statement.file", "december.csv", DECEMBER_FILE)
     tell(mut app, "visit", "/invoices", "")
     tell(mut app, "confirm", "", "")
     tell(mut app, "go", (asked(app, "go") ?? { return assert false }).key, "")
     assert app.path() == "/invoices" && app.may_leave()
-    let app = banked("/bank")
+    let app = banked("/reconciliations")
     tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
     tell(mut app, "statement.file", "december.csv", DECEMBER_FILE)
     tell(mut app, "account", "", "a@example.com")

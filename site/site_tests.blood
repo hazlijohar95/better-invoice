@@ -60,7 +60,7 @@ test "every address of the app gets the app's page" {
     // A page that's sent to itself would never load.
     assert !text.contains("\n/dashboard ")
     let page = app_page("https://x.test")
-    assert page.as_str().contains("data-screens=\"/dashboard /invoices ")
+    assert page.as_str().contains("data-screens=\"/dashboard /figures/* ")
     assert page.as_str().contains("data-file-head=\"${invoice.HEAD}\" data-max-file=\"${invoice.MAX_FILE}\"")
 }
 
@@ -71,7 +71,7 @@ test "the page for developers has its text, headings and this site's address" {
         let page = developers_page("https://x.test", guide)
         let html = page.as_str()
         assert html.contains("curl https://x.test/api/invoices") && !html.contains("{origin}")
-        assert html.contains("<table>") && html.contains("href=\"/settings/keys\"") && html.contains("id=\"webhooks\"") && html.contains("https://x.test/api/mcp")
+        assert html.contains("<table>") && html.contains("href=\"/connections/keys\"") && html.contains("id=\"webhooks\"") && html.contains("https://x.test/api/mcp")
     }
 }
 

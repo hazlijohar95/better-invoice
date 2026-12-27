@@ -88,6 +88,9 @@ fn Reporting.read(query: str) -> Reporting {
     }
 }
 
+/// What the page of one takes from it: which of its entries are shown.
+fn Reporting.of_one(r: Reporting) -> Reporting { Reporting { tab: "trends", page: r.page, whole: r.whole } }
+
 /// The page of one category, client or vendor. One without a name has none.
 fn focus_address(flow: invoice.Flow, side: invoice.Side, name: str, period: str, currency: str, only: str) -> str {
     let query: str = only.clone()

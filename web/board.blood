@@ -123,7 +123,7 @@ fn versus(now: decimal.Decimal, was: decimal.Decimal, before: str) -> str {
     let part = percent_text(now, was)
     if part.is_empty() { return "" }
     let up = decimal.Decimal.cmp(now, was) is .Greater
-    "<span class=\"versus\">${when(now != was, icon(if up { "arrow-up" } else { "arrow-down" }))}$part vs ${period_head(before)}</span>"
+    "<span class=\"versus\">${when(part != "0%", "${icon(if up { "arrow-up" } else { "arrow-down" })}<span class=\"unseen\">${if up { "Up" } else { "Down" }} </span>")}${part.replace("+", "").replace("-", "")} vs ${period_head(before)}</span>"
 }
 
 fn App.figure(app: App, s: Shown, id: str) -> Figure {

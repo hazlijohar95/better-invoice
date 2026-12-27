@@ -252,7 +252,10 @@ fn App.on_presets(mut app: App, e: Event) {
                 if p.storage is .Server && app.library.user is .None { return }
                 app.library.presets.put(p, mut app.commands)
                 if e.key == "open" {
-                    app.reporting = Reporting { saved: place_in(p).key() }
+                    // From a statement it's another screen.
+                    let query = app.period_query()
+                    push_part(mut query, "saved", place_in(p).key())
+                    app.go("/reports$query")
                 }
             }
         }

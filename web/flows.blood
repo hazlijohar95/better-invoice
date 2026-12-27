@@ -60,6 +60,7 @@ fn App.read_flow(mut app: App, query: str) {
     app.buying.category = std.url.query_param(query, "category") ?? ""
     app.buying.vendor = std.url.query_param(query, "vendor") ?? ""
     app.buying.page = 0
+    app.reporting.page = 0
     // These two are of the list, which had an address of its own before.
     let listed = !app.buying.category.is_empty() || !app.buying.vendor.is_empty()
     app.flowing = Flowing {
@@ -85,7 +86,7 @@ fn App.on_flow(mut app: App, e: Event) {
 /// The books with only what this screen is about, in the period and the currency that are chosen.
 fn App.flow_shown(app: App, side: FlowSide) -> Shown {
     let f = app.flowing
-    let s = app.shown_books(Reporting { tab: "trends", department: f.department.clone(), location: f.location.clone(), earned: f.sort.clone(), spent: f.sort.clone() })
+    let s = app.shown_books(Reporting { tab: "trends", page: app.reporting.page, whole: app.reporting.whole, department: f.department.clone(), location: f.location.clone(), earned: f.sort.clone(), spent: f.sort.clone() })
     if side.flow is .Earned || !f.kind.is_empty() { return s }
     s.with(s.books.costs(app.direct_costs(), side.path == "/cost-of-revenue"))
 }

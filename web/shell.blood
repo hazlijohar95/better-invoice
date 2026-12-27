@@ -13,7 +13,7 @@ fn App.address(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard${app.period_query()}"
         .Figure(name) => "/figures/$name${app.period_query()}"
-        .Invoices => app.filter.address()
+        .Invoices => "${app.filter.address()}${when(app.filter.view == "summary" && app.months == 12, "&months=12")}"
         .Bills => if app.buying.listed { "/bills?view=list" } else { "/bills" }
         .Expenses => app.expenses_address()
         .Revenue | .CostOfRevenue => app.flow_address()

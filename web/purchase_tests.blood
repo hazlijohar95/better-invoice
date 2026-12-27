@@ -58,7 +58,7 @@ test "bills are grouped by when they're due, and paid with one click" {
         rows.push(invoice.Purchase { due_date: if due.is_empty() { .None } else { .Some(due.clone()) }, ..purchase(id, "V-$id", "2026-12-01", "10") })
     }
     rows.push(invoice.Purchase { events: [invoice.Event { id: "e", act: .Paid, day: "2026-12-02" }], ..purchase("paid", "V-paid", "2026-12-01", "10") })
-    let app = bought("/bills", false, rows)
+    let app = bought("/bills?view=list", false, rows)
     let page = app.view()
     for text in ["4 days late", "tomorrow", "in 67 days", "No due date", "V-open", "<span class=\"count\""] { assert page.contains(text) }
     assert !page.contains("V-paid")
@@ -71,7 +71,7 @@ test "bills are grouped by when they're due, and paid with one click" {
     assert asked(app, "db.event") is .None
     tell(mut app, "purchase.noted", "pay local/late", std.json.encode(invoice.Purchase { events: [event.clone()], ..rows[0].clone() }))
     assert !app.view().contains("V-late<") && app.buying.paying.is_empty()
-    tell(mut app, "go", "/dashboard", "")
+    tell(mut app, "go", "/checklist", "")
     assert app.view().contains("1 bill is due within 7 days")
 }
 
@@ -92,13 +92,13 @@ test "part of a bill is paid in the same dialog as an invoice" {
 test "expenses show where the money went, for a month and a category" {
     let rent = purchase("r", "Landlord", "2026-12-03", "900")
     rent.lines[0].category = "Rent"
-    let app = bought("/expenses", false, [purchase("a", "Acme", "2026-12-01", "100"), rent, purchase("old", "Past Ltd", "2026-11-05", "60")])
+    let app = bought("/expenses?show=all", false, [purchase("a", "Acme", "2026-12-01", "100"), rent, purchase("old", "Past Ltd", "2026-11-05", "60")])
     let page = app.view()
-    assert page.contains("$1,000.00") && page.contains("$60.00 in November 2026") && page.contains("3 bills") && page.contains("Landlord</a>") && page.contains("Acme</a>") && !page.contains("Past Ltd</a>")
+    assert page.contains("$1,000.00") && page.contains("3 bills") && page.contains("Landlord</a>") && page.contains("Acme</a>") && !page.contains("Past Ltd</a>")
     tell(mut app, "purchase.category", "Rent", "")
     assert app.view().contains("Landlord</a>") && !app.view().contains("Acme</a>")
     tell(mut app, "purchase.category", "Rent", "")
-    tell(mut app, "books.period", "", "2026-11")
+    tell(mut app, "period", "2026-11", "")
     assert app.view().contains("Past Ltd</a>")
     // The books have them too, and lead to them.
     tell(mut app, "go", "/books", "")
@@ -353,43 +353,45 @@ test "correcting one expense corrects the others that nobody chose" {
 test "a category is renamed everywhere, or joined with another" {
     let rent = purchase("r", "Landlord", "2026-12-03", "900")
     rent.lines[0].category = "Rent"
-    let app = bought("/settings/categories", false, [purchase("a", "Acme", "2026-12-01", "100"), rent])
+    let app = bought("/categories", false, [purchase("a", "Acme", "2026-12-01", "100"), rent])
     tell(mut app, "defaults", "", "[]")
-    assert app.view().contains("<strong>Travel</strong><p>1 expense from Acme</p>") && app.view().contains("Ready to use")
+    assert app.view().contains(">Travel</a></th><td>Expense</td><td>Acme</td><td class=\"number\">1</td>") && app.view().contains("<th scope=\"row\">Insurance</th>")
     tell(mut app, "category", "Travel", "")
     tell(mut app, "category.field", "", "Trips")
     tell(mut app, "confirm", "", "")
     let kept = std.json.decode<Defaults>((asked(app, "db.put") ?? { return assert false }).value)?
     assert kept.categories.of("Travel") == "Trips"
     tell(mut app, "category.renamed", "local", "")
-    assert app.prompt.dialog is .None && app.view().contains("<strong>Trips</strong>") && !app.view().contains("<strong>Travel</strong>")
+    assert app.prompt.dialog is .None && app.view().contains(">Trips</a>") && !app.view().contains(">Travel</a>")
     tell(mut app, "category", "Trips", "")
     tell(mut app, "category.field", "", "rent")
     assert app.view().contains("the two become one") && app.view().contains("Merge")
     tell(mut app, "confirm", "", "")
     tell(mut app, "category.renamed", "local", "")
-    assert app.view().contains("2 expenses from")
+    assert app.view().contains("<td class=\"number\">2</td>")
     // Saving the details, opened before that, keeps the names.
     tell(mut app, "defaults.save", "", "")
     assert std.json.decode<Defaults>((asked(app, "db.put") ?? { return assert false }).value)?.categories.of("Travel") == "Rent"
 
-    let app = bought("/settings/categories", true, [purchase("a", "Acme", "2026-12-01", "100")])
+    let app = bought("/categories", true, [purchase("a", "Acme", "2026-12-01", "100")])
     tell(mut app, "defaults", "", "[]")
     tell(mut app, "category", "Travel", "")
     tell(mut app, "category.field", "", "Trips")
     tell(mut app, "confirm", "", "")
     assert (asked(app, "http") ?? { return assert false }).key == "PUT /api/me/categories"
     tell(mut app, "category.renamed", "server", r#"{"list":[{"was":"Travel","now":"Trips"}]}"#)
-    assert app.view().contains("<strong>Trips</strong>")
+    assert app.view().contains(">Trips</a>")
 }
 
 test "expenses show the months next to each other, and what changed since the last one" {
     let rows = [purchase("a", "Acme", "2026-11-01", "100"), purchase("b", "Acme", "2026-10-01", "60"), purchase("c", "New Ltd", "2026-11-01", "5")]
     let app = bought("/expenses?period=2026-11", false, rows)
     let page = app.view()
-    assert page.contains("aria-label=\"November 2026: $105.00\"") && page.contains("aria-label=\"October 2026: $60.00\"") && page.contains("<small>+$40.00</small>") && page.contains("<small>New</small>") && page.contains("Changes are from October 2026.")
-    tell(mut app, "purchase.vendor", "Acme", "")
-    assert app.address() == "/expenses?period=2026-11&vendor=Acme" && app.view().contains("Expenses from Acme") && !app.view().contains("New Ltd</a>")
-    tell(mut app, "purchase.month", "2026-10", "")
+    assert page.contains("aria-label=\"November 2026: $105.00\"") && page.contains("aria-label=\"October 2026: $60.00\"") && page.contains("$45.00 more than October 2026 (+75%)")
+    tell(mut app, "go", "/expenses?show=parties&period=2026-11", "")
+    assert app.view().contains("+67%") && app.view().contains(">New</td>")
+    tell(mut app, "go", "/expenses?period=2026-11&vendor=Acme", "")
+    assert app.address() == "/expenses?period=2026-11&show=all&vendor=Acme" && app.view().contains("Expenses from Acme") && !app.view().contains("New Ltd</a>")
+    tell(mut app, "flow.month", "2026-10", "")
     assert app.address().contains("period=2026-10")
 }
