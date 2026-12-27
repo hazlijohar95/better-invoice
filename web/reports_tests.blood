@@ -199,3 +199,71 @@ test "a department is typed on a cost, an entry and an invoice" {
     form.set("invoiceDetails.location", "Ipoh")
     assert form.invoice.invoice_details.location == "Ipoh" && form.unsaved()
 }
+
+test "a month without entries is shown as it is" {
+    let app = reporting("/reports?show=profit&period=2026-09&span=1")
+    assert app.view().contains("<option value=\"2026-09\" selected>") && !app.view().contains("Dec 2026")
+    tell(mut app, "go", "/reports?show=balance&period=2027-03&span=1", "")
+    assert app.view().contains("<option value=\"2026-12\" selected>")
+}
+
+test "going back to a screen without anything chosen takes back what was" {
+    let app = reporting("/dashboard")
+    tell(mut app, "go", "/reports?period=2026-12&currency=USD&flow=spent&kind=Software", "")
+    tell(mut app, "back", "/reports", "")
+    assert app.reporting.focus is .None && app.address() == "/reports"
+    tell(mut app, "go", "/invoices?query=Orbit", "")
+    tell(mut app, "back", "/invoices", "")
+    assert app.address() == "/invoices"
+}
+
+test "printing lists every entry, and leaves the page that was open" {
+    let app = reporting("/reports?period=all&currency=USD&flow=earned&party=Orbit")
+    app.reporting.page = 1
+    tell(mut app, "reports.print", "", "")
+    assert app.reporting.page == 1
+    tell(mut app, "local", "", std.text.join([std.json.encode(billed_on("n$i", "Orbit", "2026-12-05", "5")) for i in 0..70], "\n"))
+    assert !(app.view().contains("/edit/local/n0\"") && app.view().contains("/edit/local/n69\"")) && app.view().contains("class=\"pager\"")
+    tell(mut app, "printing", "", "on")
+    assert app.view().contains("/edit/local/n0\"") && app.view().contains("/edit/local/n69\"") && !app.view().contains("class=\"pager\"")
+    tell(mut app, "printing", "", "")
+    assert app.view().contains("class=\"pager\"")
+}
+
+test "nothing that names someone is left after logging out" {
+    let app = started("/invoices", true)
+    app.filter.text = "Orbit"
+    app.buying.vendor = "Cloudy"
+    app.ledger.account = "Expenses: Software"
+    tell(mut app, "signed-out", "", "")
+    assert app.filter.text.is_empty() && app.buying.vendor.is_empty() && app.ledger.account.is_empty()
+}
+
+test "the dashboard is in one currency, and offers every one there is" {
+    let app = reporting("/dashboard")
+    let e = billed_on("z", "Euro", "2026-12-05", "10")
+    e.invoice_fields.invoice_details.currency = "EUR"
+    tell(mut app, "local", "", std.text.join([std.json.encode(r) for r in [e, billed_on("a", "Orbit", "2026-11-05", "900"), billed_on("b", "Orbit", "2026-12-05", "400")]], "\n"))
+    assert app.view().contains("<option value=\"USD\" selected>") && app.view().contains("/reports?period=2026-12&amp;currency=USD")
+    let p = paid_for("x", "Kopi", "2026-12-09", "Software", "50")
+    p.currency = "MYR"
+    tell(mut app, "purchases", "local", std.json.encode(p))
+    tell(mut app, "currency", "", "MYR")
+    assert app.view().contains("<option value=\"MYR\" selected>") && app.view().contains("currency=MYR") && !app.view().contains("currency=USD")
+}
+
+test "a department that a currency doesn't have can be taken off" {
+    let app = departments("/reports?show=profit&period=all&currency=USD&department=%3DDesign&span=1")
+    let e = billed_on("z", "Euro", "2026-12-05", "10")
+    e.invoice_fields.invoice_details.currency = "EUR"
+    tell(mut app, "local", "", std.json.encode(e))
+    tell(mut app, "currency", "", "EUR")
+    assert app.view().contains("Every department") && app.view().contains("<option value=\"=Design\" selected>")
+}
+
+test "the expenses of a vendor are found however its name is spelled" {
+    let app = reporting("/dashboard")
+    tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in [paid_for("q", "Cloudy", "2026-11-09", "Software", "20"), paid_for("s", "CLOUDY", "2026-12-09", "Software", "50"), paid_for("m", "Mill", "2026-12-03", "Cost of goods", "100")]], "\n"))
+    tell(mut app, "go", "/expenses?period=all&currency=USD&vendor=CLOUDY", "")
+    assert app.view().contains("All vendors") && !app.view().contains("/expenses/local/m\"")
+}

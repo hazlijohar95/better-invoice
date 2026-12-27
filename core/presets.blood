@@ -36,7 +36,8 @@ pub struct SavePreset {
 }
 
 pub const MAX_REPORT_PARTS: u64 = 12
-const MAX_PART: u64 = 1_000
+/// Long enough for two names in any script, as in an address.
+const MAX_PART: u64 = 4_000
 const MAX_DESCRIPTION: u64 = 2_000
 
 /// The same one as it's stored, without what its kind doesn't have.

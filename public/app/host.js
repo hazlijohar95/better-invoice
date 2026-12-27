@@ -88,7 +88,7 @@ const commands = {
     await clear()
     forgetThumbs()
   },
-  http: request,
+  http: ({ key, value }) => inTurn(key, () => request({ key, value })),
   // An address of this site is copied whole.
   clip: ({ key, value }) => navigator.clipboard.writeText(key === "address" ? location.origin + value : value).then(() => ""),
   image: async ({ key }) => dataUrl(await (await checked(await fetch(key))).blob()),
@@ -158,6 +158,19 @@ async function carryOut(command, pages) {
 
 /** Fills in the days something was made and last used, which depend on where the reader is. */
 const withUse = (x, at, day) => ({ ...x, createdDay: dayOf(x.createdAt), [day]: x[at] ? dayOf(x[at]) : "" })
+
+// Changes to one thing go one after the other: the second is made on top of the first, and would be refused before it.
+const turns = new Map()
+function inTurn(key, work) {
+  const [method, path] = key.split(" ")
+  if (method === "GET") return work()
+  const before = turns.get(path)
+  const mine = before ? before.then(work, work) : work()
+  turns.set(path, mine)
+  const done = () => turns.get(path) === mine && turns.delete(path)
+  mine.then(done, done)
+  return mine
+}
 
 async function request({ key, value }) {
   const [method, path] = key.split(" ")
@@ -308,7 +321,7 @@ document.addEventListener("click", (e) => {
   // A click on a dialog itself, not on anything in it, is a click on the backdrop.
   if (e.target.matches("dialog[data-modal]")) return send("close")
   const button = e.target.closest("[data-on]")
-  if (!button) return
+  if (!button || (e.detail > 1 && "once" in button.dataset)) return
   button.closest("[popover]")?.hidePopover()
   send(button.dataset.on, { key: button.dataset.key })
   // The new line is there now, to be written on.
@@ -600,6 +613,9 @@ addEventListener("popstate", () => {
   commit()
   send("back", { key: location.pathname + location.search })
 })
+// On paper there are no pages to turn.
+addEventListener("beforeprint", () => send("printing", { value: "on" }))
+addEventListener("afterprint", () => send("printing"))
 addEventListener("beforeunload", (e) => {
   if (unsaved || writing) e.preventDefault()
 })

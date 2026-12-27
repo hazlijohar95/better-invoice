@@ -43,6 +43,10 @@ enum Outcome {
     Full
 }
 
+/// The name of a change. Whoever sends back the one they read gets a new one: with the same name, the next to send that would
+/// undo this change without being told.
+fn next_revision(given: str, now: str) -> str needs { std.sys.Random } fails { std.os.Errno } { if given == now { new_id()? } else { given.clone() } }
+
 /// Stores a text over the one that `was`, or as a new one when there's none. `event` is the payment that
 /// this is about, if it is.
 fn store_row(who: Caller, t: Table, id: str, text: str, was: Option<str>, event: Option<str>) -> Asked<Outcome> needs { sql.Db, Webhooks } fails { sql.Error } {

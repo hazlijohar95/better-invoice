@@ -44,6 +44,22 @@ test "a file is read whatever its bank calls the columns" {
     for text in ["", "hello", "a,b\nc,d", "Date,Amount\n"] { assert BankFile.of(text) is .None }
 }
 
+test "each way a bank in Malaysia writes money in and out is read the right way round" {
+    // Nothing came in for longer than is looked at, and the other party has a column of its own.
+    let file = "\"Transaction Start Date : 01 Jan 2026\",\"\",\"\",\"\",\"\"\n\"Transaction Date\",\"Transaction Description 1\",\"Beneficiary/ Biller Name\",\"Transaction Amount: Cash-in (RM)\",\"Transaction Amount: Cash-out (RM)\"\n"
+    for _ in 0..70 { file.push("\"\t31 Jan 2026\",\"\tFUND TRANSFER\",\"\tMILL *\",\"\t\",\"\tRM 1,018.60\"\n") }
+    file.push("\"\t01 Jan 2026\",\"\t2601011\",\"\tORBIT\",\"\tRM 52.05\",\"\t\"\n")
+    let said = lines_in(file)
+    assert said.starts_with("2026-01-01 2601011 ORBIT 52.05; 2026-01-31 FUND TRANSFER MILL * -1018.6;")
+    // Nothing went out at all.
+    assert lines_in("Date,Description,Cash-in (RM),Cash-out (RM)\n21 Mar 2026,A,852.00,\n22 Mar 2026,B,10.00,\n") == "2026-03-21 A 852; 2026-03-22 B 10"
+    // Dashes and an opening balance stand between the names and the first line, and days have a mark in front.
+    assert lines_in("Account No,123\nFrom Date,'01-12-2026,,To Date,'29-12-2026\nDate,TRN,Trx. Description,Ref Num,Amount (DR),Amount (CR),    Balance\n--------------------------\n,,OPENING BALANCE,,,,\"        4,157.28\",+\n'06-12-2026,'400,MILL,'00006447,\"       157.28\",\"            0.00\",\"        4,000.00\",+\n'07-12-2026,'400,ORBIT,'00007487,\"            0.00\",\"        7,000.00\",\"       11,000.00\",+\n\nEnd of file,\n") == "2026-12-06 MILL -157.28; 2026-12-07 ORBIT 7000"
+    // The sides are named as they are in the books, or the accounts have columns too.
+    assert lines_in("Date,Narrative,Debit to bank (money in),Credit to bank (money out)\n2026-12-01,A,20.00,\n2026-12-02,B,,5.00\n") == "2026-12-01 A 20; 2026-12-02 B -5"
+    assert lines_in("Date,Narrative,Amount,Direction,Debit,Credit\n2026-12-01,A,20.5,DR,5200,1000\n2026-12-02,B,1.14,CR,1000,4800\n") == "2026-12-01 A -20.5; 2026-12-02 B 1.14"
+}
+
 test "a day that could be read two ways is asked about" {
     let f = BankFile.of("Date,Text,Amount\n01/12/2026,A,1.00\n02/12/2026,B,2.00\n") ?? { return assert false }
     let c = f.guess()
@@ -144,4 +160,54 @@ test "the movements of the books are those with money in them" {
     let all = Books.of([], [p], .Accrual).adjusted([a]).movements("USD")
     assert all.len() == 2 && all[0].own && all[0].id == "adjustment:a" && all[1].id == "purchase:p/e" && all[1].amount.normalize().to_str() == "-20" && !all[1].own
     assert Books.of([], [p], .Accrual).movements("EUR").is_empty()
+}
+
+test "a file is split at the right mark, and its numbers read with the right one" {
+    // Descriptions with commas between semicolons.
+    assert lines_in("Datum;Text;Betrag;Saldo\n01/12/2026;SEPA, Mueller, Berlin, DE;-1.200,50;8.799,50\n02/12/2026;Lohn, Orbit, Berlin, DE;2.000,00;10.799,50\n") == "2026-12-01 SEPA, Mueller, Berlin, DE -1200.5; 2026-12-02 Lohn, Orbit, Berlin, DE 2000"
+    // Dots between the thousands, which one amount shows.
+    assert lines_in("Tanggal,Keterangan,Jumlah\n01/12/2026,Sewa,-1.500.000\n02/12/2026,Orbit,750.000\n") == "2026-12-01 Sewa -1500000; 2026-12-02 Orbit 750000"
+    // Nothing shows it here, so it's up to the currency.
+    let f = BankFile.of("Date;Text;Amount\n01/12/2026;A;-12,500\n02/12/2026;B;3,250\n") ?? { return assert false }
+    for (code, amount) in [("TND", "-12.5"), ("USD", "-12500"), ("IDR", "-12500")] {
+        f.in_currency(code)
+        assert f.read(f.guess()).lines[0].amount.normalize().to_str() == amount
+    }
+}
+
+test "a sign may stand in front of the currency, and money may go back" {
+    for (text, amount) in [("-RM100.00", "-100"), ("- RM 100.00", "-100"), ("+RM5", "5"), ("DR 100.00", "-100"), ("CR 50.00", "50"), ("-$$12", "-12")] {
+        assert (read_bank_amount(text, ".") ?? { return assert false }).normalize().to_str() == amount
+    }
+    assert lines_in("Date,Description,Amount\n01/12/2026,Rent,-RM100.00\n02/12/2026,Orbit,RM50.00\n") == "2026-12-01 Rent -100; 2026-12-02 Orbit 50"
+    // A charge that was taken back, still in the column of what went out.
+    assert lines_in("Date,Text,Debit,Credit\n2026-12-01,Fee,100.00,\n2026-12-02,Fee back,-100.00,\n2026-12-03,Orbit,,7.00\n2026-12-04,Mill,5.00,\n") == "2026-12-01 Fee -100; 2026-12-02 Fee back 100; 2026-12-03 Orbit 7; 2026-12-04 Mill -5"
+    // And one whose bank writes everything that went out with a minus.
+    assert lines_in("Date,Text,Debit,Credit\n2026-12-01,Fee,-100.00,\n2026-12-02,Orbit,,7.00\n") == "2026-12-01 Fee -100; 2026-12-02 Orbit 7"
+}
+
+test "what a bank writes above the table, and a balance in it, are no transactions" {
+    for above in ["Account number,12345678,Exported,24/12/2026\n", "Opening balance,01/12/2026,1000.00\n"] {
+        assert lines_in("${above}Date,Description,Debit,Credit\n02/12/2026,Mill,5.00,\n03/12/2026,Orbit,,7.00\n") == "2026-12-02 Mill -5; 2026-12-03 Orbit 7"
+    }
+    assert lines_in("Date,Description,Amount\n02/12/2026,Mill,-5.00\nEnd of file,\nPrinted by,someone\nKeep this,safe\n") == "2026-12-02 Mill -5"
+    assert lines_in("Date,Description,Amount\n01/12/2026,Opening Balance,1000.00\n02/12/2026,Mill,-5.00\n31/12/2026,CLOSING BALANCE,995.00\n") == "2026-12-02 Mill -5"
+}
+
+test "a line names someone by whole words" {
+    assert names_party("TRANSFER ORBIT*INV12", "Orbit Ltd") && names_party("ORBITAL", "Orbit") && names_party("CARD HARBOU", "Harbour Pine") && names_party("振込カブシキ株式会社", "株式会社")
+    assert !names_party("ANNUAL FEE", "Ann") && names_party("From Ann", "Ann")
+}
+
+test "two statements of one day follow each other, whichever comes first" {
+    let a = stated("Main", "1000", "990", [on_bank("2026-12-10", "A", "-10")])
+    let b = stated("Main", "990", "960", [on_bank("2026-12-10", "B", "-30")])
+    b.id = "b"
+    for c in [reconcile([a, b], []).compare([a, b]), reconcile([b, a], []).compare([b, a])] {
+        assert c is .Some(x) && x.bank == num("960") && x.before == num("1000") && x.gaps.is_zero()
+    }
+}
+
+test "a file that has its headings again on each page keeps every page" {
+    assert lines_in("Date,Description,Amount\n01/12/2026,A,-1.00\nDate,Description,Amount\n02/12/2026,B,-2.00\n03/12/2026,C,3.00\n") == "2026-12-01 A -1; 2026-12-02 B -2; 2026-12-03 C 3"
 }

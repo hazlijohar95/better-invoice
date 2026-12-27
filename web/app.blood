@@ -229,6 +229,8 @@ fn App.handle(mut app: App, e: Event) {
         "back" => {
             if app.may_leave() {
                 app.leave(e)
+                // Going back to a screen without anything chosen takes back what was.
+                if split_address(e.key).1.is_empty() { app.read_view(route_of(e.key), "") }
                 app.arrive(e.key)
             } else {
                 app.commands.push(Command { name: "address", key: app.address() })
@@ -284,12 +286,17 @@ fn App.handle(mut app: App, e: Event) {
         "account" => {
             if app.library.me is .Waiting || e.value == app.library.email() { return }
             app.keep_draft(e)
-            // What's open may be the other account's.
-            if !app.library.email().is_empty() { app.go("/dashboard") }
+            let other = !app.library.email().is_empty()
+            // What's open may be the other account's. Without one before, it stays.
+            let lost = other && (app.buying.unsaved() || app.adjusting.unsaved() || app.banking.file is .Some(_))
+            let file: Option<BankImport> = if other { .None } else { std.mem.take(mut app.banking.file) }
+            if other { app.go("/dashboard") }
             app.forget_account()
+            app.banking.file = move file
             app.library.me = .Waiting
             app.load_account()
             app.good("Your account changed in another tab", if e.value.is_empty() { "You're logged out here too." } else { "You're now logged in as ${e.value}." })
+            if lost { app.bad("Something wasn't saved", "What you were adding for the other account is gone.") }
         }
         "signed-out" => {
             if e.ok {
@@ -306,6 +313,7 @@ fn App.handle(mut app: App, e: Event) {
         _ if e.name.starts_with("preset.") => app.on_presets(e)
         // A month in the dashboard's chart shows where its money came from and went.
         "money.month" => app.visit("/reports?show=cash&period=${e.key}", e)
+        "printing" => { app.reporting.whole = e.value == "on" }
         _ if e.name.starts_with("reports.") => app.on_reports(e)
         _ if e.name.starts_with("contacts.") => app.on_contacts(e)
         _ if e.name.starts_with("books.") => app.on_books(e)
@@ -388,11 +396,32 @@ fn App.forget_account(mut app: App) {
     app.reporting = Reporting {}
     app.contacts = Contacts {}
     app.banking = Banking {}
+    app.filter = Filter.read("")
+    app.buying.category = ""
+    app.buying.vendor = ""
+    app.ledger = Ledger { basis: app.ledger.basis }
     app.keys = Keys {}
     app.webhooks = Webhooks {}
     app.apps = Apps {}
     app.vault.sending.retain({ s => !(s.paper.storage is .Server) })
     app.vault.chosen = []
+}
+
+/// Takes from an address what a screen shows.
+fn App.read_view(mut app: App, route: Route, query: str) {
+    match route {
+        .Dashboard => app.read_dashboard(query)
+        .Invoices => {
+            app.filter = Filter.read(query)
+            app.page = 0
+        }
+        .Expenses => app.read_expenses(query)
+        .Bank => { app.currency = std.url.query_param(query, "currency") ?? "" }
+        .Contacts => app.read_contacts(query)
+        .Reports => app.read_reports(query)
+        .Books => app.read_ledger(query)
+        _ => {}
+    }
 }
 
 /// Opens an address. The vault's says which documents to show.
@@ -401,21 +430,7 @@ fn App.arrive(mut app: App, address: str) {
     let route = route_of(address)
     app.at = address.clone()
     // Without a query these stay as they were left.
-    if !query.is_empty() {
-        match route {
-            .Dashboard => app.read_dashboard(query)
-            .Invoices => {
-                app.filter = Filter.read(query)
-                app.page = 0
-            }
-            .Expenses => app.read_expenses(query)
-            .Bank => { app.currency = std.url.query_param(query, "currency") ?? "" }
-            .Contacts => app.read_contacts(query)
-            .Reports => app.read_reports(query)
-            .Books => app.read_ledger(query)
-            _ => {}
-        }
-    }
+    if !query.is_empty() { app.read_view(route, query) }
     if route is .Vault {
         app.vault.filter = VaultFilter.read(query)
         app.vault.found = Set.new<str>()

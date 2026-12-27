@@ -215,7 +215,7 @@ fn answer(config: Config, req: http.Request) -> http.Response needs { sql.Db, We
             std.sys.Stdio.eprintln("no random numbers from the system")
             refuse(500, "Error Occurred!")
         }
-        sql.Error.Constraint => refuse(422, "Something in this can't be stored: a character that isn't text, or a number that's too large.")
+        sql.Error.Constraint => refuse(422, NOT_STORABLE)
         e => {
             std.sys.Stdio.eprintln("database: $e")
             refuse(500, "Database Error")
@@ -340,8 +340,10 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .RemovePayment => change_payment(caller(req)?, id, req.param(1) ?? "", .None, today)?
         .Adjustments => json(200, list_adjustments(caller(req)?)?.known()?)
         .Adjustment => {
-            let row = find_row(caller(req)?, ADJUSTMENTS, id)?.known()? ?? { return refuse(404, NO_ADJUSTMENT) }
-            if row.adjustment() is .Some(a) { json(200, a.clone()) } else { refuse(500, UNREADABLE_ADJUSTMENT) }
+            let asked = find_row(caller(req)?, ADJUSTMENTS, id)?
+            let names = asked.names()
+            let row = (move asked).known()? ?? { return refuse(404, NO_ADJUSTMENT) }
+            if row.adjustment(names) is .Some(a) { json(200, a.clone()) } else { refuse(500, UNREADABLE_ADJUSTMENT) }
         }
         .SaveAdjustment => save_adjustment(caller(req)?, id, req.json<invoice.SaveAdjustment>()?)?
         .DeleteAdjustment => deleted(delete_row(caller(req)?, ADJUSTMENTS, id)?.known()?, NO_ADJUSTMENT)
@@ -560,11 +562,15 @@ fn Asked.allowed<T>(move asked: Asked<T>) -> T fails { http.Answered } {
     asked.known()?
 }
 
+const NOT_STORABLE: str = "Something in this can't be stored: a character that isn't text, or a number that's too large."
+
 fn need_valid(inv: invoice.Invoice) fails { http.Answered } {
     let issues = inv.issues()
     if !issues.is_empty() {
         fail http.Answered { answer: refuse(422, "${issues[0].path}: ${issues[0].message}") }
     }
+    // The database can store this, and then not look into it.
+    if std.json.encode(inv).contains("\\u0000") { fail http.Answered { answer: refuse(422, NOT_STORABLE) } }
     if inv.company_details.logo is .Some(url) { need_image(.Logo, url)? }
     if inv.company_details.signature is .Some(url) { need_image(.Signature, url)? }
 }

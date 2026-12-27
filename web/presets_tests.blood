@@ -145,3 +145,11 @@ test "who logs out leaves no client's name behind" {
     tell(mut app, "signed-out", "", "")
     assert app.reporting.focus is .None && app.address() != "/reports?flow=earned&party=Orbit&period=2026-12"
 }
+
+test "a report that moved to the account is found by its old address" {
+    let app = started("/dashboard", true)
+    tell(mut app, "refresh", "", "")
+    tell(mut app, "presets", "server/2", "[${std.json.encode(invoice.Preset { storage: .Server, ..preset("b", .Report, "All", "show=profit&span=1") })}]")
+    tell(mut app, "go", "/reports?saved=local/b", "")
+    assert app.saved_report() is .Some(_)
+}

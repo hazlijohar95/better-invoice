@@ -32,7 +32,7 @@ fn App.read_ledger(mut app: App, query: str) {
     app.ledger.page = 0
 }
 
-/// A month or year without entries counts as none chosen, in `books_period`.
+/// Something that's no month or year counts as none chosen, in `books_period`.
 fn App.read_period(mut app: App, query: str) {
     let period = std.url.query_param(query, "period") ?? ""
     app.ledger.period = if period.is_empty() { .None } else if period == "all" { .Some("") } else { .Some(period) }
@@ -82,9 +82,9 @@ fn App.books_currency(app: App, b: invoice.Books) -> str {
     b.currencies[best].clone()
 }
 
-/// The period that's shown. Unless one was chosen it's the latest month that isn't in the future.
+/// The period that's shown. One that was chosen is, also without entries, up to today. Otherwise it's the latest month that isn't in the future.
 fn App.books_period(app: App, months: [str]) -> str {
-    if app.ledger.period is .Some(p) && (p.is_empty() || std.slice.any(months, { m => m.starts_with(p) })) { return p.clone() }
+    if app.ledger.period is .Some(p) && (p.is_empty() || std.slice.any(months, { m => m.starts_with(p) }) || invoice.is_period(p) && !(std.text.cmp(p, app.today[0..p.len()]) is .Greater)) { return p.clone() }
     for m in months { if !(std.text.cmp(m, app.today) is .Greater) { return m.clone() } }
     if months.is_empty() { "" } else { months[months.len() - 1].clone() }
 }
@@ -92,7 +92,16 @@ fn App.books_period(app: App, months: [str]) -> str {
 fn period_text(period: str) -> str { if period.is_empty() { "All time" } else { month_text(period) } }
 
 /// Everything that's saved, in double entry, as if no month were closed.
-fn App.open_books(app: App, basis: invoice.Basis) -> invoice.Books { invoice.Books.of(app.library.records(), app.library.purchases.all(), basis).adjusted(app.library.adjustments.all()) }
+fn App.open_books(app: App, basis: invoice.Basis) -> invoice.Books {
+    let names = app.library.names()
+    let adjustments = [a.to_owned().renamed(names) for a in app.library.adjustments.all()]
+    let views: Vec<view invoice.Adjustment> = []
+    for i in 0..adjustments.len() {
+        let one: view invoice.Adjustment = adjustments[i]
+        views.push(one)
+    }
+    invoice.Books.of(app.library.records(), app.library.purchases.all(), basis).adjusted(views)
+}
 
 fn App.books(app: App, basis: invoice.Basis) -> invoice.Books { app.open_books(basis).keep(app.library.closings.rows, basis) }
 
@@ -149,11 +158,15 @@ fn App.books_view(app: App) -> str {
     out
 }
 
-/// All time, each year, and each month.
+/// All time, each year, and each month with entries. The chosen one is among them in any case.
 fn period_options(months: [str], chosen: str) -> str {
     let out = option("", "All time", chosen)
     let year: str = ""
-    for m in months {
+    let all = [m.clone() for m in months]
+    if chosen.len() == 7 && !all.contains(chosen) { all.push(chosen.clone()) }
+    if chosen.len() == 4 && !std.slice.any(months, { m => m.starts_with(chosen) }) { out.push(option(chosen, chosen, chosen)) }
+    all.sort_by { a, b => std.text.cmp(b, a) }
+    for m in all {
         if m[0..4] != year {
             year = m[0..4].clone()
             out.push(option(year, year, chosen))

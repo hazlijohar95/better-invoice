@@ -90,3 +90,50 @@ test "a preset is saved once, changed from its latest revision, and read by an A
         assert http.call(.Delete, "/api/me", who).status == 204 && sql"SELECT count(*) FROM presets".scalar<i64>()? == 0
     }
 }
+
+test "of two who change what they both read, the second is told, also when they send back its revision" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let shop = r#"{"vendor":"Mill","date":"2026-12-01","currency":"USD","lines":[{"category":"Rent","amount":"5"}],"revision":"r1","note":"NOTE"}"#
+        let wear = r#"{"title":"NOTE","date":"2026-12-01","currency":"USD","lines":[{"account":"bank","amount":"5"},{"account":"equity","amount":"-5"}],"revision":"r1"}"#
+        let bank = DECEMBER.replace(" Main ", "NOTE").replace("{\"account\"", "{\"revision\":\"r1\",\"account\"")
+        let product = r#"{"kind":"product","name":"NOTE","amount":"5","currency":"USD","revision":"r1"}"#
+        for (at, name, body) in [("purchases", "purchase", shop), ("adjustments", "adjustment", wear), ("statements", "statement", bank), ("presets", "preset", product)] {
+            let path = "/api/$at/a"
+            assert http.call(.Put, path, who, "{\"$name\":$body}").status == 201
+            assert http.call(.Put, path, who, "{\"$name\":${body.replace("NOTE", "A")},\"from\":\"r1\"}").status == 200
+            assert http.call(.Put, path, who, "{\"$name\":${body.replace("NOTE", "B")},\"from\":\"r1\"}").status == 409
+        }
+        let inv = valid_invoice()
+        assert http.call(.Post, "/api/invoices", who, std.json.encode(invoice.NewInvoice { id: "i", revision: "r1", invoice_fields: inv.clone() })).status == 201
+        inv.client_details.name = "A"
+        let first = record_in(http.call(.Put, "/api/invoices/i", who, edit(inv, .Some("r1"), "r1")))?
+        assert first.invoice_fields.client_details.name == "A" && first.revision != "r1"
+        inv.client_details.name = "B"
+        assert http.call(.Put, "/api/invoices/i", who, edit(inv, .Some("r1"), "r1")).status == 409
+        // What the database can store but not look into is refused.
+        inv.items[0].name = "a\0b"
+        assert http.call(.Put, "/api/invoices/i", who, edit(inv, .None, "r9")).status == 422
+    }
+}
+
+test "a renamed category has its new name in adjustments too, also in a month that's closed" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let cost = r#"{"adjustment":{"title":"Stock","date":"2026-11-05","currency":"USD","lines":[{"account":"expenses","label":"Cost of goods","amount":"7"},{"account":"bank","amount":"-7"}]}}"#
+        let bill = r#"{"purchase":{"vendor":"Mill","date":"2026-11-06","currency":"USD","lines":[{"category":"Cost of goods","amount":"10"}]}}"#
+        assert http.call(.Put, "/api/adjustments/a", who, cost).status == 201 && http.call(.Put, "/api/purchases/p", who, bill).status == 201
+        let gross = "\"Gross profit\""
+        let was = body_text(http.call(.Get, "/api/reports/profit?period=2026-11", who))
+        assert was.contains("-17") && was.contains("Cost of goods")
+        for closed in [false, true] {
+            if closed { assert http.call(.Put, "/api/closings/2026-11", who).status < 300 }
+            assert http.call(.Put, "/api/me/categories", who, if closed { r#"{"was":"COGS","now":"Goods sold"}"# } else { r#"{"was":"Cost of goods","now":"COGS"}"# }).status == 200
+            let now = body_text(http.call(.Get, "/api/reports/profit?period=2026-11", who))
+            assert now.contains(gross) && now.contains("-17") && now.contains(if closed { "Goods sold" } else { "COGS" }) && !now.contains(if closed { "COGS" } else { "Cost of goods" })
+            assert body_text(http.call(.Get, "/api/adjustments", who)).contains(if closed { "Goods sold" } else { "COGS" })
+        }
+    }
+}

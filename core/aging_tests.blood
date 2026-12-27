@@ -45,3 +45,22 @@ test "bills are owed the other way round" {
 test "the last day of a period is known in every month" {
     assert last_day("2026-02", "x") == "2026-02-28" && last_day("2028-02", "x") == "2028-02-29" && last_day("2026", "x") == "2026-12-31" && last_day("", "2026-12-24") == "2026-12-24"
 }
+
+test "what's there today leaves out what's dated later, and knows the profit of earlier years" {
+    let old = owed_on("a", "2025-03-01", "", "1000")
+    old.events = [Event { id: "x", act: .Paid, day: "2025-03-05" }]
+    let new = owed_on("b", "2026-12-01", "", "100")
+    let later = owed_on("c", "2027-03-01", "", "7")
+    let b = Books.of([old, new, later], [], .Accrual)
+    let today = "2026-12-24"
+    let sheet = b.statement(.Balance, "USD", periods_of(.Balance, b.months("USD"), "", 1, today), [])
+    assert figure(sheet, "Profit of earlier years", 0) == num("1000") && figure(sheet, "Profit this year", 0) == num("100") && figure(sheet, "Accounts receivable", 0) == num("100")
+    assert b.aging(.Receivable, "USD", "", today, due_days([old, new, later], [])).total == num("100")
+}
+
+test "how late something is goes by the document, and not by a deposit" {
+    let r = owed_on("a", "2026-12-20", "", "100")
+    r.events = [Event { id: "x", act: .Paid, day: "2026-11-01", amount: .Some(num("40")) }]
+    let a = Books.of([r], [], .Accrual).aging(.Receivable, "USD", "", "2026-12-24", due_days([r], []))
+    assert aged(a) == "0 60 0 0 0" && a.parties[0].owing[0].day == "2026-12-20" && a.parties[0].owing[0].due == "2026-12-20"
+}

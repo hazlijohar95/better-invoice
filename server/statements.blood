@@ -38,6 +38,7 @@ fn save_statement(who: Caller, id: str, move body: invoice.SaveStatement) -> htt
             if given && same == now { return json(200, now) }
             if from is .Some(f) && f != now.revision { return statement_changed() }
             was = .Some(r.document.clone())
+            s.revision = next_revision(s.revision, now.revision)?
         } else if from is .Some(_) {
             return refuse(404, NO_STATEMENT)
         } else if s.created_at <= 0 || s.created_at > who.now { s.created_at = who.now }

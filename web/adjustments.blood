@@ -246,6 +246,7 @@ fn App.on_adjustment_saved(mut app: App, e: Event) {
         if a.storage is .Server && app.library.user is .None { return }
         app.library.adjustments.put(a, mut app.commands)
         app.good("Saved", "${a.title}, ${invoice.format_money(a.currency, a.size())}")
+        if mine && app.adjusting.given is .Some(g) { app.tie_line(g.line.clone(), place_in(a), e.now) }
         if mine && app.keep_adjusting(a) { return }
         if mine {
             // The books open where it is.
@@ -330,7 +331,7 @@ fn App.on_adjustments(mut app: App, e: Event) {
                 app.go("/books")
             }
         }
-        "adjustment.move" => { if app.library.syncs() { app.library.adjustments.move_all(mut app.commands) } }
+        "adjustment.move" => { if app.library.syncs() { if !app.library.adjustments.move_all(mut app.commands) { app.cannot_move() } } }
         "adjustment.moved" => app.library.adjustments.on_moved(e, mut app.commands)
         "adjustment.cleared" => {
             app.library.adjustments.on_moved(e, mut app.commands)

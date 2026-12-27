@@ -334,6 +334,7 @@ fn App.confirm(mut app: App, e: Event) {
         .Leave(path) => {
             let to = path.clone()
             app.prompt.dialog = .None
+            app.banking.file = .None
             app.go(to)
         }
         _ => {}

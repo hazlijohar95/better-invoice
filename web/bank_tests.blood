@@ -175,3 +175,60 @@ test "closing a month says which bank lines aren't in the books" {
     tell(mut early, "books.close", "2026-11", "")
     assert early.view().contains("1 bank line isn't in your books") && early.view().contains("Your bank statements end on Oct 5, 2026")
 }
+
+test "a line that was told apart is tied to the payment that's noted for it" {
+    let app = with_file(DECEMBER_FILE)?
+    tell(mut app, "statement.part", "local/new-id/0", "")
+    tell(mut app, "statement.saved", "local/new-id", std.json.encode(sent_statement(app)?.record))
+    tell(mut app, "statement.pay", "local/new-id/0 invoice local/b", "")
+    let ask = asked(app, "db.event") ?? { return assert false }
+    let r = billed_on("b", "Orbit", "2026-12-01", "400")
+    r.events = [(std.json.decode<LocalEvent>(ask.value)?.add ?? { return assert false }).clone()]
+    tell(mut app, "statement.paid", ask.tag, std.json.encode(r))
+    assert !sent_statement(app)?.record.lines[0].entry.is_empty() && sent_statement(app)?.record.lines[0].entry != invoice.NO_ENTRY
+    assert !app.view().contains("on no statement")
+}
+
+test "one invoice isn't paid from two lines at once" {
+    let app = with_file("Date,Details,Amount\n2026-12-05,ORBIT A,400.00\n2026-12-20,ORBIT B,400.00\n")?
+    tell(mut app, "statement.pay", "local/new-id/0 invoice local/b", "")
+    assert asked(app, "db.event") is .Some(_)
+    tell(mut app, "statement.pay", "local/new-id/1 invoice local/b", "")
+    assert asked(app, "db.event") is .None
+}
+
+test "an expense from a line was paid when the bank says, whatever day is on the receipt, and is tied to it" {
+    let app = with_file(DECEMBER_FILE)?
+    tell(mut app, "go", "/expenses/new?date=2026-12-11&amount=-3.50&currency=USD&name=Bank+fee&line=local%2Fnew-id%2F2", "")
+    tell(mut app, "purchase.field", "date", "2026-11-20")
+    tell(mut app, "purchase.save", "", "")
+    let ask = asked(app, "db.save") ?? { return assert false }
+    let p = std.json.decode<SentPurchase>(ask.value)?.record
+    assert p.date == "2026-11-20" && p.events[0].day == "2026-12-11"
+    tell(mut app, "purchase.saved", ask.tag, std.json.encode(p))
+    tell(mut app, "go", "/bank", "")
+    assert !app.view().contains("Bank fee")
+    // A day outside of what's looked through is tied too.
+    let app = with_file(DECEMBER_FILE)?
+    tell(mut app, "go", "/expenses/new?date=2026-12-11&amount=-3.50&currency=USD&name=Bank+fee&line=local%2Fnew-id%2F2", "")
+    tell(mut app, "purchase.field", "paidOn", "2026-11-01")
+    tell(mut app, "purchase.save", "", "")
+    let ask = asked(app, "db.save") ?? { return assert false }
+    let p = std.json.decode<SentPurchase>(ask.value)?.record
+    tell(mut app, "purchase.saved", ask.tag, std.json.encode(p))
+    assert sent_statement(app)?.record.lines[2].entry.contains(p.id)
+}
+
+test "a file that isn't saved is let go when it's left, and stays when someone logs in" {
+    let app = banked("/bank")
+    tell(mut app, "statement.file", "december.csv", DECEMBER_FILE)
+    tell(mut app, "visit", "/invoices", "")
+    tell(mut app, "confirm", "", "")
+    tell(mut app, "go", (asked(app, "go") ?? { return assert false }).key, "")
+    assert app.path() == "/invoices" && app.may_leave()
+    let app = banked("/bank")
+    tell(mut app, "me", "", "{\"user\":null,\"canSignIn\":true}")
+    tell(mut app, "statement.file", "december.csv", DECEMBER_FILE)
+    tell(mut app, "account", "", "a@example.com")
+    assert app.banking.file is .Some(_)
+}

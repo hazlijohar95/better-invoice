@@ -77,3 +77,29 @@ test "a statement goes to a spreadsheet with its total" {
     let b = Books.of([booked(.Invoice, [], [])], [], .Accrual)
     assert b.statement(.Profit, "USD", ["2026-11", "2026-12"], []).csv() == "Account,2026-11,2026-12,Total,Currency\r\nSales,,,,USD\r\nSales,0.00,100.00,100.00,USD\r\nNet sales,0.00,100.00,100.00,USD\r\nNet profit,0.00,100.00,100.00,USD\r\n"
 }
+
+test "a tax keeps its own name in the cash flow, in any script" {
+    for name in ["消費税", "ÁFA", "VAT"] {
+        let b = Books.of([booked(.Invoice, [(.Tax, name.clone(), "10")], [])], [], .Accrual)
+        let s = b.statement(.Cash, b.currencies[0], [""], [])
+        assert s.row("Change in $name") is .Some(_) && s.row("Change in accounts receivable") is .Some(_)
+    }
+}
+
+test "a tax on what's taken back is less tax, and not tax that a client kept" {
+    let r = booked(.Invoice, [(.Tax, "VAT", "10")], [])
+    r.invoice_fields.items = [Item { name: "A", quantity: num("1"), unit_price: num("-20") }, Item { name: "B", quantity: num("1"), unit_price: num("10") }]
+    let b = Books.of([r], [], .Accrual)
+    for p in b.postings { for l in p.lines { assert !(l.account is .Withheld) } }
+}
+
+test "a renamed category goes for adjustments too, also once a month is closed" {
+    let names = Names {}
+    names.rename("Cost of goods", "COGS")
+    let a = wrote("a", "2026-11-05", [(.Expenses, "Cost of goods", "7"), (.Bank, "", "-7")])
+    let was = Books.of([], [], .Accrual).adjusted([a])
+    let closing = Closing { through: "2026-11", storage: .Local, closed_at: 1, accrual: was.postings.clone(), cash: [] }
+    let now = a.clone().renamed(names)
+    let b = Books.of([], [], .Accrual).adjusted([now]).keep([closing.renamed(names)], .Accrual)
+    assert b.postings.len() == 1 && figure(b.statement(.Profit, "USD", ["2026-11"], ["COGS"]), "Total cost of sales", 0) == num("7")
+}

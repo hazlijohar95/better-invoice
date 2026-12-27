@@ -49,7 +49,7 @@ fn Facts.books(f: Facts, basis: invoice.Basis) -> Option<invoice.Books> needs { 
     let out = invoice.Books.new()
     for row in f.invoices { out.count(row.record(f.events.lookup(row.id) ?? [])?, basis) }
     for row in f.bought { out.count_purchase(row.purchase(f.names)?, basis) }
-    for row in f.adjusted { out.count_adjustment(row.adjustment()?) }
+    for row in f.adjusted { out.count_adjustment(row.adjustment(f.names)?) }
     .Some(move out)
 }
 

@@ -28,6 +28,9 @@ fn icon_button(look: str, event: str, key: str, picture: str, name: str) -> str 
     "<button type=\"button\" class=\"button square $look\" data-on=\"$event\" data-key=\"${esc(key)}\" aria-label=\"${esc(name)}\" title=\"${esc(name)}\">${icon(picture)}</button>"
 }
 
+/// A button after which another one is in its place: the second click of two isn't for that one.
+fn once(button: str) -> str { button.replace("<button ", "<button data-once ") }
+
 fn badge(look: str, inner: str) -> str { "<span class=\"badge $look\">$inner</span>" }
 
 fn when(on: bool, text: str) -> str { if on { text.clone() } else { "" } }

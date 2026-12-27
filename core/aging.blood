@@ -32,21 +32,25 @@ pub struct Aging {
     pub total: decimal.Decimal
 }
 
-/// The days that documents have to be paid by, for `Books.aging`.
-pub fn due_days(records: [view Record], purchases: [view Purchase]) -> std.Map<str, str> {
-    let out: std.Map<str, str> = std.Map.new()
+/// The day that's on a document, and the one it has to be paid by, "" when it says none.
+pub struct PayDays { pub day: str, pub due: str }
+
+/// These for every document, for `Books.aging`. An entry may have another day: a deposit comes before the invoice, and a
+/// correction after it.
+pub fn due_days(records: [view Record], purchases: [view Purchase]) -> std.Map<str, PayDays> {
+    let out: std.Map<str, PayDays> = std.Map.new()
     add_due_days(mut out, records, purchases)
     out
 }
 
-pub fn add_due_days(mut out: std.Map<str, str>, records: [view Record], purchases: [view Purchase]) {
-    for r in records { if r.invoice_fields.invoice_details.due_date is .Some(day) { let _ = out.insert(r.subject().key(r.storage), day.clone()) } }
-    for p in purchases { if p.due_date is .Some(day) { let _ = out.insert(p.subject().key(p.storage), day.clone()) } }
+pub fn add_due_days(mut out: std.Map<str, PayDays>, records: [view Record], purchases: [view Purchase]) {
+    for r in records { let _ = out.insert(r.subject().key(r.storage), PayDays { day: r.invoice_fields.invoice_details.date.clone(), due: if r.invoice_fields.invoice_details.due_date is .Some(day) { day.clone() } else { "" } }) }
+    for p in purchases { let _ = out.insert(p.subject().key(p.storage), PayDays { day: p.date.clone(), due: if p.due_date is .Some(day) { day.clone() } else { "" } }) }
 }
 
 /// The last day of a month or a year, or today for all time.
 pub fn last_day(period: str, today: str) -> str {
-    if period.is_empty() { return today.clone() }
+    if period.is_empty() || period == today { return today.clone() }
     let month: str = if period.len() == 4 { "$period-12" } else { period }
     let next = std.time.parse_date("${month_after(month)}-01") ?? { return today.clone() }
     std.time.format_date(std.time.add_days(next, -1))
@@ -56,20 +60,21 @@ fn age_of(late: i64) -> u64 { if late <= 0 { 0 } else if late <= 30 { 1 } else i
 
 /// What's in `Receivable` or `Payable` at the end of a period. These have to be the books that count things
 /// when they're invoiced: in the others nothing is owed. How late it is goes by today while the period isn't over.
-pub fn Books.aging(b: Books, account: BookAccount, currency: str, period: str, today: str, dues: std.Map<str, str>) -> Aging {
+pub fn Books.aging(b: Books, account: BookAccount, currency: str, period: str, today: str, dues: std.Map<str, PayDays>) -> Aging {
     let ends = last_day(period, today)
     let at: str = if std.text.cmp(ends, today) is .Greater { today } else { ends }
     let found: Vec<Owing> = []
     let places: std.Map<str, u64> = std.Map.new()
     for p in b.postings {
-        if p.about.currency != currency || is_past(p.day, period) && !period.is_empty() { continue }
+        if p.about.currency != currency || is_past(p.day, if period.is_empty() { today } else { period }) { continue }
         for l in p.lines {
             if l.account != account { continue }
             let key = p.about.key(p.about.storage)
             let i = places.lookup(key) ?? found.len()
             if i == found.len() {
                 let _ = places.insert(key.clone(), i)
-                found.push(Owing { about: p.about.clone(), day: p.day.clone(), due: dues.lookup(key) ?? p.day.clone(), age: 0, amount: decimal.Decimal.ZERO })
+                let (day, due) = if dues.lookup(key) is .Some(t) { (t.day.clone(), t.due.clone()) } else { (p.day.clone(), "") }
+                found.push(Owing { about: p.about.clone(), due: if due.is_empty() { day.clone() } else { due }, day, age: 0, amount: decimal.Decimal.ZERO })
             }
             // What's owed to someone is a credit.
             found[i].amount = sum(found[i].amount, if account is .Payable { l.amount.neg() } else { l.amount })

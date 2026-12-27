@@ -229,7 +229,8 @@ fn App.expenses_view(app: App) -> str {
     out.push("<dl class=\"cards\"><div class=\"card\"><dt>Spent</dt><dd class=\"figure\">${esc(invoice.format_money(currency, s.total))}</dd>${when(!compared.is_empty(), "<dd>$compared</dd>")}</div><div class=\"card\"><dt>Still to pay</dt><dd class=\"figure\">${esc(invoice.format_money(currency, owed))}</dd>${when(count > 0, "<dd><a href=\"/bills\">${plural(count, "bill", "bills")} from any month</a></dd>")}</div><div class=\"card\" title=\"Not counted in what you spent\"><dt>Tax to claim back</dt><dd class=\"figure\">${esc(invoice.format_money(currency, s.claimable))}</dd></div></dl>")
 
     let chosen: str = if std.slice.any(s.categories, { c => c.name == app.buying.category }) { app.buying.category } else { "" }
-    let vendor: str = if std.slice.any(s.vendors, { v => v.name == app.buying.vendor }) { app.buying.vendor } else { "" }
+    let vendor: str = ""
+    if !app.buying.vendor.is_empty() { for v in s.vendors { if invoice.same_party(v.name, app.buying.vendor) { vendor = v.name.clone() } } }
     let trend = app.spent_chart(b, currency, period)
     if !s.categories.is_empty() || !trend.is_empty() {
         // A month that isn't over would seem to go down everywhere.

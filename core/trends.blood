@@ -41,9 +41,10 @@ pub fn Books.flows(b: Books, flow: Flow, currency: str, period: str) -> Flows {
 /// Who one kind of it was with, by the name that `flows` gives that kind.
 pub fn Books.parties_of(b: Books, flow: Flow, kind: str, currency: str, period: str) -> Vec<Share> {
     let out: Vec<Share> = []
+    let key = squeeze(kind)
     for p in b.postings {
         if p.about.currency != currency || !p.is_in(period) { continue }
-        for l in p.lines { if l.account.flow() == .Some(flow) && l.kind() == kind { add_share(mut out, p.about.party, if flow is .Earned { l.amount.neg() } else { l.amount }) } }
+        for l in p.lines { if l.account.flow() == .Some(flow) && squeeze(l.kind()) == key { add_share(mut out, p.about.party, if flow is .Earned { l.amount.neg() } else { l.amount }) } }
     }
     largest_first(mut out)
     out
@@ -149,7 +150,7 @@ pub struct Cash {
     pub left: Option<f64>
 }
 
-/// Loans and what the owner puts in aren't counted in `burn`: they'd hide it.
+/// Loans and what the owner puts in aren't counted in `burn`: they'd hide it. Nor is what there was to start with.
 pub fn Books.cash(b: Books, currency: str, today: str) -> Cash {
     let window = months_ending(today, BURN_MONTHS + 1)
     let _ = window.pop() ?? ""
@@ -168,7 +169,9 @@ pub fn Books.cash(b: Books, currency: str, today: str) -> Cash {
     }
     let used = decimal.Decimal.ZERO
     if !window.is_empty() {
-        if b.statement(.Cash, currency, window, []).row(FROM_WORK) is .Some(r) { used = r.total.neg() }
+        let run = Books.new()
+        for p in b.postings { if !(p.about.kind is .Adjustment && std.slice.any(p.lines, { l => l.account is .Equity })) { run.postings.push(p.clone()) } }
+        if run.statement(.Cash, currency, window, []).row(FROM_WORK) is .Some(r) { used = r.total.neg() }
     }
     let n = window.len()
     let burn = if n == 0 { used } else { payable(used.checked_div(decimal.Decimal.from_i64_scale(n.to_i64(), 0) ?? used) ?? used, currency) ?? used }

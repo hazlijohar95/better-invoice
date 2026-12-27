@@ -224,7 +224,7 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     for row in out.rows(bought)? { if row.purchase(names) is .Some(p) { purchases.push(p.clone()) } else { odd.push(row.clone()) } }
     let adjustments: Vec<invoice.Adjustment> = []
     let strange: Vec<TextRow> = []
-    for row in out.rows(adjusted)? { if row.adjustment() is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
+    for row in out.rows(adjusted)? { if row.adjustment(names) is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
     let statements: Vec<invoice.BankStatement> = []
     let blurred: Vec<TextRow> = []
     for row in out.rows(banked)? { if row.statement() is .Some(s) { statements.push(s.clone()) } else { blurred.push(row.clone()) } }
@@ -515,6 +515,8 @@ struct Changed {
 /// or was edited since `from`. Fails with `UniqueViolation` when its new number is in use.
 fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> needs { sql.Db, Webhooks, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let revision = if invoice.is_id(edit.revision) { edit.revision.clone() } else { new_id()? }
+    // Instead of the one that's stored: see `next_revision`.
+    let fresh = new_id()?
     let number = edit.invoice_fields.number()
     let b = sql.batch()
     let user = who.ask(mut b)
@@ -529,7 +531,8 @@ fn edit_invoice(who: Caller, id: str, edit: invoice.Edited) -> Asked<Changed> ne
     let unchanged = sql"$from AND $fits"
     let told = who.note(mut b, .Edited, id, .None, sql"EXISTS (SELECT 1 FROM invoices i WHERE i.user_id = users.id AND i.id = $id AND (i.revision <> $revision OR ${parts.differ()}) $unchanged)")
     let row = b.returning_opt<InvoiceRow>(sql"UPDATE invoices AS i SET document = ${parts.document}, logo = ${parts.logo}, signature = ${parts.signature},
-            repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number, revision = $revision, updated_at = ${who.now}
+            repeated = CASE WHEN number = $number THEN repeated ELSE 0 END, number = $number,
+            revision = CASE WHEN revision = $revision AND ${parts.differ()} THEN $fresh ELSE $revision END, updated_at = ${who.now}
         WHERE user_id = ${who.id()} AND id = $id $unchanged RETURNING ${sql.frag(PLAIN)}")
     drop_pictures(mut b, who)
     let events = b.query_all<EventRow>(who.events_of(id))

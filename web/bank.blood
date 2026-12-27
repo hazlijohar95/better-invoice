@@ -8,6 +8,8 @@ pub struct BankImport {
     pub name: str
     pub file: invoice.BankFile
     pub columns: invoice.Columns
+    /// What the file says with these columns. Kept, because a long one takes a while to read.
+    pub read: invoice.BankRead
     pub account: str = ""
     pub currency: str = ""
     /// The balance after the last line as typed, or none to go by the file.
@@ -26,20 +28,22 @@ pub struct Banking {
 }
 
 /// What a line of a statement says about the expense or the adjustment that's written for it.
-pub struct Given { pub day: str, pub amount: decimal.Decimal, pub name: str = "", pub currency: str = "" }
+/// `line` is the place of that line, or "".
+pub struct Given { pub day: str, pub amount: decimal.Decimal, pub name: str = "", pub currency: str = "", pub line: str = "" }
 
 fn Given.push(g: Given, mut query: str) {
     push_part(mut query, "date", g.day)
     push_part(mut query, "amount", g.amount.to_str())
     push_part(mut query, "currency", g.currency)
     push_part(mut query, "name", g.name)
+    push_part(mut query, "line", g.line)
 }
 
 fn Given.read(query: str) -> Option<Given> {
     let day = std.url.query_param(query, "date") ?? ""
     let amount = (try decimal.Decimal.parse(std.url.query_param(query, "amount") ?? "")).ok()?
     if !invoice.is_day(day) || amount.is_zero() { return .None }
-    .Some(Given { day: move day, amount, name: std.url.query_param(query, "name") ?? "", currency: std.url.query_param(query, "currency") ?? "" })
+    .Some(Given { day: move day, amount, name: std.url.query_param(query, "name") ?? "", currency: std.url.query_param(query, "currency") ?? "", line: std.url.query_param(query, "line") ?? "" })
 }
 
 /// The place of a line, like `local/9f2c/3`, taken apart.
@@ -91,7 +95,7 @@ fn App.import_closing(app: App, i: BankImport, read: invoice.BankRead) -> Option
 }
 
 fn App.read_import(app: App, i: BankImport) -> ReadImport {
-    let read = i.file.read(i.columns)
+    let read = i.read
     let s = invoice.BankStatement { id: i.id.clone(), revision: i.id.clone(), storage: app.library.target(), account: i.account.clone(), currency: i.currency.clone() }
     let twice = read.into(mut s, app.library.statements.all(), app.import_closing(i, read))
     let s = (move s).clean()
@@ -105,7 +109,6 @@ fn App.read_import(app: App, i: BankImport) -> ReadImport {
 fn App.open_import(mut app: App, e: Event) {
     if !e.ok { return app.bad("Could not read ${e.key}", e.value) }
     let file = invoice.BankFile.of(e.value) ?? { return app.bad("No transactions found in this file", "Download your statement as CSV from your bank. PDF and Excel files can't be read here.") }
-    let columns = file.guess()
     // Whoever has one account means that one.
     let (account, currency) = ("", app.usual_currency())
     let several = false
@@ -115,7 +118,10 @@ fn App.open_import(mut app: App, e: Event) {
             currency = s.currency.clone()
         } else if !invoice.same_account(account, s.account) { several = true }
     }
-    app.banking.file = .Some(BankImport { id: e.id.clone(), name: e.key.clone(), file: move file, columns: move columns, account: if several { "" } else { move account }, currency: move currency })
+    file.in_currency(currency)
+    let columns = file.guess()
+    let read = file.read(columns)
+    app.banking.file = .Some(BankImport { id: e.id.clone(), name: e.key.clone(), file: move file, columns: move columns, read: move read, account: if several { "" } else { move account }, currency: move currency })
 }
 
 fn column_of(value: str) -> Option<u64> { (try std.num.parse_u64(value)).ok() }
@@ -124,10 +130,16 @@ fn App.edit_import(mut app: App, path: str, value: str) {
     let i = std.mem.take(mut app.banking.file) ?? { return }
     match path {
         "account" => { i.account = value.clone() }
-        "currency" => { i.currency = value.clone() }
+        "currency" => {
+            i.currency = value.clone()
+            i.file.in_currency(value)
+        }
         "closing" => { i.closing = .Some(value.clone()) }
         "day" => { i.columns.day = column_of(value) }
-        "text" => { i.columns.text = column_of(value) }
+        "text" => {
+            i.columns.text = column_of(value)
+            i.columns.also = []
+        }
         "balance" => { i.columns.balance = column_of(value) }
         "side" => { i.columns.side = column_of(value) }
         "amount" => {
@@ -149,6 +161,7 @@ fn App.edit_import(mut app: App, path: str, value: str) {
         "turned" => { i.columns.turned = value == "on" }
         _ => {}
     }
+    if path != "account" && path != "closing" { i.read = i.file.read(i.columns) }
     app.banking.file = .Some(move i)
 }
 
@@ -183,33 +196,57 @@ fn App.choose_entry(mut app: App, key: str, entry: str, now: i64) {
     app.commands.push(save_kept(STATEMENTS, s, .Some(from)).then("statement.saved", place.key()))
 }
 
+/// Ties a line to what was just written for it, when that isn't found by itself: the line may have been told apart from
+/// everything before, or the day may be another one.
+fn App.tie_line(mut app: App, key: str, about: Place, now: i64) {
+    let (place, row) = line_at(key) ?? { return }
+    let s = (app.library.statements.find(place) ?? { return }).to_owned()
+    if row >= s.lines.len() { return }
+    let entry: str = ""
+    {
+        let statements = app.statements_in(s.currency)
+        let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(s.currency))
+        let at = statements.find_index({ x => x.id == s.id && x.storage == s.storage }) ?? { return }
+        if r.ties[at][row] is .Entry(i) && r.movements[i].about.id == about.id && r.movements[i].about.storage == about.storage { return }
+        for i in 0..r.movements.len() {
+            let m = r.movements[i]
+            if !r.found[i] && m.about.id == about.id && m.about.storage == about.storage && m.amount == s.lines[row].amount { entry = m.id.clone() }
+        }
+    }
+    if !entry.is_empty() { app.choose_entry(key, entry, now) }
+}
+
 /// Notes that an invoice or a bill was paid, on the day the bank says. `value` is where that is, like
 /// `invoice server/9f2c`.
 fn App.pay_from_bank(mut app: App, key: str, value: str) {
     let (place, row) = line_at(key) ?? { return }
     let parts = value.splitn(" ", 2)
-    if parts.len() != 2 || app.banking.paying.contains(key) { return }
+    if parts.len() != 2 || app.banking.paying.contains(key) || app.banking.paying.contains(value) { return }
     let to = place_of(parts[1]) ?? { return }
     let s = app.library.statements.find(place) ?? { return }
     if row >= s.lines.len() || app.is_moving(parts[1]) { return }
     let event = invoice.Event { id: app.fresh.clone(), act: .Paid, day: s.lines[row].day.clone(), amount: .Some(s.lines[row].amount.abs()) }
     app.banking.paying.push(key.clone())
-    app.commands.push(save_event(if parts[0] == "invoice" { INVOICES } else { PURCHASES }, to, event).then("statement.paid", "$key ${parts[0]}"))
+    // Another line may be offered the same one.
+    app.banking.paying.push(value.clone())
+    app.commands.push(save_event(if parts[0] == "invoice" { INVOICES } else { PURCHASES }, to, event).then("statement.paid", "$key $value"))
 }
 
 fn App.on_bank_paid(mut app: App, e: Event) {
-    let parts = e.key.splitn(" ", 2)
-    app.banking.paying.retain({ k => k != parts[0] })
-    if parts.len() != 2 { return }
+    let parts = e.key.splitn(" ", 3)
+    if parts.len() != 3 { return }
+    app.banking.paying.retain({ k => k != parts[0] && k != "${parts[1]} ${parts[2]}" })
     if parts[1] == "invoice" {
         if e.read<invoice.Record>() is .Some(r) {
             app.library.show(r, mut app.commands)
+            app.tie_line(parts[0], record_place(r), e.now)
             return app.good("Payment noted", "${r.invoice_fields.short_number()}, ${r.invoice_fields.client_details.name}")
         }
     } else if e.read<invoice.Purchase>() is .Some(p) {
         if p.storage is .Server && app.library.user is .None { return }
         let p = p.clone().renamed(app.library.names())
         app.put_purchase(p)
+        app.tie_line(parts[0], place_in(p), e.now)
         return app.good("Payment noted", purchase_name(p))
     }
     app.bad("Could not note the payment", if e.ok { "The answer can't be read." } else { e.value })
@@ -270,7 +307,7 @@ fn App.on_statements(mut app: App, e: Event) {
             app.on_dropped(e, "Statement deleted", "", "Could not delete the statement")
             if e.ok && place_of(e.key) is .Some(place) { app.library.statements.drop(place, mut app.commands) }
         }
-        "statement.move" => { if app.library.syncs() { app.library.statements.move_all(mut app.commands) } }
+        "statement.move" => { if app.library.syncs() { if !app.library.statements.move_all(mut app.commands) { app.cannot_move() } } }
         "statement.moved" | "statement.cleared" => app.library.statements.on_moved(e, mut app.commands)
         _ => {}
     }
