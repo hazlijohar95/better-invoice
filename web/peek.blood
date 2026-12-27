@@ -1,0 +1,201 @@
+/// The panel beside a list: one invoice, expense or line of the bank, while the list stays where it was. What happens to
+/// it is noted in a second panel, next to the first.
+namespace web
+
+/// What's open in it.
+@derive(Eq)
+pub enum Peek {
+    None
+    Invoice(Place)
+    Purchase(Place)
+    /// A line of a bank statement, by its row.
+    Line(Place, u64)
+}
+
+/// How many lines of a document it shows. The document itself has the rest.
+const PEEKED_LINES: u64 = 8
+
+/// `invoice/local/9f2c`, as addresses and links have it. A line of the bank has its row after that.
+fn Peek.read(text: str) -> Peek {
+    if after(text, "invoice/") is .Some(rest) && place_of(rest) is .Some(place) { return .Invoice(place.clone()) }
+    if after(text, "expense/") is .Some(rest) && place_of(rest) is .Some(place) { return .Purchase(place.clone()) }
+    if after(text, "line/") is .Some(rest) && line_at(rest) is .Some(at) { return .Line(at.0.clone(), at.1) }
+    .None
+}
+
+fn Peek.key(p: Peek) -> str {
+    match p {
+        .None => ""
+        .Invoice(place) => "invoice/${place.key()}"
+        .Purchase(place) => "expense/${place.key()}"
+        .Line(place, row) => "line/${place.key()}/$row"
+    }
+}
+
+/// The screens with a list that it opens beside.
+fn Route.has_peek(r: Route) -> bool { r is .Invoices | .Bills | .Expenses | .Bank }
+
+fn App.peek_at(mut app: App, key: str) {
+    if app.prompt.busy { return }
+    let to = Peek.read(key)
+    app.prompt.dialog = .None
+    if to == app.peek { return }
+    // Opening it is a step that Back takes back. From one to the next isn't, and neither is closing it.
+    let first = app.peek is .None
+    app.peek = move to
+    if !first { return }
+    app.at = app.address()
+    app.commands.push(Command { name: "address", key: app.at.clone() })
+}
+
+/// Closes it once what it showed is gone.
+fn App.settle_peek(mut app: App) {
+    let there = match app.peek {
+        .None => true
+        .Invoice(place) => !app.library.records_settled() || app.library.find(place) is .Some(_)
+        .Purchase(place) => !app.library.purchases_settled() || app.library.purchases.find(place) is .Some(_)
+        .Line(place, row) => !app.bank_settled() || (if app.library.statements.find(place) is .Some(s) { row < s.lines.len() } else { false })
+    }
+    if !there { app.peek = .None }
+}
+
+/// A link that opens the panel. With a new tab it's the whole document, which is where its address leads.
+fn App.peek_link(app: App, key: str, address: str, label: str) -> str {
+    "<a href=\"${esc(address)}\" data-on=\"peek\" data-key=\"${esc(key)}\"${when(app.peek.key() == key, " aria-current=\"true\"")}>$label</a>"
+}
+
+/// Whether what's noted in the open dialog is about what the panel shows.
+fn App.peeks_at(app: App, entry: Entry) -> bool {
+    match app.peek { .Invoice(place) => entry.store == INVOICES && entry.place == place, .Purchase(place) => entry.store == PURCHASES && entry.place == place, _ => false }
+}
+
+/// A row of facts: what it is, with an icon, and what it says. Both are markup.
+fn told(picture: str, label: str, value: str) -> str { when(!value.is_empty(), "<div><dt>${icon(picture)}$label</dt><dd>$value</dd></div>") }
+
+fn App.peek_view(app: App) -> str {
+    let (name, inner) = match app.peek {
+        .None => { return "" }
+        .Invoice(place) => app.peek_invoice(place) ?? { return "" }
+        .Purchase(place) => app.peek_purchase(place) ?? { return "" }
+        .Line(place, row) => app.peek_line(place, row) ?? { return "" }
+    }
+    let beside = match app.prompt.dialog { .Events(entry) if app.peeks_at(entry) => app.noting_view(entry), _ => "" }
+    "$beside<aside class=\"peek\" data-id=\"peek\" data-peek=\"${esc(app.peek.key())}\" aria-label=\"$name\" tabindex=\"-1\">$inner</aside>"
+}
+
+fn peek_head(title: str, detail: str, open: str) -> str {
+    "<header><div><h2>$title</h2>${when(!detail.is_empty(), "<p>$detail</p>")}</div>${when(!open.is_empty(), "<a class=\"button square ghost\" href=\"$open\" aria-label=\"Open the whole of it\" title=\"Open the whole of it\">${icon("maximize")}</a>")}${icon_button("ghost", "peek", "", "x", "Close")}</header>"
+}
+
+/// What was noted about it, the last first.
+fn events_list(t: Topic) -> str {
+    let rows = ""
+    for n in 0..t.events.len() {
+        let e = t.events[t.events.len() - 1 - n]
+        let amount: str = if e.amount is .Some(a) { esc(invoice.format_money(t.currency, a)) } else if e.act.has_amount() { "In full" } else { "" }
+        rows.push("<li><i></i><div><strong>${t.act_name(e.act)}</strong><small>${apart([if invoice.is_day(e.day) { day_text(e.day) } else { "No day" }, esc(e.note)])}</small></div><span class=\"number\">$amount</span></li>")
+    }
+    when(!rows.is_empty(), "<section><h3>What happened</h3><ul class=\"story\">$rows</ul></section>")
+}
+
+fn sum_row(label: str, currency: str, amount: decimal.Decimal) -> str { "<div><dt>$label</dt><dd class=\"number\">${esc(invoice.format_money(currency, amount))}</dd></div>" }
+
+fn App.peek_invoice(app: App, place: Place) -> Option<(str, str)> {
+    let r = app.library.find(place)?
+    let inv = r.invoice_fields
+    let d = inv.invoice_details
+    let key = esc(place.key())
+    let name = esc(inv.title())
+    let currency = d.currency.clone()
+    let topic = app.topic(INVOICES, place)
+    let out = "${peek_head(name, app.only_here(r.storage), "/edit/$key")}<div class=\"peek-body\"><p class=\"peek-sum\"><strong class=\"figure\">${money(currency, try inv.total())}</strong>${state_badge(state_of(r, app.today))}</p>"
+    let client = inv.client_details.name
+    out.push("<dl class=\"facts pointed\">${told("user", if d.kind is .Invoice { "Customer" } else { "For" }, focus_link(.Earned, .Party, client, "", std.text.upper(currency), ""))}${told("calendar", "Date", day_text(d.date))}${told("clock", if d.kind is .Quote { "Valid until" } else { "Due" }, if d.due_date is .Some(due) { day_text(due) } else { "" })}${told("departments", "Department", esc(d.department))}${told("location", "Location", esc(d.location))}</dl>")
+    let rows = ""
+    for item in inv.items[0..std.num.min(inv.items.len(), PEEKED_LINES)] {
+        let how = "${esc(item.quantity.normalize().to_str())} × ${esc(invoice.format_money(currency, item.unit_price))}"
+        rows.push("<li><div><strong>${if item.name.is_empty() { "No description" } else { esc(item.name) }}</strong><small>$how</small></div><span class=\"number\">${money(currency, try item.total(currency))}</span></li>")
+    }
+    if inv.items.len() > PEEKED_LINES { rows.push("<li><a href=\"/edit/$key\">${plural(inv.items.len() - PEEKED_LINES, "more line", "more lines")}</a></li>") }
+    out.push(when(!rows.is_empty(), "<ul class=\"peek-lines\">$rows</ul>"))
+    if (try inv.totals()).ok() is .Some(t) {
+        out.push("<dl class=\"sums\">")
+        if !t.charges.is_empty() { out.push(sum_row("Subtotal", currency, t.subtotal)) }
+        for c in t.charges { out.push(sum_row("${esc(c.label)}${if c.percent is .Some(x) { " ${esc(x.normalize().to_str())}%" } else { "" }}${when(c.included, " (included)")}", currency, c.amount)) }
+        out.push("<div class=\"total\"><dt>Total</dt><dd class=\"number\">${esc(invoice.format_money(currency, t.total))}</dd></div>")
+        if topic is .Some(x) && !(d.kind is .Quote) {
+            if x.standing.paid.is_positive() { out.push(sum_row("Paid", currency, x.standing.paid)) }
+            if x.standing.refunded.is_positive() { out.push(sum_row("Refunded", currency, x.standing.refunded)) }
+            if x.standing.left.is_positive() && x.standing.left != t.total { out.push(sum_row("Left", currency, x.standing.left)) }
+        }
+        out.push("</dl>")
+    }
+    let owed = if topic is .Some(x) { d.kind is .Invoice && x.standing.left.is_positive() } else { false }
+    if topic is .Some(x) { out.push(events_list(x)) }
+    let look: str = if owed { "" } else { "outline" }
+    .Some((name.clone(), "$out</div><footer>${button(look, "events", place.key(), if owed { "Note a payment" } else { "Payments and status" })}${button("outline", "share", place.key(), "Share link")}<a class=\"button ghost\" href=\"/edit/$key\">Edit</a></footer>"))
+}
+
+fn App.peek_purchase(app: App, place: Place) -> Option<(str, str)> {
+    let p = app.library.purchases.find(place)?
+    let key = place.key()
+    let address = "/expenses/${esc(key)}"
+    let currency = p.currency.clone()
+    let topic = app.topic(PURCHASES, place)
+    let (left, state) = if topic is .Some(t) { (t.standing.left, state_badge(t.standing.state)) } else { (decimal.Decimal.ZERO, "") }
+    let out = "${peek_head(esc(p.vendor), esc(p.number), address)}<div class=\"peek-body\"><p class=\"peek-sum\"><strong class=\"figure\">${money(currency, try p.total())}</strong>$state</p>"
+    let paper = ""
+    for d in app.library.papers.all() { if d.invoice == place.id { paper = "<a href=\"/vault/file/${esc(paper_place(d).key())}\">${esc(d.name())}</a>" } }
+    out.push("<dl class=\"facts pointed\">${told("store", "Vendor", focus_link(.Spent, .Party, p.vendor, "", currency, ""))}${told("calendar", "Date", day_text(p.date))}${told("clock", "Due", if p.due_date is .Some(_) { if left.is_positive() { due_text(p, app.today) } else { day_text(p.due_date.clone() ?? "") } } else { "" })}${told("file", "Document", paper)}</dl>")
+    let (rows, tax) = ("", decimal.Decimal.ZERO)
+    for l in p.lines {
+        tax = tax.saturating_add(l.tax)
+        let about: Vec<str> = [esc(x) for x in [l.description.clone(), l.department.clone(), l.location.clone()] if !x.is_empty()]
+        let kind: str = if l.category.is_empty() { invoice.UNSORTED } else { l.category }
+        rows.push("<li><div><strong>${focus_link(.Spent, .Kind, kind, "", currency, "")}</strong>${when(!about.is_empty(), "<small>${apart(about)}</small>")}</div><span class=\"number\">${esc(invoice.format_money(currency, l.amount))}</span></li>")
+    }
+    out.push("<ul class=\"peek-lines\">$rows</ul>")
+    let sums = ""
+    if tax.is_positive() { sums.push(sum_row("Tax to claim back", currency, tax)) }
+    if topic is .Some(t) {
+        if t.standing.paid.is_positive() && left.is_positive() { sums.push(sum_row("Paid", currency, t.standing.paid)) }
+        if left.is_positive() { sums.push("<div class=\"total\"><dt>Left to pay</dt><dd class=\"number\">${esc(invoice.format_money(currency, left))}</dd></div>") }
+    }
+    out.push(when(!sums.is_empty(), "<dl class=\"sums\">$sums</dl>"))
+    if !p.note.is_empty() { out.push("<section><h3>Note</h3><p dir=\"auto\">${esc(p.note)}</p></section>") }
+    if topic is .Some(t) { out.push(events_list(t)) }
+    let pay = if left.is_positive() { "${busy_button("", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}${button("outline", "purchase.events", key, "Pay part")}" } else { button("outline", "purchase.events", key, "Payments") }
+    .Some((esc(p.vendor), "$out</div><footer>$pay<a class=\"button ghost\" href=\"$address\">Edit</a></footer>"))
+}
+
+fn App.peek_line(app: App, place: Place, row: u64) -> Option<(str, str)> {
+    if !app.bank_settled() { return .None }
+    let currency = (app.library.statements.find(place)?).currency.clone()
+    let statements = app.statements_in(currency)
+    let s = statements.find_index({ x => place_in(x) == place })?
+    if row >= statements[s].lines.len() { return .None }
+    let l = statements[s].lines[row]
+    let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(currency))
+    let key = "${place.key()}/$row"
+    let held = ""
+    for x in account_lines(statements, statements[s].account) { if x.statement == s && x.row == row && x.balance is .Some(b) { held = esc(invoice.format_money(currency, b)) } }
+    let (state, facts, choices) = match r.ties[s][row] {
+        .Nothing => (badge("yellow", "Not in your books"), "", app.open_line(r, l, key, currency))
+        .Entry(i) => {
+            let (source, category) = app.line_facts(r.movements[i])
+            (badge("green", "Matched"), "${told("tick", "Matched to", source)}${told("tag", "Category", category)}", button("outline xs", "statement.part", key, "Not this one"))
+        }
+        .Between(t, _) => (badge("green", "Transfer"), told("arrow-up-down", if l.amount.is_negative() { "To" } else { "From" }, esc(statements[t].account)), button("outline xs", "statement.part", key, "Not this one"))
+    }
+    let title: str = if l.text.is_empty() { "No description" } else { esc(l.text) }
+    .Some((title.clone(), "${peek_head("<span dir=\"auto\">$title</span>", "", "")}<div class=\"peek-body\"><p class=\"peek-sum\"><strong class=\"figure\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(currency, l.amount))}</strong>$state</p><dl class=\"facts pointed\">${told("bank", "Account", esc(statements[s].account))}${told("calendar", "Date", day_text(l.day))}${told("wallet", "Balance after", held)}$facts</dl><section><h3>${if r.ties[s][row] is .Nothing { "What was it?" } else { "Is that right?" }}</h3><div class=\"bank-choices\">$choices</div></section></div>"))
+}
+
+/// The second panel, for what happened to what the first one shows.
+fn App.noting_view(app: App, entry: Entry) -> str {
+    let t = app.topic(entry.store, entry.place) ?? { return "" }
+    let (fields, fine) = app.entry_fields(entry, t)
+    let close = when(!app.prompt.busy, icon_button("ghost", "close", "", "x", "Close"))
+    let left = when(!(t.kind is .Quote), "<p class=\"peek-sum\"><span>${if entry.act is .Refunded { "Can go back" } else { "Left to pay" }}</span><strong class=\"figure\">${esc(invoice.format_money(t.currency, app.unsettled(entry) ?? t.standing.left))}</strong></p>")
+    "<section class=\"peek noting\" data-id=\"noting\" aria-label=\"Payments and status\"><form data-submit=\"confirm\"><header><div><h2>Payments and status</h2></div>$close</header><div class=\"peek-body\">$left$fields</div><footer>${app.actions("", "Add", fine)}</footer></form></section>"
+}

@@ -56,13 +56,35 @@ function send(name, { key = "", value = "", ok = true, code = "" } = {}) {
   unsaved = reply.unsaved
   const next = document.createElement("template")
   next.innerHTML = reply.html
+  const beside = root.querySelector("[data-peek]")
+  const was = beside?.dataset.peek
+  const inside = beside?.contains(document.activeElement)
+  const noting = root.querySelector(".noting")
   morphChildren(root, next.content)
+  followPeek(was, inside)
+  followNoting(noting)
   for (const d of root.querySelectorAll("dialog[data-modal]:not([open])")) d.showModal()
   // A redraw takes away where an open menu was put, and may have moved its button.
   root.querySelectorAll(".menu:popover-open").forEach(placeMenu)
   showThumbs(root)
   syncViewer(root)
   for (const command of reply.commands) carryOut(command, reply.pages)
+}
+
+/** The focus goes into the panel beside a list when it opens, and back to the link that opened it when it closes. */
+function followPeek(was, inside) {
+  const now = root.querySelector("[data-peek]")
+  if (now && now.dataset.peek !== was) {
+    now.querySelector(".peek-body").scrollTo(0, 0)
+    now.focus({ preventScroll: true })
+  } else if (!now && inside) root.querySelector(`a[data-on="peek"][data-key="${CSS.escape(was)}"]`)?.focus({ preventScroll: true })
+}
+
+/** The same for the panel next to it, which starts at its first field. */
+function followNoting(was) {
+  const now = root.querySelector(".noting")
+  if (now && !was) now.querySelector("select, input")?.focus({ preventScroll: true })
+  else if (was && !now && document.activeElement === document.body) root.querySelector(".peek footer button")?.focus({ preventScroll: true })
 }
 
 // Commands
@@ -314,6 +336,8 @@ document.addEventListener("click", (e) => {
   }
   if (link && link.origin === location.origin && isScreen(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
+    // One that opens beside the list, and only leads to its address in a new tab.
+    if (link.dataset.on) return send(link.dataset.on, { key: link.dataset.key })
     document.documentElement.classList.remove("sidebar-open")
     send("visit", { key: link.pathname + link.search })
     return
@@ -486,6 +510,12 @@ root.addEventListener("cancel", (e) => {
   e.preventDefault()
   send("close")
 }, true)
+
+// The panels beside a list close one at a time. A date or a list of choices that's open takes the key first.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || !root.querySelector("[data-peek]") || root.querySelector("dialog[open], .menu:popover-open")) return
+  send(root.querySelector(".noting") ? "close" : "peek")
+})
 
 // Menus open beside their button, inside the window.
 function placeMenu(menu) {

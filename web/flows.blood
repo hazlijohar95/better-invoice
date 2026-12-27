@@ -15,6 +15,10 @@ pub struct Flowing {
     pub page: u64 = 0
     /// Which of the facts is shown.
     pub fact: u64 = 0
+    /// The line that stands out in the chart, by name. It's the first one while this is none of them.
+    pub track: str = ""
+    /// Whether the chart has each month by itself, instead of how they add up.
+    pub monthly: bool = false
 }
 
 /// How many are listed on an overview.
@@ -36,6 +40,8 @@ fn Flowing.push(f: Flowing, mut query: str) {
     if !f.kind.is_empty() { return push_part(mut query, "kind", f.kind) }
     if f.tab != "overview" { push_part(mut query, "show", f.tab) }
     if f.sort != "largest" { push_part(mut query, "sort", f.sort) }
+    if f.monthly { push_part(mut query, "chart", "months") }
+    push_part(mut query, "track", f.track)
 }
 
 fn App.flow_address(app: App) -> str {
@@ -69,6 +75,8 @@ fn App.read_flow(mut app: App, query: str) {
         sort: known_sort(std.url.query_param(query, "sort") ?? "")
         department: tag_in(std.url.query_param(query, "department") ?? "")
         location: tag_in(std.url.query_param(query, "location") ?? "")
+        monthly: (std.url.query_param(query, "chart") ?? "") == "months"
+        track: std.url.query_param(query, "track") ?? ""
     }
 }
 
@@ -78,6 +86,8 @@ fn App.on_flow(mut app: App, e: Event) {
         "flow.sort" => { app.flowing.sort = known_sort(e.value) }
         "flow.fact" => { app.flowing.fact += 1 }
         "flow.page" => { app.flowing.page = std.num.parse_u64(e.key) ?? 0 }
+        "flow.track" => { app.flowing.track = e.key.clone() }
+        "flow.chart" => { app.flowing.monthly = e.value == "months" }
         "flow.month" => { app.ledger.period = .Some(e.key.clone()) }
         _ => {}
     }
@@ -200,7 +210,50 @@ fn flow_facts(s: Shown, side: FlowSide, now: invoice.Flows, was: invoice.Flows, 
     out
 }
 
-/// Every category, or everyone it was with: the last twelve months in parts, and a row for each.
+/// The twelve months of the largest of them: how each adds up with one of them picked out, or month by month in parts.
+fn App.over_time(app: App, s: Shown, side: FlowSide, by: invoice.Side, months: [str], drawn: [invoice.Track], years: [decimal.Decimal], what: str) -> str {
+    let whole = decimal.Decimal.ZERO
+    for x in years { whole = whole.saturating_add(x) }
+    let head = "<header><div><h2 id=\"parts\">$what over time</h2><p>${esc(invoice.format_money(s.currency, whole))} in the ${months.len()} months to ${month_text(months[months.len() - 1])}</p></div>${segments("flow.chart", "How to draw it", [("total", "Adding up"), ("months", "By month")], if app.flowing.monthly { "months" } else { "total" })}</header>"
+    if app.flowing.monthly { return "<section class=\"panel\" aria-labelledby=\"parts\">$head${stacked_chart(s.currency, months, drawn, s.period, "flow.month", "$what in each month")}</section>" }
+    let count = std.num.min(drawn.len(), PARTS + 1)
+    let chosen = drawn[0..count].find_index({ t => t.name == app.flowing.track }) ?? 0
+    let old = invoice.months_ending("${months[0]}-01", months.len() + 1)
+    let earlier = s.books.tracks(side.flow, by, s.currency, old[0..months.len()], old[0])
+    let rows = ""
+    for i in 0..count {
+        let t = drawn[i]
+        let was = decimal.Decimal.ZERO
+        for x in months_of(earlier, t.name) { was = was.saturating_add(x) }
+        let share = if whole.is_positive() && years[i].is_positive() { years[i].to_f64() / whole.to_f64() * 100.0 } else { 0.0 }
+        let detail: str = if !was.is_zero() { "${percent_text(years[i], was)} on the year before" } else if share >= 1.0 { "${number(share.round())}% of it all" } else { "" }
+        rows.push("<li data-n=\"$i\"><button type=\"button\" data-on=\"flow.track\" data-key=\"${esc(t.name)}\" aria-pressed=\"${i == chosen}\">${monogram(t.name)}<span><strong>${esc(name_or(t.name))}</strong><small>$detail</small></span><b class=\"number\">${esc(invoice.format_money(s.currency, years[i]))}</b></button>${when(i == chosen, app.track_parts(s, side, by, t.name, months))}</li>")
+    }
+    let rest = when(drawn.len() > count, "<p class=\"note\">${plural(drawn.len() - count, "smaller one is", "smaller ones are")} in the list below.</p>")
+    "<section class=\"panel adding-up\" aria-labelledby=\"parts\">$head<div>${running_chart(s.currency, months, drawn[0..count], chosen, months_of(earlier, drawn[chosen].name), s.period, "How ${std.text.lower(what)} add up")}<div><ul class=\"tracks\">$rows</ul>$rest</div></div></section>"
+}
+
+fn months_of(tracks: [invoice.Track], name: str) -> Vec<decimal.Decimal> {
+    for t in tracks { if invoice.same_party(t.name, name) { return t.by_month.clone() } }
+    []
+}
+
+/// What the one that's picked out is made of in these months: who a category went to, or what a vendor was paid for.
+fn App.track_parts(app: App, s: Shown, side: FlowSide, by: invoice.Side, name: str, months: [str]) -> str {
+    let other: invoice.Side = if by is .Kind { .Party } else { .Kind }
+    let parts: Vec<invoice.Share> = []
+    for t in s.books.only(side.flow, by, name).tracks(side.flow, other, s.currency, months, months[0]) {
+        let sum = decimal.Decimal.ZERO
+        for x in t.by_month { sum = sum.saturating_add(x) }
+        if !sum.is_zero() { parts.push(invoice.Share { name: t.name.clone(), amount: sum }) }
+    }
+    parts.sort_by { x, y => decimal.Decimal.cmp(y.amount, x.amount) }
+    let rows = ""
+    for p in parts[0..std.num.min(parts.len(), HIGHLIGHTS)] { rows.push("<div><dt>${focus_link(side.flow, other, p.name, s.period, s.currency, s.only)}</dt><dd class=\"number\">${esc(invoice.format_money(s.currency, p.amount))}</dd></div>") }
+    "<div class=\"track-parts\"><dl class=\"facts\">$rows</dl>${when(!name.is_empty(), see_all(focus_address(side.flow, by, name, s.period, s.currency, s.only)).replace("See all", "See each entry"))}</div>"
+}
+
+/// Every category, or everyone it was with: the last twelve months, and a row for each.
 fn App.tracks_view(app: App, s: Shown, side: FlowSide, by: invoice.Side) -> str {
     let months = app.window(s.period)
     let all = s.books.tracks(side.flow, by, s.currency, months, s.period)
@@ -218,7 +271,8 @@ fn App.tracks_view(app: App, s: Shown, side: FlowSide, by: invoice.Side) -> str 
     let before = period_before(s.period)
     let old = if before.is_empty() { invoice.Flows {} } else { s.books.flows(side.flow, s.currency, before) }
     let was = if by is .Kind { old.kinds } else { old.parties }
-    let out = "<section class=\"panel\" aria-labelledby=\"parts\"><header><h2 id=\"parts\">$what over time</h2></header>${stacked_chart(s.currency, months, drawn, s.period, "flow.month", "$what in each month")}</section>"
+    let sums: Vec<decimal.Decimal> = [y.0 for y in years]
+    let out = app.over_time(s, side, by, months, drawn, sums, what)
     let (start, end) = page_of(all.len(), app.flowing.page)
     let rows = ""
     for t in all[start..end] {

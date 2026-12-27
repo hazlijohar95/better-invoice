@@ -78,6 +78,8 @@ The sidebar, the dock and where old addresses lead are in `web/places.blood`, an
 
 There's one period for every screen, in the address as `period`: a month, a year, a run of months such as `2026-10..2026-12`, or `all` (`core/periods.blood`, `web/periods.blood`). The dashboard's cards are in `web/board.blood`. Which are shown and in what order is kept in the browser, not in the account. A card that's added later shows up at the end for everyone who has moved theirs.
 
+What opens beside a list is in `web/peek.blood`, and in the address as `open`. A link to it keeps the address of the whole document, which is where it leads in a new tab. Payments use the form of the dialog in `web/events.blood`, and it's only a dialog when no panel is open for the same document.
+
 The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice, expense or adjustment.
 
 ## The server

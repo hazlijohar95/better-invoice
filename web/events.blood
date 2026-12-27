@@ -31,12 +31,13 @@ fn state_name(s: invoice.State) -> str {
     "${std.text.upper(name[0..1])}${name[1..]}"
 }
 
-/// A state in words, with a colour only when it asks for something.
+/// A state in words. Its colour says whether it's done, waits, or asks for something.
 fn state_badge(s: invoice.State) -> str {
     match s {
         .Overdue | .Declined => badge("red", state_name(s))
         .PartPaid => badge("yellow", state_name(s))
-        _ => "<span class=\"state\">${state_name(s)}</span>"
+        .Paid | .Accepted => badge("green", state_name(s))
+        _ => badge("", state_name(s))
     }
 }
 
@@ -198,6 +199,14 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
         if s.refunded.is_positive() { body.push("<div><dt>${if t.bought { "Money back" } else { "Refunded" }}</dt><dd>${esc(invoice.format_money(t.currency, s.refunded))}</dd></div>") }
         body.push("<div><dt>Left</dt><dd>${esc(invoice.format_money(t.currency, s.left))}</dd></div></dl>")
     }
+    let (fields, fine) = app.entry_fields(entry, t)
+    body.push(fields)
+    app.modal("Payments and status", "", body, app.actions("", "Add", fine))
+}
+
+/// What was noted before, and the fields for what's next, with whether that can be added.
+fn App.entry_fields(app: App, entry: Entry, t: Topic) -> (str, bool) {
+    let body = ""
     if !t.events.is_empty() {
         body.push("<ul class=\"events\">")
         for e in t.events {
@@ -218,5 +227,5 @@ fn App.events_dialog(app: App, entry: Entry) -> str {
     body.push(app.excess_note(entry, t.currency))
     if entry.act is .Voided { body.push(alert("warn", "It won't count any more", "The document stays in your list, since its number was used, and it's left out of every total.")) }
     body.push(Input { label: "Note", path: "note", value: entry.note.clone(), placeholder: "Bank transfer, cheque number", event: "event", optional: true }.view(issues))
-    app.modal("Payments and status", "", body, app.actions("", "Add", issues.is_empty()))
+    (body, issues.is_empty())
 }

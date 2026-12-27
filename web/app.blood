@@ -90,6 +90,8 @@ pub struct App {
     details: Option<Defaults> = .None
     editor: Editor = Editor {}
     prompt: Prompt = Prompt {}
+    /// What's open beside the list.
+    peek: Peek = .None
     buying: Buying = Buying {}
     adjusting: Adjusting = Adjusting {}
     ledger: Ledger = Ledger {}
@@ -293,6 +295,7 @@ fn App.handle(mut app: App, e: Event) {
             }
             app.load_papers()
         }
+        "peek" => app.peek_at(e.key)
         "close" => { if !app.prompt.busy { app.prompt.dialog = .None } }
         "theme" => {
             app.theme = e.value.clone()
@@ -388,6 +391,7 @@ fn App.handle(mut app: App, e: Event) {
     app.settle()
     app.settle_purchase()
     app.settle_adjustment()
+    app.settle_peek()
     if !is_typing(e.name) { app.waiting = app.tasks().len() }
     app.show_address()
 }
@@ -507,6 +511,7 @@ fn App.arrive(mut app: App, given: str) {
     let (_, query) = split_address(address)
     let route = route_of(address)
     app.at = address.clone()
+    app.peek = if route.has_peek() { Peek.read(std.url.query_param(query, "open") ?? "") } else { .None }
     // Without a query these stay as they were left.
     if query.is_empty() { app.start_over(route) } else { app.read_view(route, query) }
     if route is .Vault {

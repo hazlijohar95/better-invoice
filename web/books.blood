@@ -218,7 +218,7 @@ fn App.account_view(app: App, b: invoice.Books, accounts: [invoice.AccountFigure
         let source: str = match p.about.kind { .Purchase => "Expense", .Adjustment => "Adjustment", .Credit => "Credit note", _ => "Invoice" }
         rows.push("<tr data-id=\"${esc(p.id)}\"><td>${day_text(p.day)}</td><th scope=\"row\">${app.entry_name(p)}</th><td>$source</td><td>${esc(std.text.join(others, ", "))}</td><td class=\"number\">${statement_amount(currency, signed(amount, turned))}</td><td class=\"number\">${statement_amount(currency, signed(after_it, turned))}</td></tr>")
     }
-    "$out<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Other account</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("books.page", start, end, moves.len())}</section>"
+    "$out<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Other account</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("books.page", start, end, moves.len())}${list_foot(plural(moves.len(), "entry", "entries"), "<small>Change in ${period_text(period)}</small>${esc(invoice.format_money(currency, signed(a.balance.saturating_sub(held), turned)))}")}</section>"
 }
 
 /// What the period comes to. Pointing at a figure says what's counted in it.
@@ -341,7 +341,9 @@ fn App.postings_view(app: App, b: invoice.Books, currency: str, period: str, acc
     out.push("<div class=\"table-wrap\"><table class=\"entries\"><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\">Account</th><th scope=\"col\" class=\"number\">Debit</th><th scope=\"col\" class=\"number\">Credit</th></tr></thead>")
     let (start, end) = page_of(shown.len(), app.ledger.page)
     for i in start..end { out.push(app.posting_view(b.postings[shown[i]])) }
-    out.push("</table></div>${pager("books.page", start, end, shown.len())}</section>")
+    let sum = decimal.Decimal.ZERO
+    for i in shown { for l in b.postings[i].lines { if l.amount.is_positive() { sum = sum.saturating_add(l.amount) } } }
+    out.push("</table></div>${pager("books.page", start, end, shown.len())}${list_foot(plural(shown.len(), "entry", "entries"), "<small>Debits and credits, each</small>${esc(invoice.format_money(currency, sum))}")}</section>")
     out
 }
 

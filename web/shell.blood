@@ -8,8 +8,16 @@ const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 /// period, and what can be added. All of it is markup.
 pub struct Page { tabs: str = "", left: str = "", right: str = "", body: str = "" }
 
-/// Where the open screen is, as an address.
+/// Where the open screen is, as an address, with what's open beside its list.
 fn App.address(app: App) -> str {
+    let out = app.screen_address()
+    if app.peek is .None { return out }
+    out.push(if out.contains("?") { "&" } else { "?" })
+    std.url.push_query(mut out, "open", app.peek.key())
+    out
+}
+
+fn App.screen_address(app: App) -> str {
     match app.route {
         .Dashboard => "/dashboard${app.period_query()}"
         .Figure(name) => "/figures/$name${app.period_query()}"
@@ -67,7 +75,7 @@ fn App.view(app: App) -> str {
     let under = when(!page.left.is_empty() || !page.right.is_empty(), "<div class=\"under on-frame\"><div>${page.left}</div><div class=\"bar-actions\">${page.right}</div></div>")
     let title = if page.tabs.is_empty() { "${icon(app.picture())}<h1 class=\"bar-title\">${esc(app.heading())}</h1>" } else { "<h1 class=\"unseen\">${esc(app.heading())}</h1>${page.tabs}" }
     let widen = "<button type=\"button\" class=\"button square ghost widen\" data-widen aria-label=\"Change the width of the page\" title=\"Change the width of the page\">${icon("minimize")}${icon("maximize")}</button>"
-    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar on-frame\"><button type=\"button\" class=\"button square ghost rail-toggle\" data-sidebar aria-label=\"Show the menu\">${icon("sidebar-menu")}</button><div class=\"bar-name\">$title</div><div class=\"bar-actions\" data-id=\"$screen\">${app.unsaved_note()}${app.bar_actions()}$widen</div></header><main class=\"${if app.fills() { "fills" } else { "flows" }}\" data-drop data-id=\"$screen\">$under<div class=\"sheet\">${page.body}</div></main>${app.drop_view()}${when(!app.fills(), app.dock())}</div></div>${app.dialog_view()}"
+    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar on-frame\"><button type=\"button\" class=\"button square ghost rail-toggle\" data-sidebar aria-label=\"Show the menu\">${icon("sidebar-menu")}</button><div class=\"bar-name\">$title</div><div class=\"bar-actions\" data-id=\"$screen\">${app.unsaved_note()}${app.bar_actions()}$widen</div></header><main class=\"${if app.fills() { "fills" } else { "flows" }}\" data-drop data-id=\"$screen\">$under<div class=\"sheet\">${page.body}</div></main>${app.drop_view()}${when(!app.fills(), app.dock())}${app.peek_view()}</div></div>${app.dialog_view()}"
 }
 
 /// What the open screen shows.
@@ -210,7 +218,7 @@ fn App.dialog_view(app: App) -> str {
         .Link => app.modal("Attach to an invoice", "", app.choose_invoice("vault.link"), "")
         .Pick(kind) => app.modal("Choose a ${kind.name()}", "", app.pick_view(kind), "")
         .Draw => app.modal("Draw your signature", "", "<canvas id=\"signature\" data-draw width=\"660\" height=\"660\"></canvas>", "<button type=\"button\" class=\"button outline\" data-draw-clear>Clear</button><button type=\"button\" class=\"button\" data-draw-done${when(app.prompt.busy, " disabled")}>Save signature</button>")
-        .Events(entry) => app.events_dialog(entry)
+        .Events(entry) => if app.peeks_at(entry) { "" } else { app.events_dialog(entry) }
         .Move(place) => {
             let (title, text) = app.move_advice()
             app.modal("Move to your account?", "", "${alert("", title, text)}${app.about(place)}", app.actions("", "Move to your account", app.library.syncs()))

@@ -184,7 +184,7 @@ fn App.invoices_board(app: App) -> str {
         let client = r.invoice_fields.client_details.name
         let day: str = if at == 4 { "Paid ${day_text(moved_day(r))}" } else if d.due_date is .Some(due) { "Due ${day_text(due)}" } else { day_text(d.date) }
         let next = if at == 1 { button("outline xs", "share", record_place(r).key(), "Share link") } else if at == 4 { "" } else { button("outline xs", "events", record_place(r).key(), "Note a payment") }
-        cards[at].push("<li class=\"lane-card${when(at == 3, " late")}\"><div><strong><a href=\"/edit/$key\">${if client.is_empty() { "No client" } else { esc(client) }}</a></strong><b class=\"number\">${esc(invoice.format_money(d.currency, amount))}</b></div><p>${apart([esc(r.invoice_fields.short_number()), day, app.only_here(r.storage)])}</p>${when(!next.is_empty(), "<div class=\"row-actions\">$next</div>")}</li>")
+        cards[at].push("<li class=\"lane-card${when(at == 3, " late")}\"><div><strong>${app.peek_link("invoice/${record_place(r).key()}", "/edit/${record_place(r).key()}", if client.is_empty() { "No client" } else { esc(client) })}</strong><b class=\"number\">${esc(invoice.format_money(d.currency, amount))}</b></div><p>${apart([esc(r.invoice_fields.short_number()), day, app.only_here(r.storage)])}</p>${when(!next.is_empty(), "<div class=\"row-actions\">$next</div>")}</li>")
     }
     let out = "<div class=\"page-body wide\">${app.invoice_notes()}<div class=\"lanes\">"
     for i in 0..names.len() { out.push(lane(names[i].0, names[i].1, sums[i], counts[i], cards[i], names[i].2)) }
@@ -251,7 +251,7 @@ fn App.row_view(app: App, r: invoice.Record) -> str {
     let client = esc(r.invoice_fields.client_details.name)
     if !(d.kind is .Invoice) { client = apart([d.kind.title(), client]) }
     let actions = "${menu_item("events", key, "priority-medium", "Payments and status")}${menu_item("share", key, "arrow-up-right", "Share link")}<a href=\"/edit/$key\">${icon("file-pen")}<span>Edit</span></a><a href=\"/create/invoice?copy=$key\">${icon("versions")}<span>Duplicate</span></a>$next${when(r.storage is .Local, menu_item("transfer", key, "database", "Move to your account"))}${menu_item("delete", key, "trash", "Delete $name")}"
-    "<tr data-id=\"$key\"><td class=\"invoice-name\"><a href=\"/edit/$key\">$number</a><small>$client</small></td><td>${apart([state_badge(state), app.only_here(r.storage)])}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total())}$left</td><td>${day_text(d.date)}</td><td>$paid</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
+    "<tr data-id=\"$key\"><td class=\"invoice-name\">${app.peek_link("invoice/$key", "/edit/$key", number)}<small>$client</small></td><td>${apart([state_badge(state), app.only_here(r.storage)])}</td><td class=\"number\">${money(d.currency, try r.invoice_fields.total())}$left</td><td>${day_text(d.date)}</td><td>$paid</td><td class=\"row-actions\">${menu("menu-${r.storage.name()}-${esc(r.id)}", "ghost square", icon("ellipsis"), "Actions for ${r.invoice_fields.number()}", actions)}</td></tr>"
 }
 
 /// The search field above a list in a dialog.

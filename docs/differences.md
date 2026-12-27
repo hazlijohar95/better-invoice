@@ -10,6 +10,8 @@
 - Costs, invoices and adjustments can name a department and a location, and the profit and loss is shown for each, side by side or alone. A report can be saved with its settings, several of them as one, to open and print for any month.
 - Products and discounts have a screen each, with what they came to so far, and fill in an invoice.
 - Invoices and bills are on a board by what's next for them, or in a list.
+- An invoice, an expense or a line of the bank opens in a panel beside its list, and a payment is noted in a second one next to it.
+- Categories, vendors and customers are drawn as they add up over twelve months, with one of them picked out next to its year before.
 - The sidebar is a narrow strip that opens when it's pointed at. One period is chosen for all screens.
 - Clients and vendors have a screen each, with what they came to and what's still open.
 - Bank statements come in as the CSV file of any bank. Each line is matched to the books, and what's missing on either side can be put right from there. There's no live connection to a bank.

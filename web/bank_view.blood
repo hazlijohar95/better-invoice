@@ -180,7 +180,7 @@ fn statements_view(r: invoice.Reconciled, statements: [view invoice.BankStatemen
     for i in 0..statements.len() {
         let s = statements[i]
         let open = r.open_in(i)
-        let state = if open == 0 { "<span class=\"state\">Matched</span>" } else { badge("yellow", "$open to sort out") }
+        let state = if open == 0 { badge("green", "Matched") } else { badge("yellow", "$open to sort out") }
         let balance = if s.closing is .Some(x) { esc(invoice.format_money(s.currency, x)) } else { "–" }
         rows.push("<tr><th scope=\"row\">${esc(s.account)}<small>${plural(s.lines.len(), "line", "lines")}</small></th><td>${day_text(s.first_day())} to ${day_text(s.last_day())}</td><td>$state</td><td class=\"number\">$balance</td><td class=\"number\">${icon_button("ghost", "statement.delete", place_in(s).key(), "trash", "Delete this statement")}</td></tr>")
     }

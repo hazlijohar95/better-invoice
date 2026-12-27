@@ -126,6 +126,108 @@ fn stacked_chart(currency: str, months: [str], tracks: [invoice.Track], period: 
     "<ul class=\"parts\">$legend</ul><div class=\"chart stacked\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<div class=\"months\">$targets</div></div></div>"
 }
 
+/// How far apart the names at the end of the lines are, in percent of the height.
+const APART: f64 = 9.0
+
+/// Each amount with all of those before it.
+fn running(sums: [decimal.Decimal]) -> Vec<decimal.Decimal> {
+    let (out, all): (Vec<decimal.Decimal>, decimal.Decimal) = ([], decimal.Decimal.ZERO)
+    for x in sums {
+        all = all.saturating_add(x)
+        out.push(all)
+    }
+    out
+}
+
+/// A line through these points that's level at each of them, so it never shows more or less than there was.
+fn curve(points: [(f64, f64)]) -> str {
+    let out = ""
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        if i == 0 {
+            out.push("M${number(x)} ${number(y)}")
+            continue
+        }
+        let (a, b) = points[i - 1]
+        let half = (a + x) / 2.0
+        out.push("C${number(half)} ${number(b)} ${number(half)} ${number(y)} ${number(x)} ${number(y)}")
+    }
+    out
+}
+
+/// Moves what would be on top of each other apart. `at` are heights, the highest first.
+fn spread(at: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = [x for x in at]
+    let n = out.len()
+    for i in 1..n { out[i] = std.num.min(out[i], out[i - 1] - APART) }
+    if n > 0 && out[n - 1] < 0.0 {
+        out[n - 1] = 0.0
+        for k in 1..n { out[n - 1 - k] = std.num.max(out[n - 1 - k], out[n - k] + APART) }
+    }
+    out
+}
+
+/// How these add up over the months. One of them stands out, next to what it came to by the same month a year before when
+/// that's known, and a click on the end of another line picks that.
+fn running_chart(currency: str, months: [str], tracks: [invoice.Track], chosen: u64, before: [decimal.Decimal], period: str, name: str) -> str {
+    let n = months.len()
+    if n < 2 || tracks.is_empty() { return "" }
+    let sets: Vec<Vec<decimal.Decimal>> = [running(t.by_month) for t in tracks]
+    let old = running(before)
+    let has_old = !old.is_empty() && !old[old.len() - 1].is_zero()
+    let all = sets.clone()
+    if has_old { all.push(old.clone()) }
+    let s = scale_for(all)
+    let lines = ""
+    // The one that stands out lies over the others.
+    let order: Vec<u64> = [i for i in 0..tracks.len() if i != chosen]
+    order.push(chosen)
+    for i in order {
+        let points = [(middle(m, n), 100.0 - s.place(sets[i][m].to_f64())) for m in 0..n]
+        let path = curve(points)
+        if i == chosen {
+            let zero = number(100.0 - s.place(0.0))
+            lines.push("<path class=\"under-it\" d=\"${path}L${number(middle(n - 1, n))} ${zero}L${number(middle(0, n))} ${zero}Z\"/>")
+        }
+        lines.push("<path${when(i == chosen, " class=\"on\"")} data-n=\"$i\" d=\"$path\"/>")
+    }
+    if has_old {
+        let points = [(middle(m, n), 100.0 - s.place(old[m].to_f64())) for m in 0..n]
+        lines.push("<path class=\"before\" d=\"${curve(points)}\"/>")
+    }
+    // Whose line ends highest comes first. The one from a year before is after all of them.
+    let ends: Vec<(f64, u64)> = [(s.place(sets[i][n - 1].to_f64()), i) for i in 0..tracks.len()]
+    if has_old { ends.push((s.place(old[n - 1].to_f64()), tracks.len())) }
+    ends.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    let tips: Vec<f64> = [e.0 for e in ends]
+    let heights = spread(tips)
+    let names = ""
+    for k in 0..ends.len() {
+        let i = ends[k].1
+        let place = "style=\"bottom:${number(heights[k])}%\""
+        if i == tracks.len() {
+            names.push("<span class=\"end before\" $place>Year before</span>")
+            continue
+        }
+        let sum = sets[i][n - 1]
+        let who = esc(name_or(tracks[i].name))
+        names.push("<button type=\"button\" class=\"end\" data-n=\"$i\" $place data-on=\"flow.track\" data-key=\"${esc(tracks[i].name)}\" aria-pressed=\"${i == chosen}\" title=\"$who\" aria-label=\"$who: ${esc(invoice.format_money(currency, sum))}\">${monogram(tracks[i].name)}<b>${compact(sum.to_f64())}</b></button>")
+    }
+    let targets = ""
+    for m in 0..n {
+        let sum = sets[chosen][m]
+        let (total, here) = (esc(invoice.format_money(currency, sum)), esc(invoice.format_money(currency, tracks[chosen].by_month[m])))
+        let was = if has_old { "<span>Year before<b>${esc(invoice.format_money(currency, old[m]))}</b></span>" } else { "" }
+        let last = m + 1 == n
+        let inner = "<i class=\"dot${when(last, " last")}\" style=\"left:50%;bottom:${number(s.place(sum.to_f64()))}%\"></i><span class=\"tip\"><strong>${month_text(months[m])}</strong><span>So far<b>$total</b></span><span>This month<b>$here</b></span>$was</span>"
+        targets.push(month_target("flow.month", months[m], middle(m, n), !period.is_empty() && invoice.in_period("${months[m]}-01", period), "$total so far, $here this month", inner))
+    }
+    "<div class=\"chart running\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><defs><linearGradient id=\"fade\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop/><stop offset=\"1\"/></linearGradient></defs>$lines</svg><div class=\"months\">$targets</div><div class=\"ends\">$names</div></div></div>"
+}
+
+/// The first letters of a name in a circle.
+fn monogram(name: str) -> str { "<span class=\"monogram\" aria-hidden=\"true\">${esc(initials(name.replace(" & ", " "), "?"))}</span>" }
+
 fn name_or(name: str) -> str { if name.is_empty() { "No name" } else { name.clone() } }
 
 /// Twelve small columns, for a row. The table has the amounts, so a screen reader skips it.

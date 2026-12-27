@@ -155,7 +155,7 @@ fn App.party_page(app: App) -> Page {
     if !app.library.books_settled() { return Page { tabs: head, right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your ${std.text.lower(title)}…")}</div>" } }
     if one {
         let s = app.shown_books(app.reporting.of_one())
-        return Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right, body: "<div class=\"page-body flows\">${app.trouble_note()}${app.focus_view(s, Focus { flow, side: .Party, name: app.contacts.name.clone() })}</div>" }
+        return Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right, body: "<div class=\"page-body flows contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">${app.about_party(s, vendors)}</div><div class=\"split-main one-party\">${app.focus_view(s, Focus { flow, side: .Party, name: app.contacts.name.clone() })}</div></div></div>" }
     }
     let b = app.books(.Accrual)
     let currency = app.books_currency(b)
@@ -190,6 +190,50 @@ fn App.party_page(app: App) -> Page {
     }
     let table = if rows.is_empty() { empty(if words.is_empty() { "Nobody in ${period_text(period)}" } else { "Nobody matches “${esc(app.contacts.text)}”" }, "", "") } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Category</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, tracks.len())}" }
     Page { left: "${period_chips(counts, period, "active")}${unit_picker(period)}${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"dash-controls\"><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\"></div>$table<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div></div></div>" }
+}
+
+/// How many days after its date something was paid, on average over those that are paid, or none without two of them.
+fn mean_days(spans: [i64]) -> Option<i64> {
+    if spans.len() < 2 { return .None }
+    let all: i64 = 0
+    for n in spans { all += n }
+    .Some(all / spans.len().to_i64())
+}
+
+/// What's known about one of them: how to reach a customer, as the last invoice has it, and how it has gone so far.
+fn App.about_party(app: App, s: Shown, vendors: bool) -> str {
+    let name = app.contacts.name.clone()
+    let known = app.contacts_in(app.books(.Accrual), s.currency, vendors)
+    let at = known.find_index({ k => invoice.same_party(k.name, name) }) ?? { return "" }
+    let c = known[at]
+    let (reach, spans, last): (str, Vec<i64>, str) = ("", [], "")
+    if vendors {
+        for p in app.library.purchases.all() {
+            if p.currency != s.currency || !invoice.same_party(p.vendor, name) || p.due_date is .None || app.is_owed(p) { continue }
+            let paid: str = ""
+            for e in p.events { if e.act is .Paid && std.text.cmp(e.day, paid) is .Greater { paid = e.day.clone() } }
+            if invoice.days_between(p.date, paid) is .Some(n) { spans.push(n) }
+        }
+    } else {
+        for r in app.library.records() {
+            let inv = r.invoice_fields
+            if !invoice.same_party(inv.client_details.name, name) { continue }
+            let d = inv.invoice_details
+            if d.kind is .Invoice && std.text.upper(d.currency) == s.currency && state_of(r, app.today) is .Paid && invoice.days_between(d.date, moved_day(r)) is .Some(n) { spans.push(n) }
+            if !last.is_empty() && std.text.cmp(d.date, last) is .Less { continue }
+            last = d.date.clone()
+            reach = told("location", "Address", esc(inv.client_details.address))
+            for f in inv.client_details.metadata {
+                let label = std.text.lower(f.label)
+                let picture: str = if f.value.contains("@") { "mail" } else if label.contains("phone") || label.contains("tel") || label.contains("mobile") { "phone" } else { "id-badge" }
+                reach.push(told(picture, esc(f.label), if picture == "mail" { "<a href=\"mailto:${esc(f.value)}\">${esc(f.value)}</a>" } else { esc(f.value) }))
+            }
+        }
+    }
+    let flow: invoice.Flow = if vendors { .Spent } else { .Earned }
+    let kind = if c.kinds.is_empty() { "" } else { focus_link(flow, .Kind, c.kinds[0].name, s.period, s.currency, "") }
+    let days = if mean_days(spans) is .Some(n) { "after ${plural(std.num.parse_u64("$n") ?? 0, "day", "days")}" } else { "" }
+    "<section class=\"panel about-party\"><div class=\"party-name\">${monogram(c.name)}<div><h2>${esc(c.name)}</h2><p>${if vendors { "Vendor" } else { "Customer" }}</p></div></div><dl class=\"facts pointed\">$reach${told("tag", "Mostly", kind)}${told("clock", if vendors { "You pay" } else { "Pays" }, days)}${told("calendar", "First seen", day_text(c.first))}${told("calendar", "Last activity", day_text(c.last))}${told(if vendors { "bill" } else { "receipt" }, if vendors { "Expenses" } else { "Documents" }, "${c.count}")}</dl></section>"
 }
 
 /// What the ones who were active in the period come to, beside the list.
