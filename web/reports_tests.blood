@@ -25,7 +25,7 @@ fn reporting(path: str) -> App {
 test "a statement compares months, and each account leads to its entries" {
     let app = reporting("/reports?show=profit&period=2026-12&span=2")
     let page = app.view()
-    assert page.contains("Profit and loss") && page.contains("Nov 2026") && page.contains("Dec 2026") && page.contains("Gross profit") && page.contains("Net profit")
+    assert page.contains("Profit and loss") && page.contains("Nov '26") && page.contains("Dec '26") && page.contains("Gross profit") && page.contains("Net profit")
     assert page.contains("/books?period=2026-12&amp;currency=USD&amp;account=Expenses%3A+Software") || page.contains("/books?period=2026-12&amp;currency=USD&amp;account=Expenses%3A%20Software")
     assert page.contains("This period isn't over yet.") && page.contains("+150%")
     tell(mut app, "go", "/statements?show=balance&span=2&period=2026-12", "")
@@ -33,7 +33,7 @@ test "a statement compares months, and each account leads to its entries" {
     assert app.address() == "/statements?show=balance&span=2&period=2026-12"
     tell(mut app, "reports.span", "", "12")
     tell(mut app, "period", "2026", "")
-    assert app.view().contains("Jan 2026") && app.view().contains("Dec 2026")
+    assert app.view().contains("Jan '26") && app.view().contains("Dec '26")
     // Years before the first entry aren't shown.
     tell(mut app, "reports.span", "", "3")
     assert !app.view().contains("<th scope=\"col\" class=\"number\">2025</th>") && app.view().contains("<th scope=\"col\" class=\"number\">2026</th>")
@@ -79,8 +79,8 @@ test "contacts follow from the documents, and lead to them" {
     assert app.address() == "/vendors" && !app.view().contains("Mill")
     tell(mut app, "period", "2026-11", "")
     // Mill and Cloudy were both active then, for the first time.
-    assert app.view().contains("Mill") && app.view().contains("<dt>New vendors</dt><dd>2</dd>") && app.view().contains("aria-pressed=\"true\">Nov 2026<b>2")
-    assert !app.view().contains("First seen")
+    assert app.view().contains("Mill") && app.view().contains("<h2>New vendors</h2>") && app.view().contains("aria-pressed=\"true\">Nov 2026 <b>2")
+    assert !app.view().contains("Nov 9, 2026")
     tell(mut app, "contacts.open", "Cloudy", "")
     assert app.view().contains("First seen") && app.view().contains("Nov 9, 2026")
 }
@@ -93,7 +93,7 @@ test "the dashboard says what's in the bank and how long it lasts" {
     tell(mut app, "adjustments", "local", std.json.encode(start))
     let page = app.view()
     // 120 went out over two whole months.
-    assert page.contains("$$830.00") && page.contains("13.8 months") && page.contains("$$60.00 a month, over the last 2 months") && page.contains("class=\"ahead\"")
+    assert page.contains("$$830.00") && page.contains("13.8 months") && page.contains("Using $$60.00 a month") && page.contains("hatch")
     tell(mut app, "money.month", "2026-11", "")
     assert (asked(app, "go") ?? { return assert false }).key == "/statements?show=cash&period=2026-11"
     assert !started("/dashboard", false).view().contains("Total cash")
@@ -207,9 +207,9 @@ test "a department is typed on a cost, an entry and an invoice" {
 
 test "a month without entries is shown as it is" {
     let app = reporting("/reports?show=profit&period=2026-09&span=1")
-    assert app.view().contains("<span>September 2026</span>") && !app.view().contains("Dec 2026")
+    assert app.view().contains("<b>September</b> 2026") && !app.view().contains("Dec '26")
     tell(mut app, "go", "/reports?show=balance&period=2027-03&span=1", "")
-    assert app.view().contains("<span>December 2026</span>")
+    assert app.view().contains("<b>December</b> 2026")
 }
 
 test "going back to a screen without anything chosen takes back what was" {

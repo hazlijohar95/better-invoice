@@ -154,20 +154,25 @@ fn App.invoice_notes(app: App) -> str {
 
 /// The invoices by what happens to them next. Quotes and credit notes are in the list.
 fn App.invoices_board(app: App) -> str {
-    let names = [("Drafts", "", "Nothing half written."), ("Ready to send", "", "Every invoice is sent."), ("Sent", "", "Nobody has one to pay."), ("Overdue", "", "Nothing is late."), ("Paid", "Past $RECENT days", "Nothing was paid lately.")]
+    let names = [("file-pen", "Draft", ""), ("file-check", "Ready to send", ""), ("arrow-up-right", "Sent", ""), ("priority-medium", "Overdue", ""), ("checks", "Paid", "Past $RECENT days")]
     let cards: Vec<str> = ["" for _ in names]
     let counts: Vec<u64> = [0 for _ in names]
     let sums: Vec<Vec<Sum>> = []
+    let words = invoice.search_words(app.filter.text)
     for _ in names { sums.push([]) }
     for d in app.library.my_drafts() {
+        let client = d.invoice.client_details.name
+        if !has_all("$client ${d.invoice.number()}", words) { continue }
         counts[0] += 1
         if counts[0] > LANE { continue }
-        let client = d.invoice.client_details.name
-        cards[0].push("<li class=\"lane-card\"><strong><a href=\"${esc(d.address())}\">${if client.is_empty() { "No client yet" } else { esc(client) }}</a></strong><p>${if d.is_new() { "New ${std.text.lower(d.invoice.invoice_details.kind.title())}" } else { "Changes to ${esc(d.invoice.number())}" }}${when(!d.day.is_empty(), ", ${day_text(d.day)}")}</p></li>")
+        let about: str = if d.is_new() { "New ${std.text.lower(d.invoice.invoice_details.kind.title())}" } else { "Changes to ${esc(d.invoice.number())}" }
+        cards[0].push(lane_card("", client, "<a href=\"${esc(d.address())}\">${if client.is_empty() { "No client yet" } else { esc(client) }}</a>", "", about, "", when(!d.day.is_empty(), day_text(d.day)), ""))
     }
     for r in app.library.latest() {
         let d = r.invoice_fields.invoice_details
         if !(d.kind is .Invoice) { continue }
+        let client = r.invoice_fields.client_details.name
+        if !has_all("$client ${r.invoice_fields.number()}", words) { continue }
         let s = (try r.standing(app.today)).ok() ?? { continue }
         let at: u64 = match s.state {
             .Open => 1
@@ -180,14 +185,14 @@ fn App.invoices_board(app: App) -> str {
         add_sum(mut sums[at], std.text.upper(d.currency), amount)
         counts[at] += 1
         if counts[at] > LANE { continue }
-        let key = esc(record_place(r).key())
-        let client = r.invoice_fields.client_details.name
+        let key = record_place(r).key()
         let day: str = if at == 4 { "Paid ${day_text(moved_day(r))}" } else if d.due_date is .Some(due) { "Due ${day_text(due)}" } else { day_text(d.date) }
-        let next = if at == 1 { button("outline xs", "share", record_place(r).key(), "Share link") } else if at == 4 { "" } else { button("outline xs", "events", record_place(r).key(), "Note a payment") }
-        cards[at].push("<li class=\"lane-card${when(at == 3, " late")}\"><div><strong>${app.peek_link("invoice/${record_place(r).key()}", "/edit/${record_place(r).key()}", if client.is_empty() { "No client" } else { esc(client) })}</strong><b class=\"number\">${esc(invoice.format_money(d.currency, amount))}</b></div><p>${apart([esc(r.invoice_fields.short_number()), day, app.only_here(r.storage)])}</p>${when(!next.is_empty(), "<div class=\"row-actions\">$next</div>")}</li>")
+        let next = if at == 1 { button("outline xs", "share", key, "Share link") } else if at == 4 { "" } else { button("outline xs", "events", key, "Note a payment") }
+        let chip = if s.state is .PartPaid { badge("", "Part paid") } else { "" }
+        cards[at].push(lane_card(when(at == 3, " late"), client, app.peek_link("invoice/$key", "/edit/$key", if client.is_empty() { "No client" } else { esc(client) }), chip, "#${esc(r.invoice_fields.short_number())}${when(!app.only_here(r.storage).is_empty(), ", ${app.only_here(r.storage)}")}", esc(invoice.format_money(d.currency, amount)), day, next))
     }
-    let out = "<div class=\"page-body wide\">${app.invoice_notes()}<div class=\"lanes\">"
-    for i in 0..names.len() { out.push(lane(names[i].0, names[i].1, sums[i], counts[i], cards[i], names[i].2)) }
+    let out = "<div class=\"page-body wide\">${app.invoice_notes()}${find_box("filter", "text", "Filter invoices", app.filter.text)}<div class=\"lanes\">"
+    for i in 0..names.len() { out.push(lane(names[i].0, names[i].1, names[i].2, sums[i], counts[i], cards[i], "")) }
     "$out</div>${when(std.slice.any(counts, { n => n > LANE }), "<p class=\"note\">Each column shows $LANE. The list has all of them.</p>")}</div>"
 }
 

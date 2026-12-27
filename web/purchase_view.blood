@@ -95,9 +95,16 @@ const RECENT: i64 = 30
 /// Whether a day is one of the last ones.
 fn App.is_recent(app: App, day: str) -> bool { if invoice.days_between(day, app.today) is .Some(n) { n >= 0 && n <= RECENT } else { false } }
 
-/// A column of a board: its name, what it comes to, and its cards.
-fn lane(title: str, detail: str, sums: [Sum], count: u64, cards: str, none: str) -> str {
-    "<section class=\"lane\"><header><h2>$title${when(count > 0, " <span>$count</span>")}</h2>${when(!detail.is_empty(), "<small>$detail</small>")}<strong class=\"number\">${sums_text(sums)}</strong></header>${if cards.is_empty() { "<p class=\"note\">$none</p>" } else { "<ul>$cards</ul>" }}</section>"
+/// A column of a board: its picture and name, its cards, and what they come to.
+fn lane(picture: str, title: str, detail: str, sums: [Sum], count: u64, cards: str, first: str) -> str {
+    let foot = when(!sums.is_empty(), "<footer><span>Total</span><strong class=\"number\">${sums_text(sums)}</strong></footer>")
+    "<section class=\"lane\"><header>${icon(picture)}<h2>$title${when(count > 0, " <span>$count</span>")}</h2>${when(!detail.is_empty(), "<small class=\"chip-of\">$detail</small>")}</header>$first${when(!cards.is_empty(), "<ul>$cards</ul>")}$foot</section>"
+}
+
+/// One card of it: who it's with and which one it is, how much, and in a strip below that when, and what's done next.
+/// All of it is markup.
+fn lane_card(look: str, name: str, title: str, chip: str, number: str, amount: str, day: str, action: str) -> str {
+    "<li class=\"lane-card$look\"><div>${monogram(name)}<strong>$title</strong>$chip<small>$number</small><b class=\"number\">$amount</b></div>${when(!day.is_empty() || !action.is_empty(), "<footer>${when(!day.is_empty(), "${icon("calendar")}<span class=\"due\">$day</span>")}<span class=\"row-actions\">$action</span></footer>")}</li>"
 }
 
 /// How many cards a column shows. The list has the rest.
@@ -105,27 +112,33 @@ const LANE: u64 = 20
 
 fn App.bills_board(app: App) -> str {
     let (review, waiting, paid) = ("", "", "")
+    let words = invoice.search_words(app.buying.find)
     let papers = app.loose_papers()
+    papers.retain({ d => has_all("${d.party} ${d.name()}", words) })
     let (waiting_sums, paid_sums): (Vec<Sum>, Vec<Sum>) = ([], [])
     for d in papers[0..std.num.min(papers.len(), LANE)] {
         let key = esc(paper_place(d).key())
-        let known: Vec<str> = []
-        if !d.day.is_empty() { known.push(day_text(d.day)) }
-        if !d.amount.is_empty() { known.push(paper_amount(d)) }
-        review.push("<li class=\"lane-card\"><strong>${esc(if d.party.is_empty() { d.name() } else { d.party.clone() })}</strong><p>${if known.is_empty() { invoice.category_name(d.category) } else { apart(known) }}</p><div class=\"row-actions\"><a class=\"button outline xs\" href=\"/expenses/new?document=$key${when(d.category == "bill", "&amp;as=bill")}\">${icon("plus")}Add</a><a class=\"button ghost xs\" href=\"/vault/file/$key\">Look at it</a></div></li>")
+        let name = if d.party.is_empty() { d.name() } else { d.party.clone() }
+        review.push(lane_card("", name, "<a href=\"/vault/file/$key\">${esc(name)}</a>", "", invoice.category_name(d.category), when(!d.amount.is_empty(), paper_amount(d)), when(!d.day.is_empty(), day_text(d.day)), "<a class=\"button outline xs\" href=\"/expenses/new?document=$key${when(d.category == "bill", "&amp;as=bill")}\">${icon("plus")}Add</a>"))
     }
     let all = app.library.purchases.all()
+    all.retain({ p => has_all("${p.vendor} ${p.number}", words) })
     all.sort_by { a, b => std.text.cmp(a.due_date.clone() ?? "9", b.due_date.clone() ?? "9") }
     let (owed, done) = (0u64, 0u64)
     for p in all {
         let key = place_in(p).key()
         let left = app.left_of(p)
+        let number = when(!p.number.is_empty(), "#${esc(p.number)}")
+        let title = app.peek_link("expense/$key", "/expenses/$key", esc(p.vendor))
         if left.is_positive() {
             add_sum(mut waiting_sums, p.currency, left)
             owed += 1
             if owed > LANE { continue }
             let late = p.due(app.today) is .Late
-            waiting.push("<li class=\"lane-card${when(late, " late")}\"><div><strong>${app.peek_link("expense/$key", "/expenses/$key", esc(p.vendor))}</strong><b class=\"number\">${esc(invoice.format_money(p.currency, left))}</b></div><p class=\"due\">${when(!((try p.total()).ok() ?? left).saturating_sub(left).is_zero(), "of ${esc(invoice.format_money(p.currency, (try p.total()).ok() ?? left))}, ")}${when(!p.number.is_empty(), "${esc(p.number)}, ")}${due_text(p, app.today)}</p><div class=\"row-actions\">${busy_button("outline xs", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}${button("ghost xs", "purchase.events", key, "Pay part")}</div></li>")
+            let total = (try p.total()).ok() ?? left
+            if !total.saturating_sub(left).is_zero() { number.push("${when(!number.is_empty(), ", ")}of ${esc(invoice.format_money(p.currency, total))}") }
+            let due: str = if p.due_date is .Some(day) { "Due ${day_text(day)}" } else { "No due date" }
+            waiting.push(lane_card(when(late, " late"), p.vendor, title, when(late, badge("yellow", "Overdue")), number, esc(invoice.format_money(p.currency, left)), due, "${button("ghost xs", "purchase.events", key, "Pay part")}${busy_button("outline xs", "purchase.pay", key, app.buying.paying.contains(key), "tick", "Mark paid")}"))
             continue
         }
         // Only what was a bill before: something that's paid at once never waited.
@@ -135,11 +148,12 @@ fn App.bills_board(app: App) -> str {
         let total = (try p.total()).ok() ?? { continue }
         add_sum(mut paid_sums, p.currency, total)
         done += 1
-        if done <= LANE { paid.push("<li class=\"lane-card\"><div><strong>${app.peek_link("expense/$key", "/expenses/$key", esc(p.vendor))}</strong><b class=\"number\">${esc(invoice.format_money(p.currency, total))}</b></div><p>Paid ${day_text(day)}</p></li>") }
+        if done <= LANE { paid.push(lane_card("", p.vendor, title, "", number, esc(invoice.format_money(p.currency, total)), "Paid ${day_text(day)}", "")) }
     }
-    let box = "<label class=\"drop-box${when(app.library.me is .Waiting, " waiting")}\">${icon("upload")}<strong>Upload a bill</strong><span>Or drop the file here</span><input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload bills or receipts\"${when(app.library.me is .Waiting, " disabled")}></label>"
+    let off = app.library.me is .Waiting
+    let box = "<label class=\"drop-box${when(off, " waiting")}${when(!papers.is_empty(), " small")}\">${icon("file-plus")}<strong>Upload your bills</strong><span class=\"button outline\">Browse</span><small>or drop the files here</small><input type=\"file\" multiple data-files=\"vault.add\" aria-label=\"Upload bills or receipts\"${when(off, " disabled")}></label>"
     let more = when(papers.len() > LANE || owed > LANE || done > LANE, "<p class=\"note\">Each column shows $LANE. “By due date” has every bill that's to be paid.</p>")
-    "<div class=\"page-body wide\">${app.bill_notes()}<div class=\"lanes three\">${lane("In review", "", [], papers.len(), review, "Nothing to look at.").replace("</header>", "</header>$box")}${lane("Awaiting payment", "", waiting_sums, owed, waiting, "Every bill is paid.")}${lane("Paid", "Past $RECENT days", paid_sums, done, paid, "Nothing was paid lately.")}</div>$more</div>"
+    "<div class=\"page-body wide\">${app.bill_notes()}${find_box("purchase.find", "", "Filter bills", app.buying.find)}<div class=\"lanes three\">${lane("receipt", "In review", "", [], papers.len(), review, box)}${lane("clock", "Awaiting payment", "", waiting_sums, owed, waiting, "")}${lane("checks", "Paid", "Past $RECENT days", paid_sums, done, paid, "")}</div>$more</div>"
 }
 
 /// The bills that are still to be paid, by when they're due.
@@ -203,7 +217,7 @@ fn month_bars(currency: str, months: [str], sums: [decimal.Decimal], chosen: str
     let out = "<div class=\"chart spent\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">"
     let tick = s.low
     while tick <= s.high + s.step / 2.0 {
-        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>")
+        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${axis_text(currency, tick)}</span></div>")
         tick = tick + s.step
     }
     out.push("<div class=\"months\">")
@@ -212,7 +226,7 @@ fn month_bars(currency: str, months: [str], sums: [decimal.Decimal], chosen: str
         let down = top < zero
         let month = month_text(months[i])
         let amount = esc(invoice.format_money(currency, sums[i]))
-        out.push("<button type=\"button\" class=\"month\" data-on=\"$event\" data-key=\"${months[i]}\" style=\"--back:-${number((i.to_f64() + 0.5) / n * 100.0)}%\" aria-pressed=\"${!chosen.is_empty() && invoice.in_period("${months[i]}-01", chosen)}\" aria-label=\"$month: $amount\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(if down { zero - top } else { top - zero })}%\"></i><span class=\"month-name\">${month[0..3]}</span><span class=\"tip\"><strong>$month</strong><b>$amount</b></span></button>")
+        out.push("<button type=\"button\" class=\"month\" data-on=\"$event\" data-key=\"${months[i]}\" style=\"--back:-${number((i.to_f64() + 0.5) / n * 100.0)}%\" aria-pressed=\"${!chosen.is_empty() && invoice.in_period("${months[i]}-01", chosen)}\" aria-label=\"$month: $amount\"><i class=\"column${when(down, " down")}\" style=\"bottom:${number(if down { top } else { zero })}%;height:${number(if down { zero - top } else { top - zero })}%\"></i>${month_label(months[i])}<span class=\"tip\"><strong>$month</strong><b>$amount</b></span></button>")
     }
     out.push("</div></div></div>")
     out

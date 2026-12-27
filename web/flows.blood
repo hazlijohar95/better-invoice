@@ -18,7 +18,7 @@ pub struct Flowing {
     /// The line that stands out in the chart, by name. It's the first one while this is none of them.
     pub track: str = ""
     /// Whether the chart has each month by itself, instead of how they add up.
-    pub monthly: bool = false
+    pub monthly: bool = true
 }
 
 /// How many are listed on an overview.
@@ -40,7 +40,7 @@ fn Flowing.push(f: Flowing, mut query: str) {
     if !f.kind.is_empty() { return push_part(mut query, "kind", f.kind) }
     if f.tab != "overview" { push_part(mut query, "show", f.tab) }
     if f.sort != "largest" { push_part(mut query, "sort", f.sort) }
-    if f.monthly { push_part(mut query, "chart", "months") }
+    if !f.monthly { push_part(mut query, "chart", "total") }
     push_part(mut query, "track", f.track)
 }
 
@@ -75,7 +75,7 @@ fn App.read_flow(mut app: App, query: str) {
         sort: known_sort(std.url.query_param(query, "sort") ?? "")
         department: tag_in(std.url.query_param(query, "department") ?? "")
         location: tag_in(std.url.query_param(query, "location") ?? "")
-        monthly: (std.url.query_param(query, "chart") ?? "") == "months"
+        monthly: (std.url.query_param(query, "chart") ?? "") != "total"
         track: std.url.query_param(query, "track") ?? ""
     }
 }
@@ -84,7 +84,7 @@ fn App.on_flow(mut app: App, e: Event) {
     app.flowing.page = 0
     match e.name {
         "flow.sort" => { app.flowing.sort = known_sort(e.value) }
-        "flow.fact" => { app.flowing.fact += 1 }
+        "flow.fact" => { app.flowing.fact = std.num.parse_u64(e.key) ?? 0 }
         "flow.page" => { app.flowing.page = std.num.parse_u64(e.key) ?? 0 }
         "flow.track" => { app.flowing.track = e.key.clone() }
         "flow.chart" => { app.flowing.monthly = e.value == "months" }
@@ -106,7 +106,7 @@ fn App.flow_page(app: App) -> Page {
     let f = app.flowing
     let query = app.period_query()
     let adds = if side.flow is .Earned { "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}<span>Create invoice</span></a>" } else { "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>" }
-    let there: Vec<(str, str)> = [("overview", "Overview"), ("categories", "Categories"), ("parties", side.parties.clone())]
+    let there: Vec<(str, str)> = [("overview", side.title.clone()), ("categories", "Categories"), ("parties", side.parties.clone())]
     if side.path == "/expenses" { there.push(("all", "All expenses")) }
     let (tabs, open): (Vec<(str, str)>, str) = ([], "")
     for (key, name) in there {
@@ -115,7 +115,7 @@ fn App.flow_page(app: App) -> Page {
         tabs.push(("${side.path}$address", name.clone()))
         if key == f.tab { open = name.clone() }
     }
-    let head = if f.kind.is_empty() { tabs_view(side.title, tabs, open) } else { back_link("${side.path}$query", side.title) }
+    let head = if f.kind.is_empty() { app.tabs_view(side.title, tabs, open) } else { back_link("${side.path}$query", side.title) }
     if !app.library.books_settled() { return Page { tabs: head, right: adds, body: "<div class=\"page-body\">${bones("Loading ${std.text.lower(side.title)}…")}</div>" } }
     let whole = app.flow_shown(side)
     if whole.books.currencies.is_empty() {
@@ -153,25 +153,32 @@ fn App.window(app: App, period: str) -> Vec<str> {
 
 fn App.overview_view(app: App, s: Shown, side: FlowSide) -> str {
     let earned = side.flow is .Earned
-    let now = s.books.flows(side.flow, s.currency, s.period)
-    let before = period_before(s.period)
-    let was = if before.is_empty() { invoice.Flows {} } else { s.books.flows(side.flow, s.currency, before) }
+    let (now, was) = (s.books.flows(side.flow, s.currency, s.period), s.before(side.flow))
     let months = app.window(s.period)
     let sums = s.books.flow_by_month(side.flow, s.currency, months)
-    let than = when(!was.total.is_zero(), "<p>${change_sentence(now.total, was.total, s.currency, before)}</p>")
     let bars = month_bars(s.currency, months, sums, s.period, "flow.month", "${side.title} in each month")
-    let out = "<section class=\"panel flow ${if earned { "earned" } else { "spent" }}\" aria-labelledby=\"over-time\"><header><div><h2 id=\"over-time\">${side.title} over time</h2>$than</div><div class=\"total\"><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong><small>${period_text(s.period)}</small></div></header>${if bars.is_empty() { "<p class=\"note quiet-chart\">It takes two months to draw this.</p>" } else { bars }}</section>"
     let facts = flow_facts(s, side, now, was, months, sums, app.today)
-    if !facts.is_empty() { out.push("<section class=\"fact\" aria-label=\"Did you know?\"><span class=\"fact-mark\">${icon("star")}</span><div><strong>Did you know?</strong><p>${facts[app.flowing.fact % facts.len()]}</p></div>${when(facts.len() > 1, icon_button("ghost", "flow.fact", "", "arrow-right", "Another one"))}</section>") }
+    let fact = ""
+    if !facts.is_empty() {
+        let at = app.flowing.fact % facts.len()
+        fact = "<section class=\"fact\" aria-label=\"Did you know?\"><span class=\"fact-mark\">${icon("star")}</span><div><strong>Did you know?</strong><p>${facts[at]}</p></div></section>"
+        if facts.len() > 1 {
+            fact.push("<div class=\"fact-steps\" role=\"group\" aria-label=\"Facts\">")
+            for i in 0..facts.len() { fact.push("<button type=\"button\" data-on=\"flow.fact\" data-key=\"$i\" aria-label=\"Fact ${i + 1} of ${facts.len()}\" aria-pressed=\"${i == at}\"></button>") }
+            fact.push("</div>")
+        }
+    }
+    let out = "<section class=\"panel flow over-time ${if earned { "earned" } else { "spent" }}\" aria-labelledby=\"over-time\"><header><div><h2 id=\"over-time\">${side.title} over time</h2><p>${period_text(s.period)}</p></div><div class=\"total\"><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong><small>${versus(now.total, was.total, period_before(s.period), earned)}</small></div></header>${if bars.is_empty() { "<p class=\"note quiet-chart\">It takes two months to draw this.</p>" } else { bars }}$fact</section>"
     let compares = !was.kinds.is_empty()
     let sort: str = if compares { app.flowing.sort.clone() } else { "largest" }
     let options: Vec<(str, str)> = [o.clone() for o in RANKINGS]
     out.push("<div class=\"ranking\"><h2>Highlights</h2>${when(compares, segments("flow.sort", "Which to list", options, sort))}</div>")
     if now.kinds.is_empty() && !compares { return "$out<p class=\"note\">Nothing in ${period_text(s.period)}. Choose another period above.</p>" }
+    let when_text = "<p>${period_text(s.period)}</p>"
     out.push("<div class=\"thirds\">")
-    out.push("<section class=\"panel\">${ranked(s, side.flow, .Kind, "Top categories", sort, now.kinds, was.kinds, now.total, HIGHLIGHTS)}${see_all("${side.path}${app.tab_query("categories")}")}</section>")
-    out.push("<section class=\"panel\">${ranked(s, side.flow, .Party, "Top ${std.text.lower(side.parties)}", sort, now.parties, was.parties, now.total, HIGHLIGHTS)}${see_all("${side.path}${app.tab_query("parties")}")}</section>")
-    out.push("<section class=\"panel\">${app.top_entries(s, side.flow, HIGHLIGHTS)}</section></div>")
+    out.push("<section class=\"panel\"><header><div><h2><a href=\"${esc("${side.path}${app.tab_query("categories")}")}\">Top categories</a></h2>$when_text</div></header>${highlights(s, side.flow, .Kind, sort, now, was)}</section>")
+    out.push("<section class=\"panel\"><header><div><h2><a href=\"${esc("${side.path}${app.tab_query("parties")}")}\">Top ${std.text.lower(side.parties)}</a></h2>$when_text</div></header>${highlights(s, side.flow, .Party, sort, now, was)}</section>")
+    out.push("<section class=\"panel\"><header><div><h2>Top transactions</h2>$when_text</div></header>${app.top_moves(s, side.flow)}</section></div>")
     out
 }
 
@@ -188,6 +195,17 @@ fn flow_facts(s: Shown, side: FlowSide, now: invoice.Flows, was: invoice.Flows, 
     let out: Vec<str> = []
     let earned = side.flow is .Earned
     let verb: str = if earned { "earned" } else { "spent" }
+    for c in invoice.shifts(now.kinds, was.kinds) {
+        if was.kinds.is_empty() || out.len() == 2 { break }
+        let up = c.by().is_positive()
+        let look: str = if up == earned { "good" } else { "bad" }
+        let period = period_before(s.period)
+        let one = s.books.only(side.flow, .Kind, c.name)
+        let behind: Vec<str> = []
+        for x in invoice.shifts(one.flows(side.flow, s.currency, s.period).parties, one.flows(side.flow, s.currency, period).parties) { if !x.name.is_empty() && x.name != c.name && behind.len() < 2 { behind.push(shift_text(s, side.flow, .Party, x)) } }
+        let why = when(!behind.is_empty(), " Notable changes include ${std.text.join(behind, " and ")}.")
+        out.push("You $verb <b class=\"$look\">${esc(invoice.format_money(s.currency, c.by().abs()))}</b> ${if up { "more" } else { "less" }} ${if earned { "from" } else { "on" }} <span class=\"of\">${mark_of(.Kind, c.name)}${focus_link(side.flow, .Kind, c.name, s.period, s.currency, s.only)}</span> ${period_in(s.period)} compared to ${prior_text(s.period)}.$why")
+    }
     if !now.parties.is_empty() && now.total.is_positive() && now.parties.len() > 1 {
         let part = now.parties[0].amount.to_f64() / now.total.to_f64() * 100.0
         if part >= 1.0 && part <= 100.0 { out.push("${esc(name_or(now.parties[0].name))} is ${number(part.round())}% of what you $verb in ${period_text(s.period)}.") }
@@ -214,7 +232,7 @@ fn flow_facts(s: Shown, side: FlowSide, now: invoice.Flows, was: invoice.Flows, 
 fn App.over_time(app: App, s: Shown, side: FlowSide, by: invoice.Side, months: [str], drawn: [invoice.Track], years: [decimal.Decimal], what: str) -> str {
     let whole = decimal.Decimal.ZERO
     for x in years { whole = whole.saturating_add(x) }
-    let head = "<header><div><h2 id=\"parts\">$what over time</h2><p>${esc(invoice.format_money(s.currency, whole))} in the ${months.len()} months to ${month_text(months[months.len() - 1])}</p></div>${segments("flow.chart", "How to draw it", [("total", "Adding up"), ("months", "By month")], if app.flowing.monthly { "months" } else { "total" })}</header>"
+    let head = "<header><div><h2 id=\"parts\">${side.title} by ${if by is .Kind { "category" } else { std.text.lower(side.party) }}</h2><p>${esc(invoice.format_money(s.currency, whole))} in the ${months.len()} months to ${month_text(months[months.len() - 1])}</p></div>${segments("flow.chart", "How to draw it", [("months", "By month"), ("total", "Adding up")], if app.flowing.monthly { "months" } else { "total" })}</header>"
     if app.flowing.monthly { return "<section class=\"panel\" aria-labelledby=\"parts\">$head${stacked_chart(s.currency, months, drawn, s.period, "flow.month", "$what in each month")}</section>" }
     let count = std.num.min(drawn.len(), PARTS + 1)
     let chosen = drawn[0..count].find_index({ t => t.name == app.flowing.track }) ?? 0
@@ -278,8 +296,9 @@ fn App.tracks_view(app: App, s: Shown, side: FlowSide, by: invoice.Side) -> str 
     for t in all[start..end] {
         let then = decimal.Decimal.ZERO
         for w in was { if invoice.same_party(w.name, t.name) { then = w.amount } }
-        let change: str = if before.is_empty() || then == t.now { "" } else if then.is_zero() { "New" } else { percent_text(t.now, then) }
-        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${focus_link(side.flow, by, t.name, s.period, s.currency, s.only)}</th><td>${spark(t.by_month)}</td><td class=\"number change\">$change</td><td class=\"number\">${statement_amount(s.currency, t.now)}</td><td class=\"number\">${t.count}</td></tr>")
+        let more = decimal.Decimal.cmp(t.now, then) is .Greater
+        let change: str = if before.is_empty() || then == t.now { "" } else if then.is_zero() { "New" } else { change_mark(more, more == (side.flow is .Earned), percent_text(t.now, then).replace("+", "").replace("-", "")) }
+        rows.push("<tr><th scope=\"row\" class=\"marked\">${mark_of(by, t.name)}<span>${focus_link(side.flow, by, t.name, s.period, s.currency, s.only)}</span></th><td>${spark(t.by_month, months)}</td><td class=\"number\">$change</td><td class=\"number\"><b>${esc(invoice.format_money(s.currency, t.now))}</b><small>${plural(t.count, "transaction", "transactions")}</small></td></tr>")
     }
-    "$out<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">${if by is .Kind { "Category" } else { side.party }}</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Change</th><th scope=\"col\" class=\"number\">${period_text(s.period)}</th><th scope=\"col\" class=\"number\">Entries</th></tr></thead><tbody>$rows</tbody></table></div>${pager("flow.page", start, end, all.len())}"
+    "$out<section class=\"panel\" aria-labelledby=\"each\"><header><div><h2 id=\"each\">$what</h2><p>${period_text(s.period)}</p></div></header><div class=\"table-wrap roomy\"><table><thead><tr><th scope=\"col\">${if by is .Kind { "Category" } else { side.party }}</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Change</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${pager("flow.page", start, end, all.len())}</section>"
 }

@@ -66,6 +66,17 @@ fn compact(x: f64) -> str {
     number(x)
 }
 
+/// The same with its currency, as an axis has it: `$$1.2M`.
+fn axis_text(currency: str, x: f64) -> str { esc(invoice.mark_money(currency, compact(x))) }
+
+/// About how much it is, for a sentence: `$$3.6K`.
+fn about_money(currency: str, amount: decimal.Decimal) -> str {
+    let x = amount.abs().to_f64()
+    let unit: f64 = if x >= 1000000.0 { 1000000.0 } else if x >= 1000.0 { 1000.0 } else { 1.0 }
+    let n = x / unit
+    esc(invoice.mark_money(currency, compact((if n >= 10.0 || unit == 1.0 { n.round() } else { (n * 10.0).round() / 10.0 }) * unit)))
+}
+
 /// Billed as columns and collected as a line, on one scale. Each month is a target for the pointer
 /// and the Tab key that shows its exact amounts, which the table underneath repeats.
 fn chart(f: invoice.CurrencyFigures) -> str {
@@ -87,7 +98,7 @@ fn chart(f: invoice.CurrencyFigures) -> str {
     let out = "<div class=\"legend\"><p><i class=\"billed\"></i>Billed <small>by invoice date</small><strong>${esc(invoice.format_money(f.currency, billed))}</strong></p><p><i class=\"collected\"></i>Collected <small>by payment date</small><strong>${esc(invoice.format_money(f.currency, collected))}</strong></p></div><div class=\"chart\" role=\"group\" aria-label=\"Monthly billed and collected amounts\"><div class=\"plot\">"
     let tick = s.low
     while tick <= s.high + s.step / 2.0 {
-        if !quiet || tick == 0.0 { out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>") }
+        if !quiet || tick == 0.0 { out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${axis_text(f.currency, tick)}</span></div>") }
         tick = tick + s.step
     }
     let zero = s.place(0.0)

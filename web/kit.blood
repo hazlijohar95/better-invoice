@@ -116,6 +116,17 @@ fn loading(title: str) -> str { "<div class=\"empty\" role=\"status\">${icon("lo
 /// Short facts about one thing, on one line with room between them. Each is markup.
 fn apart(parts: [str]) -> str { "<span class=\"apart\">${std.text.join(["<span>$p</span>" for p in parts], "")}</span>" }
 
+/// Where something is typed that a list is narrowed to.
+fn find_box(event: str, key: str, name: str, value: str) -> str { "<label class=\"find\">${icon("search")}<input type=\"search\" data-input=\"$event\" data-key=\"$key\" aria-label=\"$name\" placeholder=\"$name…\" value=\"${esc(value)}\"></label>" }
+
+/// The line above a list that has a column beside it, with a button that hides the column.
+fn split_tools(inner: str) -> str { "<div class=\"split-tools\"><button type=\"button\" class=\"button square ghost\" data-fold aria-label=\"Show or hide the column at the side\" title=\"Show or hide the column at the side\">${icon("sidebar-menu")}</button>$inner</div>" }
+
+/// Above the lines of an account: what it is, on a colour of its kind, and what's in it.
+fn account_head(look: str, picture: str, kind: str, name: str, figure: str, detail: str) -> str {
+    "<header class=\"account-head $look\"><span class=\"emblem\">${icon(picture)}</span><div><small>$kind</small><h2 id=\"account\">${esc(name)}</h2></div><div class=\"total\"><strong class=\"number\">$figure</strong><small>$detail</small></div></header>"
+}
+
 /// The line that stays in view under a list: how many there are, and what they come to. Both are markup.
 fn list_foot(count: str, sum: str) -> str { "<footer class=\"list-foot\"><span>$count</span><strong class=\"number\">$sum</strong></footer>" }
 

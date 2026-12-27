@@ -350,6 +350,10 @@ document.addEventListener("click", (e) => {
     commands.remember({ key: "width", value: document.documentElement.classList.toggle("narrow") ? "narrow" : "" })
     return
   }
+  if (e.target.closest("[data-fold]")) {
+    commands.remember({ key: "side", value: document.documentElement.classList.toggle("unsided") ? "hidden" : "" })
+    return
+  }
   if (e.target.matches(".screen") || !e.target.closest(".sidebar")) document.documentElement.classList.remove("sidebar-open")
   // A click on a dialog itself, not on anything in it, is a click on the backdrop.
   if (e.target.matches("dialog[data-modal]")) return send("close")
@@ -659,6 +663,7 @@ addEventListener("beforeunload", (e) => {
   if (unsaved || writing) e.preventDefault()
 })
 
+document.documentElement.classList.toggle("unsided", commands.recall({ key: "side" }) === "hidden")
 document.documentElement.classList.toggle("narrow", commands.recall({ key: "width" }) === "narrow")
 send("start", { key: location.pathname + location.search, value: chosenTheme() })
 if (new URLSearchParams(location.search).get("login") === "failed") {

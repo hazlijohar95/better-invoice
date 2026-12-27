@@ -161,7 +161,7 @@ fn App.on_reports(mut app: App, e: Event) {
 }
 
 /// What a report is worked out from. `how` are its settings, and `part` tells it from the others on the same page, or is "". `only` is the department and location it's of, as in an address.
-struct Shown { how: Reporting, part: str, books: invoice.Books, currency: str, months: Vec<str>, period: str, departments: Vec<str>, locations: Vec<str>, only: str }
+struct Shown { how: Reporting, part: str, books: invoice.Books, currency: str, months: Vec<str>, period: str, departments: Vec<str>, locations: Vec<str>, only: str, tools: str = "" }
 
 /// The same with other books, such as a part of them.
 fn Shown.with(s: Shown, move books: invoice.Books) -> Shown { Shown { how: s.how.clone(), part: s.part.clone(), books: move books, currency: s.currency.clone(), months: s.months.clone(), period: s.period.clone(), departments: s.departments.clone(), locations: s.locations.clone(), only: s.only.clone() } }
@@ -243,8 +243,11 @@ fn Shown.only_text(s: Shown) -> str {
 }
 
 /// One report, without what it's chosen with.
+/// What a statement has in its head, when there is no statement: what's chosen there may be why.
+fn Shown.tools_alone(s: Shown) -> str { when(!s.tools.is_empty(), "<div class=\"dash-controls\">${s.tools}</div>") }
+
 fn App.report_view(app: App, s: Shown) -> str {
-    if s.months.is_empty() { return empty("Nothing in ${esc(s.currency)} for this yet", "Choose “When invoiced” to see what you billed and bought.", "") }
+    if s.months.is_empty() { return "${s.tools_alone()}${empty("Nothing in ${esc(s.currency)} for this yet", "Choose “When invoiced” to see what you billed and bought.", "")}" }
     if invoice.Report.parse(s.how.tab) is .Some(r) { return app.statement_view(s, r) }
     if s.how.focus is .Some(f) { return app.focus_view(s, f) }
     match s.how.tab { "trends" => app.trends_view(s), "items" => app.items_view(s), _ => app.aging_view(s) }
@@ -295,13 +298,13 @@ fn percent_text(now: decimal.Decimal, before: decimal.Decimal) -> str {
 fn App.statement_view(app: App, s: Shown, r: invoice.Report) -> str {
     let t = app.shown_statement(s, r)
     let title = statement_title(r)
-    if t.rows.is_empty() { return empty("Nothing to show", "", "") }
+    if t.rows.is_empty() { return "${s.tools_alone()}${empty("Nothing to show", "", "")}" }
     let n = t.periods.len()
     let moment = r is .Balance
     let split = r is .Profit && s.how.by is .Some(_)
     let totals = n > 1 && !moment
     let head = "<th scope=\"col\"><span class=\"unseen\">Account</span></th>"
-    for p in t.periods { head.push("<th scope=\"col\" class=\"number\">${if split { esc(p) } else { period_head(p) }}</th>") }
+    for p in t.periods { head.push("<th scope=\"col\" class=\"number\">${if split { esc(p) } else { period_short(p) }}</th>") }
     if n > 1 && !split { head.push("<th scope=\"col\" class=\"number\">Change</th>") }
     if totals { head.push("<th scope=\"col\" class=\"number\">Total</th>") }
     let rows = ""
@@ -330,7 +333,7 @@ fn App.statement_view(app: App, s: Shown, r: invoice.Report) -> str {
     let when_text = if moment { "At the end of ${if s.period.is_empty() { "today" } else { day_text(last) }}" } else { period_text(s.period) }
     let how: str = if app.ledger.basis is .Accrual { "Sales and expenses count when invoiced" } else { "Sales and expenses count when paid" }
     let early = when(!s.period.is_empty() && !(std.text.cmp(last, app.today) is .Less), " This period isn't over yet.")
-    "<section class=\"panel statement\" aria-labelledby=\"statement${s.part}\"><header><div><h2 id=\"statement${s.part}\">$title</h2><p>$when_text, in ${esc(s.currency)}. ${when(!s.only.is_empty(), "${esc(s.only_text())} ")}$how.$early</p></div></header><div class=\"table-wrap\"><table><thead><tr>$head</tr></thead><tbody>$rows</tbody></table></div></section>"
+    "<section class=\"panel statement\" aria-labelledby=\"statement${s.part}\"><header><div><h2 id=\"statement${s.part}\">$title</h2><p>$when_text, in ${esc(s.currency)}. ${when(!s.only.is_empty(), "${esc(s.only_text())} ")}$how.$early</p></div>${s.tools}</header><div class=\"table-wrap${when(t.periods.len() < 7, " slim")}\"><table><thead><tr>$head</tr></thead><tbody>$rows</tbody></table></div></section>"
 }
 
 fn App.aging_view(app: App, s: Shown) -> str {

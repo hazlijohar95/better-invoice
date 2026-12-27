@@ -5,11 +5,11 @@ namespace web
 /// How many parts of a month have a colour of their own. The rest is one part.
 const PARTS: u64 = 5
 
-fn grid(s: Scale) -> str {
+fn grid(s: Scale, currency: str) -> str {
     let out = ""
     let tick = s.low
     while tick <= s.high + s.step / 2.0 {
-        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>")
+        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${axis_text(currency, tick)}</span></div>")
         tick = tick + s.step
     }
     out
@@ -29,38 +29,50 @@ fn scale_for(sets: [Vec<decimal.Decimal>]) -> Scale {
 /// How far from the left the middle of month `i` is, in percent.
 fn middle(i: u64, count: u64) -> f64 { (i.to_f64() + 0.5) / count.to_f64() * 100.0 }
 
+/// The name of a month under a chart, with the year below each January.
+fn month_label(month: str) -> str { "<span class=\"month-name\">${month_text(month)[0..3]}${when(month.ends_with("-01"), "<small>${month[0..4]}</small>")}</span>" }
+
 /// A month that can be clicked, or one that's only looked at when `event` is "".
 fn month_target(event: str, month: str, back: f64, chosen: bool, label: str, inner: str) -> str {
     let name = month_text(month)
     let shared = "class=\"month\" style=\"--back:-${number(back)}%\" aria-label=\"$name: $label\""
-    let body = "$inner<span class=\"month-name\">${name[0..3]}</span>"
+    let body = "$inner${month_label(month)}"
     if event.is_empty() { "<div $shared tabindex=\"0\">$body</div>" } else { "<button type=\"button\" $shared data-on=\"$event\" data-key=\"$month\" aria-pressed=\"$chosen\">$body</button>" }
 }
 
-/// What there was at the end of each month. The months after `known` of them are what's expected, and dashed.
-fn line_chart(currency: str, months: [str], sums: [decimal.Decimal], known: u64, period: str, event: str, name: str) -> str {
+/// What there was at the end of each month. The months after `known` of them are what's expected, and hatched. In `steps`
+/// each month is as wide as it's long.
+fn line_chart(currency: str, months: [str], sums: [decimal.Decimal], known: u64, period: str, event: str, name: str, steps: bool) -> str {
     let n = months.len()
     if n < 2 || std.slice.all(sums, { x => x.is_zero() }) { return "<p class=\"note quiet-chart\">Nothing to draw yet.</p>" }
     let s = scale_for([[x for x in sums]])
-    let (line, ahead, targets, dots) = ("", "", "", "")
+    let (line, ahead, targets, dot) = ("", "", "", "")
     let zero = 100.0 - s.place(0.0)
-    let area = "${number(middle(0, n))},${number(zero)} "
+    let half = 50.0 / n.to_f64()
+    // Up to its last month the area is of what's known, and from there of what's expected.
+    let edge = if known == 0 { 0.0 } else if known == n { 100.0 } else { middle(known - 1, n) + (if steps { half } else { 0.0 }) }
+    let (area, hatch) = ("0,${number(zero)} ", "${number(edge)}% ${number(zero)}%")
     for i in 0..n {
-        let (x, y) = (middle(i, n), s.place(sums[i].to_f64()))
-        let point = "${number(x)},${number(100.0 - y)} "
-        if i < known {
-            line.push(point)
-            area.push(point)
+        let (x, y) = (middle(i, n), 100.0 - s.place(sums[i].to_f64()))
+        let (from, to) = (if steps || i == 0 { x - half } else { x }, if steps || i + 1 == n { x + half } else { x })
+        for at in [from, to] {
+            if at == to && from == to && at != from { continue }
+            let point = "${number(at)},${number(y)} "
+            if i < known {
+                line.push(point)
+                area.push(point)
+            } else { ahead.push(point) }
+            if i >= known || i + 1 == known && !steps { hatch.push(",${number(at)}% ${number(y)}%") }
         }
-        if i + 1 >= known { ahead.push(point) }
         let amount = esc(invoice.format_money(currency, sums[i]))
         let on = invoice.in_period("${months[i]}-01", period) && !period.is_empty()
-        if on || i + 1 == known { dots.push("<i class=\"dot\" style=\"left:${number(x)}%;bottom:${number(y)}%\"></i>") }
+        if i + 1 == known && known < n { dot = "<i class=\"dot\" style=\"left:${number(edge)}%;bottom:${number(100.0 - y)}%\"></i>" }
         let expected = i >= known
         targets.push(month_target(if expected { "" } else { event }, months[i], x, on, "$amount${when(expected, ", expected")}", "<span class=\"tip\"><strong>${month_text(months[i])}</strong><b>$amount</b>${when(expected, "<small>If it goes on like this</small>")}</span>"))
     }
-    if known > 0 { area.push("${number(middle(known - 1, n))},${number(zero)}") }
-    "<div class=\"chart area\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polygon points=\"$area\"/><polyline points=\"$line\"/>${when(known < n, "<polyline class=\"ahead\" points=\"$ahead\"/>")}</svg>$dots<div class=\"months\">$targets</div></div></div>"
+    area.push("${number(edge)},${number(zero)}")
+    let expected = when(known < n, "<i class=\"hatch\" style=\"clip-path:polygon($hatch,100% ${number(zero)}%)\"></i>")
+    "<div class=\"chart area${when(steps, " steps")}\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s, currency)}$expected<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polygon points=\"$area\"/>${when(steps, "<polyline points=\"$line\"/><polyline class=\"ahead\" points=\"$ahead\"/>")}</svg>$dot<div class=\"months\">$targets</div></div></div>"
 }
 
 /// Money in above the line and money out below it, with what's left of the two as a line over them.
@@ -80,7 +92,7 @@ fn flow_chart(currency: str, months: [str], into: [decimal.Decimal], out_of: [de
         let inner = "<i class=\"column in\" style=\"bottom:${number(zero)}%;height:${number(up)}%\"></i><i class=\"column down out\" style=\"bottom:${number(zero - down)}%;height:${number(down)}%\"></i><span class=\"tip\"><strong>${month_text(months[i])}</strong><span>In<b>$a</b></span><span>Out<b>$b</b></span><span>Net<b>$c</b></span></span>"
         targets.push(month_target(event, months[i], x, !period.is_empty() && invoice.in_period("${months[i]}-01", period), "$a in, $b out", inner))
     }
-    "<div class=\"chart flows-chart\" role=\"group\" aria-label=\"Money in and out in each month\"><div class=\"plot\">${grid(s)}<div class=\"months\">$targets</div><svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polyline points=\"$line\"/></svg></div></div>"
+    "<div class=\"chart flows-chart\" role=\"group\" aria-label=\"Money in and out in each month\"><div class=\"plot\">${grid(s, currency)}<div class=\"months\">$targets</div><svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polyline points=\"$line\"/></svg></div></div>"
 }
 
 /// The largest of these in each month on top of each other, with the rest as one part. What's below zero in a month
@@ -123,7 +135,7 @@ fn stacked_chart(currency: str, months: [str], tracks: [invoice.Track], period: 
     }
     let legend = ""
     for i in 0..parts.len() { legend.push("<li><i class=\"part-$i\"></i>${esc(name_or(parts[i].0))}</li>") }
-    "<ul class=\"parts\">$legend</ul><div class=\"chart stacked\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<div class=\"months\">$targets</div></div></div>"
+    "<div class=\"chart stacked\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s, currency)}<div class=\"months\">$targets</div></div></div><ul class=\"parts\">$legend</ul>"
 }
 
 /// How far apart the names at the end of the lines are, in percent of the height.
@@ -222,19 +234,25 @@ fn running_chart(currency: str, months: [str], tracks: [invoice.Track], chosen: 
         let inner = "<i class=\"dot${when(last, " last")}\" style=\"left:50%;bottom:${number(s.place(sum.to_f64()))}%\"></i><span class=\"tip\"><strong>${month_text(months[m])}</strong><span>So far<b>$total</b></span><span>This month<b>$here</b></span>$was</span>"
         targets.push(month_target("flow.month", months[m], middle(m, n), !period.is_empty() && invoice.in_period("${months[m]}-01", period), "$total so far, $here this month", inner))
     }
-    "<div class=\"chart running\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><defs><linearGradient id=\"fade\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop/><stop offset=\"1\"/></linearGradient></defs>$lines</svg><div class=\"months\">$targets</div><div class=\"ends\">$names</div></div></div>"
+    "<div class=\"chart running\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s, currency)}<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><defs><linearGradient id=\"fade\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop/><stop offset=\"1\"/></linearGradient></defs>$lines</svg><div class=\"months\">$targets</div><div class=\"ends\">$names</div></div></div>"
 }
 
-/// The first letters of a name in a circle.
-fn monogram(name: str) -> str { "<span class=\"monogram\" aria-hidden=\"true\">${esc(initials(name.replace(" & ", " "), "?"))}</span>" }
+/// The first letters of a name on a colour that this name always has.
+fn monogram(name: str) -> str { "<span class=\"monogram hue-${hue_of(name)}\" aria-hidden=\"true\">${esc(initials(name.replace(" & ", " "), "?"))}</span>" }
+
+fn hue_of(name: str) -> u64 {
+    let sum: u64 = 0
+    for b in std.bytes.of_str(std.text.lower(name)) { sum = (sum * 31 + b.to_u64()) % 9973 }
+    sum % 8
+}
 
 fn name_or(name: str) -> str { if name.is_empty() { "No name" } else { name.clone() } }
 
 /// Twelve small columns, for a row. The table has the amounts, so a screen reader skips it.
-fn spark(sums: [decimal.Decimal]) -> str {
+fn spark(sums: [decimal.Decimal], months: [str]) -> str {
     let high: f64 = 0.0
     for x in sums { high = std.num.max(high, x.to_f64()) }
     let out = "<span class=\"spark\" aria-hidden=\"true\">"
     for x in sums { out.push("<i style=\"height:${if high > 0.0 { number(std.num.max(x.to_f64(), 0.0) / high * 100.0) } else { "0" }}%\"></i>") }
-    "$out</span>"
+    "$out${when(!months.is_empty(), "<small>${period_short(months[0])}</small><small>${period_short(months[months.len() - 1])}</small>")}</span>"
 }

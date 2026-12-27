@@ -355,7 +355,7 @@ test "a category is renamed everywhere, or joined with another" {
     rent.lines[0].category = "Rent"
     let app = bought("/categories", false, [purchase("a", "Acme", "2026-12-01", "100"), rent])
     tell(mut app, "defaults", "", "[]")
-    assert app.view().contains(">Travel</a></th><td>Expense</td><td>Acme</td><td class=\"number\">1</td>") && app.view().contains("<th scope=\"row\">Insurance</th>")
+    assert app.view().contains(">Travel</a></span></th><td>Expense</td><td>Acme</td><td class=\"number\">1</td>") && app.view().contains("<span>Insurance</span></th>")
     tell(mut app, "category", "Travel", "")
     tell(mut app, "category.field", "", "Trips")
     tell(mut app, "confirm", "", "")
@@ -387,9 +387,9 @@ test "expenses show the months next to each other, and what changed since the la
     let rows = [purchase("a", "Acme", "2026-11-01", "100"), purchase("b", "Acme", "2026-10-01", "60"), purchase("c", "New Ltd", "2026-11-01", "5")]
     let app = bought("/expenses?period=2026-11", false, rows)
     let page = app.view()
-    assert page.contains("aria-label=\"November 2026: $105.00\"") && page.contains("aria-label=\"October 2026: $60.00\"") && page.contains("$45.00 more than October 2026 (+75%)")
+    assert page.contains("aria-label=\"November 2026: $105.00\"") && page.contains("aria-label=\"October 2026: $60.00\"") && page.contains("75%</b> vs Oct '26")
     tell(mut app, "go", "/expenses?show=parties&period=2026-11", "")
-    assert app.view().contains("+67%") && app.view().contains(">New</td>")
+    assert app.view().contains("67%") && app.view().contains(">New</td>")
     tell(mut app, "go", "/expenses?period=2026-11&vendor=Acme", "")
     assert app.address() == "/expenses?period=2026-11&show=all&vendor=Acme" && app.view().contains("Expenses from Acme") && !app.view().contains("New Ltd</a>")
     tell(mut app, "flow.month", "2026-10", "")

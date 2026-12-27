@@ -74,9 +74,11 @@ The books have one bank account, whatever number of them there are. So `compare`
 
 The app's state has six parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, `adjustments.blood` the adjustment being written, `bank.blood` the bank file being brought in, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
 
-The sidebar, the dock and where old addresses lead are in `web/places.blood`, and the frame around a screen in `web/shell.blood`. A screen gives a `Page`: its tabs, what's on the left and right of the row above it, and its body. It says nothing about the frame. A new screen needs its address in `core/screens.blood`, a route in `web/app.blood` and, to be in the sidebar and the search, a line in `PLACES`.
+The sidebar, the dock and where old addresses lead are in `web/places.blood`, and the frame around a screen in `web/shell.blood`. A screen gives a `Page`: its tabs, what's on the left and right of the row above it, and its body. What's opened from another screen or set up now and then, such as the checklist, the categories and a figure by itself, stands alone without the sidebar (`App.stands_alone`), and can have a card beside it (`aside`). A screen says nothing else about the frame. A new screen needs its address in `core/screens.blood`, a route in `web/app.blood` and, to be in the sidebar and the search, a line in `PLACES`.
 
 There's one period for every screen, in the address as `period`: a month, a year, a run of months such as `2026-10..2026-12`, or `all` (`core/periods.blood`, `web/periods.blood`). The dashboard's cards are in `web/board.blood`. Which are shown and in what order is kept in the browser, not in the account. A card that's added later shows up at the end for everyone who has moved theirs.
+
+The colours of the app are named once, under "The colours" at the top of `public/app/style.css`: the light theme in `:root`, the dark one in `.dark`. What follows there says what each is used for, so a new palette only changes those two lists. Messages that pop up, the Google button and the pages outside the app keep their own.
 
 What opens beside a list is in `web/peek.blood`, and in the address as `open`. A link to it keeps the address of the whole document, which is where it leads in a new tab. Payments use the form of the dialog in `web/events.blood`, and it's only a dialog when no panel is open for the same document.
 

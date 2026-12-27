@@ -71,6 +71,8 @@ pub struct Buying {
     pub page: u64 = 0
     /// Whether the bills are a list by when they're due, instead of a board.
     pub listed: bool = false
+    /// What the board is narrowed to.
+    pub find: str = ""
     /// The bills that are being marked as paid.
     pub paying: Vec<str> = []
     /// The vendor whose expenses are shown, or "" for all of them.
@@ -491,6 +493,7 @@ fn App.on_purchases(mut app: App, e: Event) {
             app.buying.page = 0
         }
         "purchase.view" => { app.buying.listed = e.value == "list" }
+        "purchase.find" => { app.buying.find = e.value.clone() }
         "purchase.page" => { app.buying.page = std.num.parse_u64(e.key) ?? 0 }
         _ => {}
     }

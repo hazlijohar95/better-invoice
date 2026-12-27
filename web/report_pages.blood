@@ -56,7 +56,7 @@ fn App.statements_page(app: App) -> Page {
         tabs.push((app.report_link("/statements", "show=$key"), name.clone()))
         if key == tab { open = name.clone() }
     }
-    let head = tabs_view("Statements", tabs, open)
+    let head = app.tabs_view("Statements", tabs, open)
     if !app.library.books_settled() { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}${bones("Loading your statements…")}</div>" } }
     let s = app.shown_books(Reporting { tab: tab.clone(), ..app.reporting.clone() })
     if app.no_reports(s) is .Some(none) { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}$none</div>" } }
@@ -64,25 +64,32 @@ fn App.statements_page(app: App) -> Page {
     let items = "${menu_item("reports.export", "", "download", "$open as CSV")}${menu_item("reports.export-all", "", "folder", "All statements as CSV")}${menu_item("reports.print", "", "file", "Print or save as PDF")}"
     let right = "${button("outline", "preset.keep", "", "${icon("star")}<span>Save report</span>")}${menu("statement-files", "", "${icon("download")}<span>Download statements</span>", "Download statements", items)}"
     let analysis = when(tab == "profit" && s.how.by is .None && s.only.is_empty(), "<div class=\"halves\">${app.analysis_view(s, .Spent)}${app.analysis_view(s, .Earned)}</div>")
-    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}$analysis${app.report_tools(s)}${app.report_view(s)}</div>" }
+    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}$analysis${app.report_view(app.with_tools(s))}</div>" }
 }
 
-/// How many periods are side by side, what's split or left out, and when things count: a line above the report.
+/// How many periods are side by side, and under "Options" what's split or left out and when things count. A statement has
+/// it in its head, and the other reports have it above them.
 fn App.report_tools(app: App, s: Shown) -> str {
-    let out = "<div class=\"dash-controls\">"
+    let (out, options) = ("", "")
     if invoice.Report.parse(s.how.tab) is .Some(report) {
         let spans: Vec<(str, str)> = if s.period.is_empty() { [] } else if s.period.len() == 4 { [("1", "1 yr"), ("2", "2 yr"), ("3", "3 yr"), ("12", "Months")] } else if s.period.len() == 7 { [("1", "1 mo"), ("3", "3 mo"), ("6", "6 mo"), ("12", "12 mo")] } else { [("1", "1"), ("2", "2"), ("3", "3")] }
         let chosen: str = if s.how.by is .Some(_) { "" } else if s.period.len() == 4 && s.how.span == 6 || s.period.len() == 16 && s.how.span > 3 { "3" } else { "${s.how.span}" }
         if !spans.is_empty() { out.push(segments("reports.span", "How many periods side by side", spans, chosen)) }
         if report is .Profit && (!s.departments.is_empty() || !s.locations.is_empty()) {
-            out.push(picker("reports.by", "", "Split by", "${option("", "Not split", s.how.by_name())}${when(!s.departments.is_empty(), option("department", "By department", s.how.by_name()))}${when(!s.locations.is_empty(), option("location", "By location", s.how.by_name()))}"))
+            options.push(picker("reports.by", "", "Split by", "${option("", "Not split", s.how.by_name())}${when(!s.departments.is_empty(), option("department", "By department", s.how.by_name()))}${when(!s.locations.is_empty(), option("location", "By location", s.how.by_name()))}"))
         }
+        out.push(icon_button("outline", "reports.fold-all", "", if s.how.folded.is_empty() { "minimize" } else { "maximize" }, if s.how.folded.is_empty() { "Fold every section" } else { "Unfold every section" }))
     }
-    if s.how.splits() { out.push("${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}") }
-    out.push("<span></span>")
-    if !s.how.goes_by_invoice() { out.push(app.basis_choice()) }
-    if invoice.Report.parse(s.how.tab) is .Some(_) { out.push(icon_button("ghost", "reports.fold-all", "", if s.how.folded.is_empty() { "minimize" } else { "maximize" }, if s.how.folded.is_empty() { "Fold every section" } else { "Unfold every section" })) }
-    "$out</div>"
+    if s.how.splits() { options.push("${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}") }
+    if !s.how.goes_by_invoice() { options.push("<p>Sales and expenses count</p>${app.basis_choice()}") }
+    if !options.is_empty() { out.push("<button type=\"button\" class=\"button outline\" popovertarget=\"report-options\">${icon("settings")}<span>Options</span></button><div popover id=\"report-options\" class=\"menu options\">$options</div>") }
+    when(!out.is_empty(), "<div class=\"report-tools\">$out</div>")
+}
+
+fn App.with_tools(app: App, s: Shown) -> Shown {
+    let out = s.with(s.books.clone())
+    out.tools = app.report_tools(s)
+    out
 }
 
 fn App.reports_page(app: App) -> Page {
@@ -105,7 +112,7 @@ fn App.reports_page(app: App) -> Page {
         return Page { tabs: head, body: "<div class=\"page-body reports\">$none</div>" }
     }
     let right = "${button("outline", "reports.print", "", "${icon("file")}<span>Print</span>")}${button("outline", "preset.keep", "", "${icon("star")}<span>Save report</span>")}${when(s.how.tab != "trends", button("", "reports.export", "", "${icon("download")}<span>Export CSV</span>"))}"
-    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}${app.report_tools(s)}${app.report_view(s)}</div>" }
+    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}<div class=\"dash-controls\">${app.report_tools(s)}</div>${app.report_view(s)}</div>" }
 }
 
 /// The ones that can be run: those to start from, and a profit and loss for each way it can be split.
@@ -123,7 +130,7 @@ fn App.run_menu(app: App, s: Shown) -> str {
 }
 
 fn report_card(address: str, picture: str, name: str, text: str, about: str) -> str {
-    "<a class=\"report-card\" href=\"${esc(address)}\"><span class=\"report-mark\">${icon(picture)}</span><strong>${esc(name)}</strong><p>${esc(text)}</p><small>${esc(about)}</small></a>"
+    "<a class=\"report-card hue-${hue_of(name)}\" href=\"${esc(address)}\"><span class=\"report-name\"><strong>${esc(name)}</strong><small>${esc(about)}</small></span>${icon(picture)}<p>${esc(text)}</p><span class=\"button\">${icon("plus")}Run report</span></a>"
 }
 
 fn App.reports_list(app: App, s: Shown) -> str {

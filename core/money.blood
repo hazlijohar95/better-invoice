@@ -269,12 +269,18 @@ pub fn format_price(code: str, price: decimal.Decimal) -> str {
 
 fn written(code: str, amount: decimal.Decimal, decimals: u8) -> str {
     let p = parts_of(amount, decimals)
+    marked(code, p.negative, joined(p, style_of(code)))
+}
+
+/// A number that's written already, such as `1.2M` or `-20K`, with its currency: `$$1.2M`.
+pub fn mark_money(code: str, number: str) -> str { if number.starts_with("-") { marked(code, true, number[1..]) } else { marked(code, false, number) } }
+
+fn marked(code: str, negative: bool, number: str) -> str {
     let style = style_of(code)
-    let number = joined(p, style)
-    let minus: str = if p.negative { style.minus.clone() } else { "" }
+    let minus: str = if negative { style.minus.clone() } else { "" }
     let prefix: str = if Currency.find(code) is .Some(c) { c.prefix.clone() } else { code.clone() }
     if style.after { return "$minus$number\u{a0}$prefix" }
-    if code == "CHF" { return if p.negative { "CHF-$number" } else { "CHF\u{a0}$number" } }
+    if code == "CHF" { return if negative { "CHF-$number" } else { "CHF\u{a0}$number" } }
     // A name needs a space before the digits; a symbol doesn't.
     let last = if prefix.is_empty() { ' ' } else { prefix.byte(prefix.len() - 1) }
     let gap: str = if std.text.is_ascii_alpha(last) { "\u{a0}" } else { "" }

@@ -94,7 +94,7 @@ fn App.bank_page(app: App) -> Page {
         let open: u64 = 0
         for l in lines { if r.ties[l.statement][l.row] is .Nothing { open += 1 } }
         let balance = if !lines.is_empty() && lines[0].balance is .Some(x) { esc(invoice.format_money(currency, x)) } else { "" }
-        list.push("<button type=\"button\" class=\"list-row\" data-on=\"bank.account\" data-key=\"${esc(a.name)}\" aria-pressed=\"${a.name == chosen}\"><span>${esc(a.name)}<small>${plural(lines.len(), "line", "lines")}${when(open > 0, ", $open to sort out")}</small></span><b class=\"number\">$balance</b></button>")
+        list.push("<button type=\"button\" class=\"list-row tile-row\" data-on=\"bank.account\" data-key=\"${esc(a.name)}\" aria-pressed=\"${a.name == chosen}\">${icon("bank")}<span>${esc(a.name)}<small class=\"number\">$balance</small></span>${if open > 0 { "<b class=\"count\" title=\"$open to sort out\">$open</b>" } else { "<small>${lines.len()}</small>" }}</button>")
     }
     let lines = account_lines(statements, chosen)
     let total = lines.len()
@@ -110,12 +110,12 @@ fn App.bank_page(app: App) -> Page {
             .Entry(i) => app.line_facts(r.movements[i])
             .Between(t, _) => ("Transfer", esc(statements[t].account))
         }
-        rows.push("<tr><td>${day_text(l.day)}</td><th scope=\"row\" class=\"opens\" dir=\"auto\">${app.peek_link("line/${place_in(statements[at.statement]).key()}/${at.row}", "/reconciliations", if l.text.is_empty() { "No description" } else { esc(l.text) })}</th><td>$source</td><td>$category</td><td class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(currency, l.amount))}</td><td class=\"number\">${if at.balance is .Some(x) { statement_amount(currency, x) } else { "" }}</td></tr>")
+        rows.push("<tr><td>${day_text(l.day)}</td><th scope=\"row\" class=\"opens marked\" dir=\"auto\">${monogram(l.text)}<span>${app.peek_link("line/${place_in(statements[at.statement]).key()}/${at.row}", "/reconciliations", if l.text.is_empty() { "No description" } else { esc(l.text) })}</span></th><td>$source</td><td>$category</td><td class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(currency, l.amount))}</td><td class=\"number\">${if at.balance is .Some(x) { statement_amount(currency, x) } else { "" }}</td></tr>")
     }
-    let table = if rows.is_empty() { "<p class=\"note\">No line matches “${esc(app.banking.text)}”.</p>" } else { "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Category</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("bank.page", start, end, lines.len())}" }
-    let head = "<header><div><h2 id=\"account\">${esc(chosen)}</h2><p>${plural(total, "line", "lines")}</p></div>${if balance is .Some(x) { "<div class=\"total\"><strong class=\"number\">${esc(invoice.format_money(currency, x))}</strong><small>Balance by the bank</small></div>" } else { "" }}</header>"
-    let find = "<div class=\"dash-controls\"><input type=\"search\" data-input=\"bank.text\" aria-label=\"Find a line\" placeholder=\"Find a line\" value=\"${esc(app.banking.text)}\"></div>"
-    Page { left: currency_picker(app.bank_currencies(), currency), right: "<a class=\"button outline\" href=\"/reconciliations\">${icon("tick")}<span>Reconcile</span></a>${bank_file_button("Add statement", "")}", body: "<div class=\"page-body bank\">${app.bank_notes()}<div class=\"split\"><nav class=\"split-list\" aria-label=\"Accounts\"><h3>Accounts</h3>$list</nav><div class=\"split-main\">$find<section class=\"panel\" aria-labelledby=\"account\">$head$table</section></div></div></div>" }
+    let table = if rows.is_empty() { "<p class=\"note\">No line matches “${esc(app.banking.text)}”.</p>" } else { "<div class=\"table-wrap roomy\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Category</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("bank.page", start, end, lines.len())}" }
+    let head = account_head("assets", "bank", "Bank account", chosen, if balance is .Some(x) { esc(invoice.format_money(currency, x)) } else { "" }, plural(total, "line", "lines"))
+    let find = split_tools(find_box("bank.text", "", "Filter ${plural(total, "line", "lines")}", app.banking.text))
+    Page { left: currency_picker(app.bank_currencies(), currency), right: "<a class=\"button outline\" href=\"/reconciliations\">${icon("tick")}<span>Reconcile</span></a>${bank_file_button("Add statement", "")}", body: "<div class=\"page-body bank\">${app.bank_notes()}<div class=\"split\"><nav class=\"split-list\" aria-label=\"Accounts\"><h3>${icon("bank")}Bank accounts</h3>$list</nav><div class=\"split-main\">$find<section class=\"panel\" aria-labelledby=\"account\">$head$table</section></div></div></div>" }
 }
 
 /// What a line was for: the document it pays, and the accounts on the other side of it.
@@ -166,13 +166,14 @@ fn App.timeline_view(app: App, r: invoice.Reconciled, statements: [view invoice.
             let inside = !(std.text.cmp(m, a.from[0..7]) is .Less) && !(std.text.cmp(m, a.day[0..7]) is .Greater)
             let (look, say): (str, str) = if left > 0 { ("open", "$left to sort out") } else if lines > 0 { ("done", "Every line is in your books") } else if inside { ("quiet", "No lines") } else { ("none", "No statement") }
             match look { "open" => { open += 1 }, "done" => { done += 1 }, "none" => { none += 1 }, _ => {} }
-            dots.push("<li class=\"$look\" title=\"${month_text(m)}: $say\"><i></i><small aria-hidden=\"true\">${month_text(m)[0..1]}</small><span class=\"unseen\">${month_text(m)}: $say</span></li>")
+            dots.push("<li class=\"$look\" title=\"${month_text(m)}: $say\"><small aria-hidden=\"true\">${if m.ends_with("-01") { period_short(m) } else { month_text(m)[0..3].clone() }}</small><i></i><span class=\"unseen\">${month_text(m)}: $say</span></li>")
         }
-        rows.push("<div class=\"timeline\"><div><strong>${esc(a.name)}</strong><small>${day_text(a.from)} to ${day_text(a.day)}</small></div><ol>$dots</ol></div>")
+        let until: str = a.day[0..7].clone()
+        rows.push("<section class=\"panel timeline\" aria-label=\"${esc(a.name)}\"><div class=\"account-head assets\"><span class=\"emblem\">${icon("bank")}</span><div><small>Bank account</small><strong>${esc(a.name)}</strong></div></div><ol>$dots</ol><div class=\"covered\"><span>${month_text(until)}</span>${bank_file_button("Add statement", "outline xs")}</div></section>")
     }
     let total = done + open + none
-    let cards = [("Without a statement", none), ("To sort out", open), ("Matched", done)]
-    let out = "<dl class=\"cards\">"
-    for (name, n) in cards { out.push("<div class=\"card\"><dt>$name</dt><dd class=\"figure\">$n<small> of $total</small></dd><dd>${if n == 1 { "month" } else { "months" }}, over the last $TIMELINE</dd></div>") }
-    "$out</dl><section class=\"panel\" aria-labelledby=\"accounts\"><header><h2 id=\"accounts\">Accounts</h2></header>$rows</section>"
+    let cards = [("Without a statement", none, "clock"), ("To sort out", open, "signature"), ("Matched", done, "tick")]
+    let out = "<dl class=\"tallies\">"
+    for (name, n, picture) in cards { out.push("<div class=\"tally\">${icon(picture)}<dd>$n<small> / $total</small></dd><dt>$name</dt><small>${if n == 1 { "month" } else { "months" }}, over the last $TIMELINE</small></div>") }
+    "$out</dl>$rows"
 }

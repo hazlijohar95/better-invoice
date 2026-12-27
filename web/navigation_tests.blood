@@ -5,6 +5,11 @@ test "the sidebar has every place once, and marks the open one with its group" {
     for (group, path, _, name) in PLACES {
         let app = reporting(path)
         let page = app.view()
+        // One that stands by itself has the way back instead.
+        if app.stands_alone() {
+            assert !page.contains("rail-item") && page.contains("Back to dashboard") && app.path() == path
+            continue
+        }
         assert page.split("class=\"rail-item\" href=\"$path\"").len() == 2 && page.contains("href=\"$path\" title=\"${esc(name)}\" aria-current=\"page\"")
         assert page.split("<details").len() > 1 && page.split("-on\" open>").len() == if group.is_empty() || group == "foot" { 1 } else { 2 }
         assert app.path() == path
@@ -28,7 +33,7 @@ test "the period goes along from screen to screen, and moves by its own length" 
     tell(mut app, "go", "/revenue", "")
     assert app.period_open() == "2026-11" && app.view().contains("$$900.00")
     tell(mut app, "go", "/statements", "")
-    assert app.view().contains("<span>November 2026</span>")
+    assert app.view().contains("<b>November</b> 2026")
     // A range is typed as two months, in either order.
     tell(mut app, "period.from", "", "2026-12")
     assert app.period_open() == "2026-12"
@@ -40,15 +45,15 @@ test "the period goes along from screen to screen, and moves by its own length" 
     assert app.period_open() == "2026"
     // What isn't one is left alone.
     tell(mut app, "go", "/dashboard?period=%3Cb%3E", "")
-    assert !app.view().contains("<b>\"") && app.view().contains("December 2026")
+    assert !app.view().contains("<b>\"") && app.view().contains("<b>December</b> 2026")
 }
 
 test "the dashboard's cards say what the period came to" {
     let app = reporting("/dashboard?period=2026-12")
     let page = app.view()
     // 1,100 earned, none of the costs of December are of what was sold, and 50 went out.
-    assert page.contains("Revenue rose 22% to <b>$$1,100.00</b>, $$200.00 more than November 2026.") && page.contains("Expenses rose 150% to <b>$$50.00</b>")
-    assert page.contains("Lumen</a> came to $$700.00, with nothing in November 2026") && page.contains("isn't over, so this may still change")
+    assert page.contains("You earned") && page.contains("22%") && page.contains("$$200</b>)") && page.contains("You spent") && page.contains("150%") && page.contains("compared to the prior month")
+    assert page.contains("$$700.00</b> increase with") && page.contains("Lumen</a>") && page.contains("isn't over yet, so this may still change")
     tell(mut app, "period", "2026-11", "")
     // 900 less the 100 that the goods cost.
     assert app.view().contains("$$800.00") && !app.view().contains("isn't over")
@@ -109,7 +114,7 @@ test "products and discounts say what they came to" {
 test "a department has a line with what it earned and spent" {
     let app = departments("/departments?period=2026-12")
     let page = app.view()
-    assert page.contains(">Design</a></th><td class=\"number\">400.00</td><td class=\"number\">30.00</td><td class=\"number\">370.00</td>") && page.contains(">No department</a>")
+    assert page.contains(">Design</a></span></th><td class=\"number\">400.00</td><td class=\"number\">30.00</td><td class=\"number\">370.00</td>") && page.contains(">No department</a>")
     tell(mut app, "go", "/locations", "")
     assert app.view().contains("No locations yet")
 }
@@ -122,7 +127,7 @@ test "the bank shows each account's lines, and the balance only where the bank g
     let page = app.view()
     assert page.contains("$$90.00") && page.contains("<td class=\"number\">89.00</td>") && page.contains("&lt;b&gt;Other") && !page.contains("<b>Other")
     tell(mut app, "go", "/reconciliations", "")
-    assert app.view().contains("class=\"timeline\"") && app.view().contains("November 2026")
+    assert app.view().contains("class=\"panel timeline\"") && app.view().contains("November 2026")
 }
 
 test "the bank is shown for an account or a currency that there isn't" {

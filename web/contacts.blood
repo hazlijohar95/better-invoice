@@ -99,6 +99,8 @@ fn letter_of(name: str) -> str {
     if first >= 65 && first <= 90 { up[0..1].clone() } else { "#" }
 }
 
+const LETTERS: str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
 fn App.contacts_page(app: App) -> Page {
     let right = new_contact_links()
     if !app.library.books_settled() { return Page { right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your contacts…")}</div>" } }
@@ -120,21 +122,27 @@ fn App.contacts_page(app: App) -> Page {
         let (a, c) = (letter_of(x.name), letter_of(y.name))
         if a == c { std.text.cmp(std.text.lower(x.name), std.text.lower(y.name)) } else { std.text.cmp(a, c) }
     }
-    let (rows, letters, letter) = ("", "", "")
+    let (rows, letter): (str, str) = ("", "")
+    let there: Vec<str> = []
     for c in all {
         let first = letter_of(c.name)
         if first != letter {
             letter = first
-            letters.push("<a href=\"#letter-${if letter == "#" { "other" } else { letter }}\">$letter</a>")
-            rows.push("<tr class=\"letter\" id=\"letter-${if letter == "#" { "other" } else { letter }}\"><th colspan=\"5\" scope=\"rowgroup\">$letter</th></tr>")
+            there.push(letter.clone())
+            rows.push("<tr class=\"letter\" id=\"letter-${if letter == "#" { "other" } else { letter }}\"><th colspan=\"4\" scope=\"rowgroup\">$letter</th></tr>")
         }
-        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${focus_link(if c.vendor { .Spent } else { .Earned }, .Party, c.name, "", currency, "")}</th><td>${badge("plain", if c.vendor { "Vendor" } else { "Customer" })}</td><td>${day_text(c.last)}</td><td class=\"number\">${esc(invoice.format_money(currency, c.year))}</td><td class=\"number\">${statement_amount(currency, c.owed)}</td></tr>")
+        rows.push("<tr><th scope=\"row\" class=\"marked\">${monogram(c.name)}<span>${focus_link(if c.vendor { .Spent } else { .Earned }, .Party, c.name, "", currency, "")}${badge("plain", if c.vendor { "Vendor" } else { "Customer" })}</span></th><td><span class=\"when\">${icon("clock")}${day_text(c.last)}</span></td><td class=\"number\">${esc(invoice.format_money(currency, c.year))}</td><td class=\"number\">${statement_amount(currency, c.owed)}</td></tr>")
     }
     let sum = received.to_f64() + paid.to_f64()
     let part = if sum > 0.0 { std.num.min(std.num.max(received.to_f64() / sum * 100.0, 0.0), 100.0) } else { 50.0 }
-    let cards = "<section class=\"panel\"><h2>Total activity</h2><p class=\"note\">Last 12 months</p><div class=\"both\" aria-hidden=\"true\"><i class=\"in\" style=\"width:${number(part)}%\"></i><i class=\"out\"></i></div><dl class=\"facts\"><div><dt><i class=\"in\"></i>Billed</dt><dd class=\"number\">${esc(invoice.format_money(currency, received))}</dd></div><div><dt><i class=\"out\"></i>Bought</dt><dd class=\"number\">${esc(invoice.format_money(currency, paid))}</dd></div></dl></section><section class=\"panel\"><h2>Total contacts</h2><p class=\"figure\">${customers + sellers}</p><dl class=\"facts\"><div><dt><a href=\"/customers\">Customers</a></dt><dd>$customers</dd></div><div><dt><a href=\"/vendors\">Vendors</a></dt><dd>$sellers</dd></div></dl></section>"
-    let table = if all.is_empty() { empty("Nobody matches “${esc(app.contacts.text)}”", "", "") } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th><th scope=\"col\">Last activity</th><th scope=\"col\" class=\"number\">12 months</th><th scope=\"col\" class=\"number\">Open</th></tr></thead><tbody>$rows</tbody></table></div>" }
-    Page { left: "<nav class=\"letters\" aria-label=\"Letters\">$letters</nav>${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"dash-controls\"><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\"></div>$table<p class=\"note\">Amounts are without tax that you pass on or claim back. Open is what they owe you, or what you owe a vendor.</p></div></div></div>" }
+    let cards = "<section class=\"panel\"><h2>Total activity</h2><p class=\"note\">Last 12 months</p><div class=\"both\" aria-hidden=\"true\"><i class=\"in\" style=\"width:${number(part)}%\"></i><i class=\"out\"></i></div><dl class=\"facts\"><div><dt><i class=\"in\"></i>Billed</dt><dd class=\"number\">${esc(invoice.format_money(currency, received))}</dd></div><div><dt><i class=\"out\"></i>Bought</dt><dd class=\"number\">${esc(invoice.format_money(currency, paid))}</dd></div></dl></section><section class=\"panel\"><h2>Total contacts</h2><p class=\"figure\">${icon("users")}${customers + sellers}</p><dl class=\"facts\"><div><dt><a href=\"/customers\">Customers</a></dt><dd>$customers</dd></div><div><dt><a href=\"/vendors\">Vendors</a></dt><dd>$sellers</dd></div></dl></section>"
+    let table = if all.is_empty() { empty("Nobody matches “${esc(app.contacts.text)}”", "", "") } else { "<div class=\"table-wrap roomy\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last activity</th><th scope=\"col\" class=\"number\">12 months</th><th scope=\"col\" class=\"number\">Open</th></tr></thead><tbody>$rows</tbody></table></div>" }
+    let letters = ""
+    for i in 0..LETTERS.len() {
+        let each = LETTERS[i..i + 1]
+        letters.push(if there.contains(each) { "<a href=\"#letter-${if each == "#" { "other" } else { each }}\">$each</a>" } else { "<span aria-hidden=\"true\">$each</span>" })
+    }
+    Page { left: "<nav class=\"letters\" aria-label=\"Letters\">$letters</nav>${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\">${split_tools(find_box("contacts.text", "", "Find a name", app.contacts.text))}$table<p class=\"note\">Amounts are without tax that you pass on or claim back. Open is what they owe you, or what you owe a vendor.</p></div></div></div>" }
 }
 
 /// How many of these had anything to do with a flow in a period.
@@ -182,14 +190,14 @@ fn App.party_page(app: App) -> Page {
         let open = app.contacts.open == t.name && !t.name.is_empty()
         let kinds = b.only(flow, .Party, t.name).flows(flow, currency, period).kinds
         let what: str = if kinds.is_empty() { "" } else { "${esc(kinds[0].name)}${when(kinds.len() > 1, " and ${kinds.len() - 1} more")}" }
-        rows.push("<tr${when(open, " class=\"on\"")}><th scope=\"row\" class=\"invoice-name\"><button type=\"button\" class=\"unfold\" data-on=\"contacts.open\" data-key=\"${esc(t.name)}\" aria-expanded=\"$open\" aria-label=\"More about ${esc(name_or(t.name))}\">${icon("chevron-right")}</button>${focus_link(flow, .Party, t.name, period, currency, "")}</th><td>$what</td><td>${spark(t.by_month)}</td><td class=\"number\">${esc(invoice.format_money(currency, t.now))}<small>${plural(t.count, "entry", "entries")}</small></td></tr>")
+        rows.push("<tr${when(open, " class=\"on\"")}><th scope=\"row\" class=\"marked\"><button type=\"button\" class=\"unfold\" data-on=\"contacts.open\" data-key=\"${esc(t.name)}\" aria-expanded=\"$open\" aria-label=\"More about ${esc(name_or(t.name))}\">${icon("chevron-right")}</button>${monogram(t.name)}<span>${focus_link(flow, .Party, t.name, period, currency, "")}</span></th><td><span class=\"when\">${icon("tag")}$what</span></td><td>${spark(t.by_month, window)}</td><td class=\"number\"><b>${esc(invoice.format_money(currency, t.now))}</b><small>${plural(t.count, "entry", "entries")}</small></td></tr>")
         if !open { continue }
         let list = ""
         for k in kinds { list.push("<div><dt>${focus_link(flow, .Kind, k.name, period, currency, "")}</dt><dd class=\"number\">${esc(invoice.format_money(currency, k.amount))}</dd></div>") }
         rows.push("<tr class=\"more-row\"><td colspan=\"4\"><div><dl class=\"facts\">$list</dl><dl class=\"facts\"><div><dt>First seen</dt><dd>${day_text(c.first)}</dd></div><div><dt>Last activity</dt><dd>${day_text(c.last)}</dd></div><div><dt>${if vendors { "You owe" } else { "Owes you" }}</dt><dd class=\"number\">${esc(invoice.format_money(currency, c.owed))}</dd></div><div><dt>All time</dt><dd class=\"number\">${esc(invoice.format_money(currency, c.all))}</dd></div></dl></div></td></tr>")
     }
-    let table = if rows.is_empty() { empty(if words.is_empty() { "Nobody in ${period_text(period)}" } else { "Nobody matches “${esc(app.contacts.text)}”" }, "", "") } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Category</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, tracks.len())}" }
-    Page { left: "${period_chips(counts, period, "active")}${unit_picker(period)}${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"dash-controls\"><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\"></div>$table<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div></div></div>" }
+    let table = if rows.is_empty() { empty(if words.is_empty() { "Nobody in ${period_text(period)}" } else { "Nobody matches “${esc(app.contacts.text)}”" }, "", "") } else { "<div class=\"table-wrap roomy\"><table><thead><tr><th scope=\"col\">${if vendors { "Vendor" } else { "Customer" }}</th><th scope=\"col\">Category</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, tracks.len())}" }
+    Page { left: "${app.period_rail(counts, period, "active")}${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\">${split_tools(find_box("contacts.text", "", "Find a name", app.contacts.text))}$table<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div></div></div>" }
 }
 
 /// How many days after its date something was paid, on average over those that are paid, or none without two of them.
@@ -240,15 +248,14 @@ fn App.about_party(app: App, s: Shown, vendors: bool) -> str {
 fn App.party_cards(app: App, b: invoice.Books, tracks: [invoice.Track], known: [Contact], currency: str, period: str, vendors: bool) -> str {
     let what: str = if vendors { "vendors" } else { "customers" }
     let flow: invoice.Flow = if vendors { .Spent } else { .Earned }
-    let (fresh, total) = (0u64, decimal.Decimal.ZERO)
+    let fresh: u64 = 0
     for t in tracks {
-        total = total.saturating_add(t.now)
         if known.find_index({ k => invoice.same_party(k.name, t.name) }) is .Some(i) && invoice.in_period(known[i].first, period) { fresh += 1 }
     }
-    let out = "<section class=\"panel\"><dl class=\"facts large\"><div><dt>New $what</dt><dd>$fresh</dd></div><div><dt>Active $what</dt><dd>${tracks.len()}</dd></div></dl></section>"
+    let out = "<section class=\"panel\"><h2>New $what</h2><p class=\"figure\">${icon("star")}$fresh</p><p class=\"note\">First seen ${period_in(period)}</p></section><section class=\"panel\"><h2>Active $what</h2><p class=\"figure\">${icon(if vendors { "store" } else { "user" })}${tracks.len()}</p><p class=\"note\">${if period.is_empty() { "Of all time" } else { "In ${period_text(period)}" }}</p></section>"
     let top = [invoice.Share { name: t.name.clone(), amount: t.now } for t in tracks[0..std.num.min(tracks.len(), HIGHLIGHTS)]]
     let s = Shown { how: Reporting {}, part: "", books: invoice.Books.new(), currency: currency.clone(), months: [], period: period.clone(), departments: [], locations: [], only: "" }
-    if !top.is_empty() { out.push("<section class=\"panel\">${linked_shares(s, flow, .Party, "Top $HIGHLIGHTS $what", top, total)}</section>") }
+    if !top.is_empty() { out.push("<section class=\"panel\"><h2>Top $what</h2>${short_tops(s, flow, .Party, top)}</section>") }
     let a = b.aging(if vendors { .Payable } else { .Receivable }, currency, "", app.today, invoice.due_days(app.library.records(), app.library.purchases.all()))
     if !a.parties.is_empty() {
         let rows = ""
@@ -256,6 +263,6 @@ fn App.party_cards(app: App, b: invoice.Books, tracks: [invoice.Track], known: [
         out.push("<section class=\"panel\"><h2><a href=\"/statements?show=${if vendors { "owing" } else { "owed" }}&amp;period=all&amp;currency=${esc(currency)}\">${if vendors { "Bills outstanding" } else { "Invoices outstanding" }}</a></h2><p class=\"figure\">${esc(invoice.format_money(currency, a.total))}</p><dl class=\"facts\">$rows</dl></section>")
     }
     let kinds = b.flows(flow, currency, period)
-    if !kinds.kinds.is_empty() { out.push("<section class=\"panel\">${linked_shares(s, flow, .Kind, if vendors { "Spend by category" } else { "Revenue by category" }, kinds.kinds[0..std.num.min(kinds.kinds.len(), HIGHLIGHTS)], kinds.total)}</section>") }
+    if !kinds.kinds.is_empty() { out.push("<section class=\"panel\"><h2>${if vendors { "Spend by category" } else { "Revenue by category" }}</h2>${share_bar(kinds.kinds, kinds.total)}${short_tops(s, flow, .Kind, kinds.kinds[0..std.num.min(kinds.kinds.len(), HIGHLIGHTS)])}</section>") }
     out
 }

@@ -56,18 +56,18 @@ test "an expense and a line of the bank open beside their lists" {
 
 test "one line stands out in the chart, next to its year before" {
     let rows = [purchase("a", "Acme", "2026-11-01", "100"), purchase("b", "Acme", "2025-10-01", "40"), purchase("c", "New Ltd", "2026-11-01", "5")]
-    let app = bought("/expenses?show=parties&period=2026-11", false, rows)
+    let app = bought("/expenses?show=parties&period=2026-11&chart=total", false, rows)
     assert app.view().contains("class=\"chart running\"")
     assert app.view().contains("class=\"before\"")
     assert app.view().contains("data-key=\"Acme\" aria-pressed=\"true\"")
     assert app.view().contains("$$105.00 in the 12 months to December 2026")
     tell(mut app, "flow.track", "New Ltd", "")
     // Nothing went there a year before, so there's no line for it.
-    assert app.address() == "/expenses?period=2026-11&show=parties&track=New+Ltd" && app.view().contains("data-key=\"New Ltd\" aria-pressed=\"true\"") && !app.view().contains("class=\"before\"")
+    assert app.address() == "/expenses?period=2026-11&show=parties&chart=total&track=New+Ltd" && app.view().contains("data-key=\"New Ltd\" aria-pressed=\"true\"") && !app.view().contains("class=\"before\"")
     tell(mut app, "flow.chart", "", "months")
-    assert app.address().contains("chart=months") && !app.view().contains("chart running")
+    assert !app.address().contains("chart=") && !app.view().contains("chart running")
     // A name that isn't there leaves the first one standing out.
-    tell(mut app, "go", "/expenses?show=parties&period=2026-11&track=Nobody", "")
+    tell(mut app, "go", "/expenses?show=parties&period=2026-11&track=Nobody&chart=total", "")
     assert app.view().contains("data-key=\"Acme\" aria-pressed=\"true\"")
 }
 

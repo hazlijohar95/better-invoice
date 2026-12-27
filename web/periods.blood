@@ -31,6 +31,18 @@ fn period_text(period: str) -> str {
     if e.from[0..4] == e.to[0..4] { "${MONTHS[a][0..3]} to ${MONTHS[b][0..3]} ${e.to[0..4]}" } else { "${MONTHS[a][0..3]} ${e.from[0..4]} to ${MONTHS[b][0..3]} ${e.to[0..4]}" }
 }
 
+/// The same with what it is in bold: **December** 2026.
+fn period_name(period: str) -> str { if period.len() == 7 && month_number(period) is .Some(m) { "<b>${MONTHS[m]}</b> ${period[0..4]}" } else { "<b>${period_text(period)}</b>" } }
+
+/// The same as short as it goes: `Dec '26`.
+fn period_short(period: str) -> str { if period.len() == 7 && month_number(period) is .Some(m) { "${MONTHS[m][0..3]} '${period[2..4]}" } else { period_text(period) } }
+
+/// When something was, in a sentence: `in December`, `in 2026` or `in all`.
+fn period_in(period: str) -> str { if period.is_empty() { "in all" } else if period.len() == 7 && month_number(period) is .Some(m) { "in ${MONTHS[m]}" } else { "in ${period_text(period)}" } }
+
+/// What came before it, in a sentence.
+fn prior_text(period: str) -> str { match period.len() { 7 => "the prior month", 4 => "the prior year", _ => period_text(period_before(period)) } }
+
 /// The same for the head of a column.
 fn period_head(period: str) -> str {
     if period.len() == 16 { return period_text(period) }
@@ -97,7 +109,7 @@ fn App.period_picker(app: App, period: str) -> str {
     }
     let (from, to): (str, str) = if invoice.ends_of(period) is .Some(e) { (e.from, e.to) } else { ("", "") }
     items.push("<hr><fieldset class=\"custom\"><legend>Custom</legend><input type=\"month\" aria-label=\"From\" data-commit=\"period.from\" value=\"$from\"><span>to</span><input type=\"month\" aria-label=\"To\" data-commit=\"period.to\" value=\"$to\"></fieldset>")
-    "<div class=\"period\" role=\"group\" aria-label=\"Period\"><button type=\"button\" data-on=\"period\" data-key=\"$before\" aria-label=\"Previous period\"${when(period.is_empty(), " disabled")}>${icon("chevron-left")}</button><button type=\"button\" class=\"period-name\" popovertarget=\"period-menu\">${icon("calendar")}<span>${period_text(period)}</span></button><button type=\"button\" data-on=\"period\" data-key=\"$after_it\" aria-label=\"Next period\"${when(!forward, " disabled")}>${icon("chevron-right")}</button><div popover id=\"period-menu\" class=\"menu period-menu\">$items</div></div>"
+    "<div class=\"period\" role=\"group\" aria-label=\"Period\"><button type=\"button\" data-on=\"period\" data-key=\"$before\" aria-label=\"Previous period\"${when(period.is_empty(), " disabled")}>${icon("chevron-left")}</button><button type=\"button\" class=\"period-name\" popovertarget=\"period-menu\">${icon("calendar")}<span>${period_name(period)}</span></button><button type=\"button\" data-on=\"period\" data-key=\"$after_it\" aria-label=\"Next period\"${when(!forward, " disabled")}>${icon("chevron-right")}</button><div popover id=\"period-menu\" class=\"menu period-menu\">$items</div></div>"
 }
 
 /// The currency, when there's more than one, and nothing otherwise.
@@ -132,8 +144,21 @@ fn chip_periods(months: [str], period: str, today: str) -> Vec<str> {
 /// The periods side by side, each with how much is in it.
 fn period_chips(counts: [(str, u64)], period: str, what: str) -> str {
     let out = "<div class=\"chips\" role=\"group\" aria-label=\"Period\">"
-    for (each, n) in counts { out.push("<button type=\"button\" data-on=\"period\" data-key=\"$each\" aria-pressed=\"${each == period}\">${period_head(each)}<b>$n<span class=\"unseen\"> $what</span></b></button>") }
+    // They're newest first, and a calendar isn't.
+    for i in 0..counts.len() {
+        let (each, n) = (counts[counts.len() - 1 - i].0.clone(), counts[counts.len() - 1 - i].1)
+        out.push("<button type=\"button\" data-on=\"period\" data-key=\"$each\" aria-pressed=\"${each == period}\">${period_head(each)} <b>$n<span class=\"unseen\"> $what</span></b></button>")
+    }
     "$out</div>"
+}
+
+/// How the periods go by, the ones that are near, and an arrow at each end.
+fn App.period_rail(app: App, counts: [(str, u64)], period: str, what: str) -> str {
+    let chips = period_chips(counts, period, what)
+    let (before, after_it) = (invoice.period_plus(period, -1), invoice.period_plus(period, 1))
+    let arrow = when(!period.is_empty(), "<button type=\"button\" class=\"button square ghost\" data-on=\"period\" data-key=\"$before\" aria-label=\"Previous period\">${icon("chevron-left")}</button>")
+    let on = when(!period.is_empty(), "<button type=\"button\" class=\"button square ghost\" data-on=\"period\" data-key=\"$after_it\" aria-label=\"Next period\"${when(!app.has_begun(after_it), " disabled")}>${icon("chevron-right")}</button>")
+    "${unit_picker(period)}<i class=\"bar-line\"></i>$arrow$chips$on"
 }
 
 /// Whether the chips are months or years, or everything is shown at once.

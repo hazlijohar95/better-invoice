@@ -343,6 +343,17 @@ fn App.steps(app: App, w: MonthWork, works: Works, b: invoice.Books, open: invoi
     [app.costs_step(w), app.bank_step(w, sides), app.findings_step(w, b, works.findings), looks, if app.ledger.basis is .Cash { app.review_step(app.books(.Cash), w.month) } else { app.review_step(b, w.month) }, app.close_step(w, works.rows, b)]
 }
 
+fn step_picture(id: str) -> str {
+    match id {
+        "costs" => "book"
+        "bank" => "bank"
+        "findings" => "triangle-alert"
+        "look" => "eye"
+        "review" => "chart"
+        _ => "calendar"
+    }
+}
+
 fn App.checklist_page(app: App) -> Page {
     let trouble = app.books_trouble()
     if app.library.statements.failed() { trouble.push("Some bank statements couldn't be loaded. ") }
@@ -380,15 +391,19 @@ fn App.checklist_page(app: App) -> Page {
             if steps[i].mark is .Todo { chosen = STEPS[i].0.clone() }
         } }
     }
-    let nav = "<nav class=\"split-list steps\" aria-label=\"Steps\"><a class=\"list-row\" href=\"/checklist?month=$month&amp;step=now\"${when(chosen == "now", " aria-current=\"page\"")}><span>To do now</span>${if tasks > 0 { "<b class=\"count\">$tasks</b>" } else { icon("tick") }}</a><h3>${if w.closed { "$name is closed" } else { "Close $name" }}</h3>"
+    let nav = "<nav class=\"split-list steps\" aria-label=\"Steps\"><a class=\"list-row\" href=\"/checklist?month=$month&amp;step=now\"${when(chosen == "now", " aria-current=\"page\"")}>${icon("checks")}<span>To do now</span>${if tasks > 0 { "<b class=\"count\">$tasks</b>" } else { "<i class=\"round\">${icon("tick")}</i>" }}</a><h3>${if w.closed { "$name is closed" } else { "Close $name" }}</h3>"
     let shown = ""
     for i in 0..steps.len() {
         let (id, label) = STEPS[i]
         let (look, picture, say) = steps[i].mark.parts()
         let count: u64 = match id { "costs" => w.costs, "bank" => w.lines + w.ends, "findings" => w.findings, _ => 0 }
-        nav.push("<a class=\"list-row $look\" href=\"/checklist?month=$month&amp;step=$id\"${when(chosen == id, " aria-current=\"page\"")}><span>$label<span class=\"unseen\">, ${std.text.lower(say)}</span></span>${if count > 0 && !w.closed { "<b class=\"count\">$count</b>" } else { icon(picture) }}</a>")
+        nav.push("<a class=\"list-row $look\" href=\"/checklist?month=$month&amp;step=$id\"${when(chosen == id, " aria-current=\"page\"")}>${icon(step_picture(id))}<span>$label<span class=\"unseen\">, ${std.text.lower(say)}</span></span>${if count > 0 && !w.closed { "<b class=\"count\">$count</b>" } else { "<i class=\"round\">${icon(picture)}</i>" }}</a>")
         if id == chosen { shown = steps[i].view() }
     }
     if chosen == "now" { shown = if tasks > 0 { app.todo_view() } else { empty("Nothing needs you now", "Late bills, overdue invoices and costs without a category show up here.", "") } }
-    Page { left, body: "$out<p class=\"month-state\" role=\"status\">$head</p><div class=\"split\">$nav</nav><div class=\"split-main\">$shown</div></div></div>" }
+    let left_over = ""
+    for (label, count) in [("Costs without a category", w.costs), ("Bank lines to match", w.lines), ("Statements to add", w.ends), ("Things to put right", w.findings)] { left_over.push("<div><dt>$label</dt><dd>${if w.closed || count == 0 { icon("tick") } else { "<b class=\"count\">$count</b>" }}</dd></div>") }
+    let aside = "<aside class=\"beside-card\"><h2>$name<small role=\"status\">$head</small></h2><div class=\"panel\"><dl class=\"facts\">$left_over</dl></div></aside>"
+    let (at, title) = if chosen == "now" { ("checks", "To do now") } else { (step_picture(chosen), if STEPS.find_index({ s => s.0 == chosen }) is .Some(i) { STEPS[i].1 } else { "" }) }
+    Page { aside: "$aside", body: "$out<div class=\"split\">$nav</nav><section class=\"split-main\" aria-labelledby=\"task\"><header>${icon(at)}<h2 id=\"task\">$title</h2></header>$left$shown</section></div></div>" }
 }

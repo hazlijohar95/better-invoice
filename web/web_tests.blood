@@ -1731,7 +1731,7 @@ test "the books open on the latest month, and count sales by invoice or by payme
     assert app.view().split("<tbody data-id=").len() == 3
     // Choosing an account shows its entries, and choosing it again shows them all.
     tell(mut app, "books.account", "Sales", "")
-    assert app.view().contains("aria-pressed=\"true\"><span>Sales") && app.view().contains("1 entry in 2026") && app.view().split("<tr data-id=").len() == 2
+    assert app.view().contains("aria-pressed=\"true\"><span>Sales") && app.view().contains("<small>1 entry</small>") && app.view().split("<tr data-id=").len() == 2
     tell(mut app, "books.account", "Sales", "")
     assert app.view().split("<tbody data-id=").len() == 3
 }

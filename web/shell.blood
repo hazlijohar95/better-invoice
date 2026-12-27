@@ -5,8 +5,8 @@ namespace web
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
 /// One screen. `tabs` are in the place of its title, and `left` and `right` lie on the frame below that: usually the
-/// period, and what can be added. All of it is markup.
-pub struct Page { tabs: str = "", left: str = "", right: str = "", body: str = "" }
+/// period, and what can be added. `aside` is a card beside the sheet, on a screen that stands by itself. All of it is markup.
+pub struct Page { tabs: str = "", left: str = "", right: str = "", body: str = "", aside: str = "" }
 
 /// Where the open screen is, as an address, with what's open beside its list.
 fn App.address(app: App) -> str {
@@ -72,11 +72,24 @@ fn App.view(app: App) -> str {
     if app.route is .Connect { return app.connect_view() }
     let page = app.page()
     let screen = app.screen()
-    let under = when(!page.left.is_empty() || !page.right.is_empty(), "<div class=\"under on-frame\"><div>${page.left}</div><div class=\"bar-actions\">${page.right}</div></div>")
-    let title = if page.tabs.is_empty() { "${icon(app.picture())}<h1 class=\"bar-title\">${esc(app.heading())}</h1>" } else { "<h1 class=\"unseen\">${esc(app.heading())}</h1>${page.tabs}" }
-    let widen = "<button type=\"button\" class=\"button square ghost widen\" data-widen aria-label=\"Change the width of the page\" title=\"Change the width of the page\">${icon("minimize")}${icon("maximize")}</button>"
-    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar on-frame\"><button type=\"button\" class=\"button square ghost rail-toggle\" data-sidebar aria-label=\"Show the menu\">${icon("sidebar-menu")}</button><div class=\"bar-name\">$title</div><div class=\"bar-actions\" data-id=\"$screen\">${app.unsaved_note()}${app.bar_actions()}$widen</div></header><main class=\"${if app.fills() { "fills" } else { "flows" }}\" data-drop data-id=\"$screen\">$under<div class=\"sheet\">${page.body}</div></main>${app.drop_view()}${when(!app.fills(), app.dock())}${app.peek_view()}</div></div>${app.dialog_view()}"
+    let solo = app.stands_alone()
+    let under = "<div class=\"under on-frame\"><div>${page.left}</div><div class=\"bar-actions\">${when(!solo, page.right)}</div></div>"
+    let title = if page.tabs.is_empty() || solo { "${icon(app.picture())}<h1 class=\"bar-title\">${esc(app.heading())}</h1>" } else { "<h1 class=\"unseen\">${esc(app.heading())}</h1>${page.tabs}" }
+    let widen = when(!solo, "<button type=\"button\" class=\"button square ghost widen\" data-widen aria-label=\"Change the width of the page\" title=\"Change the width of the page\">${icon("minimize")}${icon("maximize")}</button>")
+    let menu_button = when(!solo, "<button type=\"button\" class=\"button square ghost rail-toggle\" data-sidebar aria-label=\"Show the menu\">${icon("sidebar-menu")}</button>")
+    let bar = "<header class=\"bar on-frame\">$menu_button<div class=\"bar-name\">$title</div><div class=\"bar-actions\" data-id=\"$screen\">${app.unsaved_note()}${app.bar_actions()}$widen</div></header>"
+    let bare = app.route is .MonthEnd
+    let sheet = "${when(!bare, under)}<div class=\"sheet\">${page.body}</div>"
+    let main = if solo {
+        let back = "<div class=\"top\"><div>${back_link("/dashboard${app.period_query()}", "Back to dashboard")}<div class=\"bar-actions\">${when(bare, app.bar_actions())}${page.right}</div></div></div>"
+        "$back<main class=\"flows alone\" data-drop data-id=\"$screen\"><div class=\"beside\"><div class=\"leaf${when(bare, " bare")}\">${if bare { "<h1 class=\"unseen\">${esc(app.heading())}</h1>" } else { bar }}$sheet</div>${page.aside}</div></main>"
+    } else { "$bar<main class=\"${if app.fills() { "fills" } else { "flows" }}\" data-drop data-id=\"$screen\">$sheet</main>" }
+    "<div class=\"shell${when(solo, " solo of-$screen")}\">${when(!solo, app.sidebar())}<div class=\"screen\">$main${app.drop_view()}${when(!app.fills(), app.dock())}${app.peek_view()}</div></div>${app.dialog_view()}"
 }
+
+/// Whether the screen has the window to itself, without the rail: what's opened from another one, set up now and then, or
+/// worked through step by step.
+fn App.stands_alone(app: App) -> bool { app.route is .Figure(_) | .Categories | .Tags(_) | .MonthEnd || (if app.route is .Settings(section) { section.connects() } else { false }) }
 
 /// What the open screen shows.
 fn App.page(app: App) -> Page {
@@ -117,9 +130,9 @@ fn App.picture(app: App) -> str {
 }
 
 /// The parts of a screen, in the place of its title. Each is an address and a name.
-fn tabs_view(name: str, tabs: [(str, str)], open: str) -> str {
+fn App.tabs_view(app: App, name: str, tabs: [(str, str)], open: str) -> str {
     let out = "<nav class=\"bar-tabs\" aria-label=\"$name\">"
-    for (address, label) in tabs { out.push("<a href=\"${esc(address)}\"${when(label == open, " aria-current=\"page\"")}>${esc(label)}</a>") }
+    for (address, label) in tabs { out.push("<a href=\"${esc(address)}\"${when(label == open, " aria-current=\"page\"")}>${when(label == tabs[0].1, icon(app.picture()))}${esc(label)}</a>") }
     "$out</nav>"
 }
 
@@ -151,7 +164,7 @@ fn App.unsaved_note(app: App) -> str {
 /// What can be done on the open screen, beside its name. What's added to it is a line lower.
 fn App.bar_actions(app: App) -> str {
     match app.route {
-        .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${segments("board.edit", "What the dashboard shows", [("view", "View"), ("edit", "Edit")], if app.board.editing { "edit" } else { "view" })}"
+        .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${segments("board.edit", "What the dashboard shows", [("view", "${icon("eye")}View"), ("edit", "${icon("file-pen")}Edit")], if app.board.editing { "edit" } else { "view" })}"
         .NewPurchase | .Purchase(_) => app.purchase_actions()
         .NewAdjustment | .Adjustment(_) => app.adjustment_actions()
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
