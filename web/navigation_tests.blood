@@ -1,0 +1,126 @@
+/// The sidebar, the addresses, the period that every screen shares, the dashboard's cards and the boards.
+namespace web
+
+test "the sidebar has every place once, and marks the open one with its group" {
+    for (group, path, _, name) in PLACES {
+        let app = reporting(path)
+        let page = app.view()
+        assert page.split("class=\"rail-item\" href=\"$path\"").len() == 2 && page.contains("href=\"$path\" title=\"${esc(name)}\" aria-current=\"page\"")
+        assert page.split("<details").len() > 1 && page.split("-on\" open>").len() == if group.is_empty() || group == "foot" { 1 } else { 2 }
+        assert app.path() == path
+    }
+}
+
+test "an address from before leads to where it is now" {
+    for (was, now) in [("/month-end?month=2026-11", "/checklist?month=2026-11"), ("/settings/keys", "/connections/keys"), ("/settings/products", "/products"), ("/contacts?show=clients", "/customers"), ("/reports?show=balance&span=1", "/statements?show=balance&span=1"), ("/reports?flow=earned&party=A+%26+B&period=2026-12", "/customers?period=2026-12&name=A+%26+B"), ("/reports?flow=spent&kind=Rent&department=%3DDesign", "/expenses?department=%3DDesign&kind=Rent"), ("/reports?show=items", "/reports?show=items"), ("/invoices", "/invoices")] {
+        assert moved(was) == now || moved(was) == now.replace("+", "%20")
+        assert !(route_of(split_address(moved(was)).0) is .Missing)
+    }
+    // It's put right in the address bar too, without another step back.
+    let app = reporting("/month-end")
+    assert app.route is .MonthEnd && app.address() == "/checklist"
+}
+
+test "the period goes along from screen to screen, and moves by its own length" {
+    let app = reporting("/dashboard?period=2026-12")
+    tell(mut app, "period", "2026-11", "")
+    assert app.address() == "/dashboard?period=2026-11"
+    tell(mut app, "go", "/revenue", "")
+    assert app.period_open() == "2026-11" && app.view().contains("$$900.00")
+    tell(mut app, "go", "/statements", "")
+    assert app.view().contains("<span>November 2026</span>")
+    // A range is typed as two months, in either order.
+    tell(mut app, "period.from", "", "2026-12")
+    assert app.period_open() == "2026-12"
+    tell(mut app, "period.from", "", "2026-10")
+    assert app.period_open() == "2026-10..2026-12" && app.view().contains("Oct to Dec 2026") && app.view().contains("data-key=\"2026-07..2026-09\" aria-label=\"Previous period\"")
+    tell(mut app, "period.to", "", "soon")
+    assert app.period_open() == "2026-10..2026-12"
+    tell(mut app, "period.unit", "", "year")
+    assert app.period_open() == "2026"
+    // What isn't one is left alone.
+    tell(mut app, "go", "/dashboard?period=%3Cb%3E", "")
+    assert !app.view().contains("<b>\"") && app.view().contains("December 2026")
+}
+
+test "the dashboard's cards say what the period came to" {
+    let app = reporting("/dashboard?period=2026-12")
+    let page = app.view()
+    // 1,100 earned, none of the costs of December are of what was sold, and 50 went out.
+    assert page.contains("Revenue rose 22% to <b>$$1,100.00</b>, $$200.00 more than November 2026.") && page.contains("Expenses rose 150% to <b>$$50.00</b>")
+    assert page.contains("Lumen</a> is new, with $$700.00") && page.contains("isn't over, so this may still change")
+    tell(mut app, "period", "2026-11", "")
+    // 900 less the 100 that the goods cost.
+    assert app.view().contains("$$800.00") && !app.view().contains("isn't over")
+    for (id, _, _) in FIGURES {
+        tell(mut app, "go", "/figures/$id?period=2026-11", "")
+        assert app.view().contains("How it's worked out") && app.view().contains(figure_title(id)) && app.path() == "/dashboard"
+    }
+    assert reporting("/figures/none").route is .Missing
+}
+
+test "a card is moved and hidden, and stays that way in this browser" {
+    let app = reporting("/dashboard")
+    assert !app.view().contains("board.show")
+    tell(mut app, "board.edit", "", "edit")
+    tell(mut app, "board.show", "cash", "")
+    tell(mut app, "board.up", "revenue", "")
+    let kept = asked(app, "remember") ?? { return assert false }
+    assert kept.key == "board" && kept.value.starts_with("revenue,expenses,-cash,") && app.view().contains("Show Total cash")
+    tell(mut app, "board.edit", "", "view")
+    assert !app.view().contains("card-cash\"")
+    // The next time, with a card that isn't there any more and without one that's new.
+    let again = reporting("/dashboard")
+    tell(mut again, "board.recalled", "", "-gone,runway,-cash")
+    assert again.board.in_order()[0] == "runway" && again.board.in_order().len() == CARDS.len() && !again.view().contains("card-cash\"")
+    tell(mut again, "board.reset", "", "")
+    assert again.view().contains("card-cash\"")
+}
+
+test "the invoices are on a board by what's next, and a filter shows the list" {
+    let app = reporting("/invoices")
+    let sent = billed_on("s", "Sentry Ltd", "2026-12-20", "10")
+    sent.invoice_fields.invoice_details.due_date = .Some("2027-01-20")
+    sent.events = [invoice.Event { id: "e", act: .Sent, day: "2026-12-20" }]
+    let paid = billed_on("p", "Paid Ltd", "2026-10-01", "20")
+    paid.events = [invoice.Event { id: "e", act: .Paid, day: "2026-12-10" }]
+    let old = billed_on("o", "Old Ltd", "2026-10-01", "30")
+    old.events = [invoice.Event { id: "e", act: .Paid, day: "2026-10-10" }]
+    tell(mut app, "local", "", std.text.join([std.json.encode(r) for r in [billed_on("a", "Orbit", "2026-11-05", "900"), sent, paid, old]], "\n"))
+    let page = app.view()
+    assert page.contains("Overdue <span>1</span>") && page.contains("Sent <span>1</span>") && page.contains("Paid <span>1</span>") && page.contains("Paid Ltd") && !page.contains("Old Ltd")
+    tell(mut app, "filter.view", "", "list")
+    assert app.view().contains("Old Ltd") && app.address() == "/invoices?view=list"
+    tell(mut app, "filter", "status", "overdue")
+    assert app.address() == "/invoices?status=overdue"
+    tell(mut app, "go", "/invoices?status=overdue", "")
+    assert app.filter.view == "list" && app.shown().len() == 1
+    tell(mut app, "filter.view", "", "summary")
+    assert app.view().contains("Billed and collected") && app.address() == "/invoices?view=summary"
+}
+
+test "products and discounts say what they came to" {
+    let app = keeping("/products", [preset("d", .Product, "Work", "900"), preset("u", .Product, "Unused", "5"), preset("l", .Discount, "Loyal client", "10")])
+    assert app.view().contains("<dt>Billed so far</dt><dd>1</dd>") && app.view().contains("<dt>Not billed yet</dt><dd>1</dd>")
+    tell(mut app, "go", "/discounts", "")
+    assert app.view().contains("Loyal client") && app.view().contains("Not used yet") && app.view().contains("<td>Percentage</td>") && !app.view().contains("Unused")
+}
+
+test "a department has a line with what it earned and spent" {
+    let app = departments("/departments?period=2026-12")
+    let page = app.view()
+    assert page.contains(">Design</a></th><td class=\"number\">400.00</td><td class=\"number\">30.00</td><td class=\"number\">370.00</td>") && page.contains(">No department</a>")
+    tell(mut app, "go", "/locations", "")
+    assert app.view().contains("No locations yet")
+}
+
+test "the bank shows each account's lines, and the balance only where the bank gave one" {
+    let app = reporting("/bank")
+    let main = invoice.BankStatement { closing: .Some(dec("90")), ..stated("a", "Main", "USD", ["2026-11-02", "2026-11-28"]) }
+    tell(mut app, "statements", "local", "${std.json.encode(main)}\n${std.json.encode(stated("b", "<b>Other", "USD", ["2026-12-02"]))}")
+    tell(mut app, "bank.account", "Main", "")
+    let page = app.view()
+    assert page.contains("$$90.00") && page.contains("<td class=\"number\">89.00</td>") && page.contains("&lt;b&gt;Other") && !page.contains("<b>Other")
+    tell(mut app, "go", "/reconciliations", "")
+    assert app.view().contains("class=\"timeline\"") && app.view().contains("November 2026")
+}

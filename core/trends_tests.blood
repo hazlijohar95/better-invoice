@@ -55,3 +55,48 @@ test "one kind or one party adds up to its share of the whole" {
     let owing = b.aging(.Receivable, "USD", "", "2027-02-28", due_days([], []))
     for d in owing.parties { assert b.open_with(d.name, .Receivable, "USD") == d.total }
 }
+
+test "the months of the bank and of the burn come to what's in the bank" {
+    let b = Books.new()
+    b.count_adjustment(wrote("open", "2026-09-01", [(.Bank, "", "1000"), (.Equity, "Opening balance", "-1000")]))
+    b.count_adjustment(wrote("rent", "2026-10-05", [(.Expenses, "Rent", "200"), (.Bank, "", "-200")]))
+    b.count_adjustment(wrote("loan", "2026-11-09", [(.Bank, "", "150"), (.Debts, "Loan", "-150")]))
+    b.count_adjustment(wrote("fees", "2026-11-10", [(.Expenses, "Fees", "30"), (.Bank, "", "-30")]))
+    b.sort()
+    let months = ["2026-09", "2026-10", "2026-11"]
+    let (into, out) = b.bank_by_month("USD", months)
+    let held = decimal.Decimal.ZERO
+    let ends = b.cash_by_month("USD", months)
+    for i in 0..months.len() {
+        held = held.saturating_add(into[i]).saturating_sub(out[i])
+        assert held == ends[i]
+    }
+    // The loan and what there was to start with aren't from running the business.
+    assert [x.normalize().to_str() for x in b.burn_by_month("USD", months)] == ["0", "200", "30"]
+    // A period that's over has what there was at its end, whatever came later.
+    assert b.cash_after("USD", "2026-10", "2026-12-24").held == num("800") && b.cash_after("USD", "", "2026-12-24").held == num("920") && b.cash_after("USD", "2026-09..2026-11", "2026-12-24").held == num("920")
+}
+
+test "the cost of what was sold and the other costs come to everything that was spent" {
+    let b = business(.Accrual)
+    let (sold, rest) = (b.costs(["cost of  goods"], true), b.costs(["cost of  goods"], false))
+    assert shares(sold.flows(.Spent, "USD", "").kinds) == "Cost of goods 40" && shares(rest.flows(.Spent, "USD", "2026-12").kinds) == "Depreciation 20"
+    assert sold.flows(.Spent, "USD", "").total.saturating_add(rest.flows(.Spent, "USD", "").total) == b.flows(.Spent, "USD", "").total
+}
+
+test "each one's months come to its flow, with the largest now first" {
+    let b = business(.Accrual)
+    let months = ["2026-11", "2026-12", "2027-01", "2027-02"]
+    for side in [Side.Kind, Side.Party] {
+        let all = b.tracks(.Spent, side, "USD", months, "2026-12")
+        let flows = b.flows(.Spent, "USD", "2026-12")
+        let named = if side is .Kind { flows.kinds } else { flows.parties }
+        for i in 0..named.len() { assert all[i].name == named[i].name && all[i].now == named[i].amount && all[i].count > 0 }
+        let whole = b.flow_by_month(.Spent, "USD", months)
+        for m in 0..months.len() {
+            let sum = decimal.Decimal.ZERO
+            for t in all { sum = sum.saturating_add(t.by_month[m]) }
+            assert sum == whole[m]
+        }
+    }
+}
