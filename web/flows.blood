@@ -196,7 +196,7 @@ fn flow_facts(s: Shown, side: FlowSide, now: invoice.Flows, was: invoice.Flows, 
     }
     let fresh: Vec<str> = []
     if !was.parties.is_empty() { for p in now.parties { if !p.name.is_empty() && !std.slice.any(was.parties, { w => invoice.same_party(w.name, p.name) }) { fresh.push(esc(p.name)) } } }
-    if fresh.len() == 1 { out.push("${fresh[0]} is new in ${period_text(s.period)}.") } else if fresh.len() > 1 { out.push("${fresh.len()} ${std.text.lower(side.parties)} weren't there in ${period_text(period_before(s.period))}, such as ${fresh[0]}.") }
+    if fresh.len() == 1 { out.push("${fresh[0]} wasn't there in ${period_text(period_before(s.period))}.") } else if fresh.len() > 1 { out.push("${fresh.len()} ${std.text.lower(side.parties)} weren't there in ${period_text(period_before(s.period))}, such as ${fresh[0]}.") }
     out
 }
 

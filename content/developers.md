@@ -7,7 +7,7 @@ Everything the app does with an account goes through a JSON API, and your own pr
 
 ## Make a key
 
-Log in, open [Settings, API keys](/connections/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys or webhooks.
+Log in, open [Connections, API keys](/connections/keys), and make one for each program. A **read only** key can look at everything in the account. A **read and write** key can also add, change and delete invoices, images and documents. No key can delete the account, change its settings, or make other keys or webhooks.
 
 Send it with every request:
 
@@ -275,10 +275,10 @@ A change says which invoice, purchase, adjustment, bank statement or preset to r
 
 ## Webhooks
 
-Instead of asking, you can be told. Log in, open [Settings, Webhooks](/connections/webhooks), and enter an `https` address. Each change from then on is sent there as a `POST`, one at a time and in order. The body is one change, as above.
+Instead of asking, you can be told. Log in, open [Connections, Webhooks](/connections/webhooks), and enter an `https` address. Each change from then on is sent there as a `POST`, one at a time and in order. The body is one change, as above.
 
 - **Answer with any `2xx` within 10 seconds**, and do slow work afterwards. A redirect counts as a failure.
-- **After a failure** the same change is sent again, first after a minute and then less and less often. The ones after it wait. After three days without a success the webhook is turned off, and Settings says so. Turn it on again and it goes on where it stopped.
+- **After a failure** the same change is sent again, first after a minute and then less and less often. The ones after it wait. After three days without a success the webhook is turned off, and Connections says so. Turn it on again and it goes on where it stopped.
 - **A change can come twice**, when your answer gets lost. It then has the same `webhook-id`.
 
 Messages are signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, and its libraries check them with the secret you got when you added the webhook. To do it yourself, take the HMAC-SHA256 of `{webhook-id}.{webhook-timestamp}.{body}`, with the part of the secret after `whsec_`, decoded from base64, as the key:

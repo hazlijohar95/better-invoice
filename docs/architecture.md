@@ -12,7 +12,7 @@ An invoice in the account can be shared: `/i/` and a random link show it to anyo
 
 ## Purchases
 
-What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether it came as a receipt or a bill. A receipt is one that's paid already, and a bill is one that isn't: which it is follows from its payments, as an invoice's state does, by the same `Terms` in `core/events.blood`. So nothing is entered twice. `/bills` lists what's still to be paid by when it's due, and `/expenses` shows where the money went. Its figures count each purchase in the month it was made, also after a month is closed: the books then keep what they said, and hold the change as a correction in a later month.
+What someone buys is one record, a `Purchase` in `core/purchase.blood`, whether it came as a receipt or a bill. A receipt is one that's paid already, and a bill is one that isn't: which it is follows from its payments, as an invoice's state does, by the same `Terms` in `core/events.blood`. So nothing is entered twice. `/bills` has what's still to be paid, on a board or by when it's due. `/expenses`, `/cost-of-revenue` and `/revenue` (`web/flows.blood`) show where the money went and came from. Their figures are the books', so a closed month keeps what it said and a change to it counts as a correction in a later month. Only the list of purchases goes by the day each was made.
 
 A line's amount is what was paid, with every tax in it. The core doesn't know which taxes can be claimed back: that's for the owner to say, on each line, and what they say is left out of the expense. Categories are the owner's own words, with a list to start from.
 
@@ -42,7 +42,7 @@ What follows from no document, such as opening balances, payroll and depreciatio
 
 Closing a month (`core/closing.blood`) stores the entries of every month up to it that wasn't closed yet, for both ways of counting. `Books.keep` then shows those instead of what the rules give now. The difference between the two, for each document and currency, is a posting on the first day of the first open month, with `/correction:` and the last closed month in its id. It's worked out like any other until its own month is closed. So a closed month never changes, and all months together always say what the documents say, also when a document is deleted, moved to another day or added late. Only the last closing can be opened again.
 
-The checklist at `/month-end` (`web/month_end.blood`) stores nothing. Each month's count is worked out from the documents, the bank lines and the books' findings, and a finding from a closed month counts in the first open one. A closed month shows what was left in it, without counting it. How far the statements reach goes by account, since one may be closed while another goes on. What only might be wrong (`core/checklist.blood`) is shown without counting, so a month can always be closed.
+The checklist at `/checklist` (`web/month_end.blood`) stores nothing. Each month's count is worked out from the documents, the bank lines and the books' findings, and a finding from a closed month counts in the first open one. A closed month shows what was left in it, without counting it. How far the statements reach goes by account, since one may be closed while another goes on. What only might be wrong (`core/checklist.blood`) is shown without counting, so a month can always be closed.
 
 The browser and the account each close their own books, since another device sees only the account's. A document goes by the closings of where it is, so one that's moved to the account leaves the browser's closings behind. The server works out an account's closing itself, one document at a time to save memory, and stores it only if `last_change` is still what it was before reading. An account's closings can take 8 MB together, about 7,000 paid invoices (`MAX_CLOSED` in `server/closings.blood`).
 
@@ -73,6 +73,10 @@ The books have one bank account, whatever number of them there are. So `compare`
 `web` is a loop: `host.js` sends an event as JSON, the app answers with its HTML and a list of commands, and `host.js` carries them out. Each result comes back as another event.
 
 The app's state has six parts: `library.blood` is what's saved, `writing.blood` the invoice being written, `purchases.blood` the purchase being written, `adjustments.blood` the adjustment being written, `bank.blood` the bank file being brought in, and `dialogs.blood` the open dialog. Only `store.blood` knows how this browser and the account are each reached.
+
+The sidebar, the dock and where old addresses lead are in `web/places.blood`, and the frame around a screen in `web/shell.blood`. A screen gives a `Page`: its tabs, what's on the left and right of the row above it, and its body. It says nothing about the frame. A new screen needs its address in `core/screens.blood`, a route in `web/app.blood` and, to be in the sidebar and the search, a line in `PLACES`.
+
+There's one period for every screen, in the address as `period`: a month, a year, a run of months such as `2026-10..2026-12`, or `all` (`core/periods.blood`, `web/periods.blood`). The dashboard's cards are in `web/board.blood`. Which are shown and in what order is kept in the browser, not in the account. A card that's added later shows up at the end for everyone who has moved theirs.
 
 The drawings on empty screens are in `web/art.blood`. ⌘K (Ctrl K) opens the search in `web/search.blood`, and ⌘S saves the open invoice, expense or adjustment.
 

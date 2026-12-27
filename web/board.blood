@@ -204,7 +204,7 @@ fn App.board_card(app: App, s: Shown, id: str) -> str {
             let costs = s.with(s.books.costs(app.direct_costs(), false))
             let now = costs.books.flows(.Spent, s.currency, s.period)
             let list = if now.kinds.is_empty() { "<p class=\"note\">Nothing was spent in ${period_text(s.period)}.</p>" } else { linked_shares(costs, .Spent, .Kind, "", now.kinds[0..std.num.min(now.kinds.len(), HIGHLIGHTS)], now.total) }
-            "<section class=\"panel\"><header><div><h2><a href=\"/expenses${esc(app.tab_query("categories"))}\">Top expense categories</a></h2><p>${period_text(s.period)}</p></div><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong></header>$list</section>"
+            "<section class=\"panel\"><header><div><h2><a href=\"${esc(app.report_link("/expenses", "show=categories"))}\">Top expense categories</a></h2><p>${period_text(s.period)}</p></div><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong></header>$list</section>"
         }
         _ => {
             let f = app.figure(s, id)
@@ -237,7 +237,7 @@ fn App.analysis_view(app: App, s: Shown, flow: invoice.Flow) -> str {
         for i in 0..std.num.min(list.len(), NOTABLE) {
             let c = list[i]
             let up = c.by().is_positive()
-            let how: str = if c.before.is_zero() { "is new, with ${esc(invoice.format_money(s.currency, c.now))}" } else if c.now.is_zero() { "had nothing, after ${esc(invoice.format_money(s.currency, c.before))}" } else {
+            let how: str = if c.before.is_zero() { "came to ${esc(invoice.format_money(s.currency, c.now))}, with nothing in ${period_text(before)}" } else if c.now.is_zero() { "had nothing, after ${esc(invoice.format_money(s.currency, c.before))} in ${period_text(before)}" } else {
                 let part = percent_text(c.now, c.before)
                 "${if up { "rose" } else { "fell" }} ${esc(invoice.format_money(s.currency, c.by().abs()))}${when(!part.is_empty(), " ($part)")}"
             }

@@ -265,14 +265,6 @@ fn App.items_view(app: App, s: Shown) -> str {
 
 fn Reporting.by_name(r: Reporting) -> str { if r.by is .Some(d) { d.name() } else { "" } }
 
-fn span_options(period: str, span: u64) -> str {
-    let year = period.len() == 4
-    let now = if year { if span == 12 { 12 } else { std.num.min(span, 3) } } else { span }
-    let chosen: str = "$now"
-    if year { return "${option("1", "This year only", chosen)}${option("2", "2 years", chosen)}${option("3", "3 years", chosen)}${option("12", "Each month", chosen)}" }
-    "${option("1", "This month only", chosen)}${option("2", "2 months", chosen)}${option("3", "3 months", chosen)}${option("6", "6 months", chosen)}${option("12", "12 months", chosen)}"
-}
-
 fn statement_title(r: invoice.Report) -> str {
     for (name, title) in TABS { if name == r.name() { return title.clone() } }
     ""

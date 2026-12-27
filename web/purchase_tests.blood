@@ -395,3 +395,17 @@ test "expenses show the months next to each other, and what changed since the la
     tell(mut app, "flow.month", "2026-10", "")
     assert app.address().contains("period=2026-10")
 }
+
+test "the list of expenses is of what its total counts" {
+    let goods = purchase("g", "Mill", "2026-12-04", "40")
+    goods.lines[0].category = "Cost of goods"
+    let design = purchase("d", "Studio", "2026-12-05", "25")
+    design.lines[0].department = "Design"
+    let app = bought("/expenses?show=all", false, [purchase("a", "Acme", "2026-12-01", "100"), goods, design])
+    let page = app.view()
+    assert page.contains("<dt>Spent</dt><dd class=\"figure\">$125.00</dd></div>") && page.contains("Acme</a>") && page.contains("Studio</a>") && !page.contains("Mill</a>")
+    tell(mut app, "go", "/expenses?show=all&department=%3DDesign", "")
+    assert app.view().contains("<dt>Spent</dt><dd class=\"figure\">$25.00</dd></div>") && app.view().contains("Studio</a>") && !app.view().contains("Acme</a>")
+    tell(mut app, "go", "/cost-of-revenue", "")
+    assert app.view().contains("$40.00") && app.view().contains("Mill")
+}

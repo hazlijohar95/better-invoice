@@ -437,6 +437,8 @@ main.fills { padding-bottom: 12px; }
 .card-tools .icon { width: 15px; height: 15px; }
 :is(.figure-card, .analysis, .board-card .panel, .flows .flow) header { align-items: flex-start; }
 .panel header > div:first-child { flex: 1; min-width: 0; }
+.board-card.third header > div:first-child { flex: none; }
+.board-card.third header .total { flex: 1; min-width: 0; }
 .panel header p { color: var(--muted-foreground); font-size: 13px; }
 .panel h2 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .panel header .total { text-align: right; }
@@ -1492,6 +1494,8 @@ thead .mark.some input { opacity: 0.45; }
   .timeline { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .more-row > td > div { grid-template-columns: minmax(0, 1fr); }
   .editor { grid-template-columns: minmax(0, 1fr); }
+  .theme-bar { padding-inline: 12px; }
+  .theme-bar select { flex: 0 1 auto; min-width: 0; }
   .editor[data-view="both"] .paper-side, .bar-actions option[value="both"] { display: none; }
   .bar-actions > .button.secondary span, .bar-actions > .button.outline span { display: none; }
   .cards, .skeletons, .guide { grid-template-columns: minmax(0, 1fr); }

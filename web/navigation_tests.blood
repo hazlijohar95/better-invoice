@@ -48,7 +48,7 @@ test "the dashboard's cards say what the period came to" {
     let page = app.view()
     // 1,100 earned, none of the costs of December are of what was sold, and 50 went out.
     assert page.contains("Revenue rose 22% to <b>$$1,100.00</b>, $$200.00 more than November 2026.") && page.contains("Expenses rose 150% to <b>$$50.00</b>")
-    assert page.contains("Lumen</a> is new, with $$700.00") && page.contains("isn't over, so this may still change")
+    assert page.contains("Lumen</a> came to $$700.00, with nothing in November 2026") && page.contains("isn't over, so this may still change")
     tell(mut app, "period", "2026-11", "")
     // 900 less the 100 that the goods cost.
     assert app.view().contains("$$800.00") && !app.view().contains("isn't over")
@@ -123,4 +123,10 @@ test "the bank shows each account's lines, and the balance only where the bank g
     assert page.contains("$$90.00") && page.contains("<td class=\"number\">89.00</td>") && page.contains("&lt;b&gt;Other") && !page.contains("<b>Other")
     tell(mut app, "go", "/reconciliations", "")
     assert app.view().contains("class=\"timeline\"") && app.view().contains("November 2026")
+}
+
+test "the bank is shown for an account or a currency that there isn't" {
+    let app = reporting("/bank?currency=ZZZ&account=Nobody")
+    tell(mut app, "statements", "local", std.json.encode(stated("a", "Main", "USD", ["2026-11-02"])))
+    assert app.view().contains("Main</h2>")
 }
