@@ -158,3 +158,11 @@ test "what's added to a closed month isn't missing any more" {
     tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in rows], "\n"))
     assert !app.view().contains("Nothing from Landlord")
 }
+
+test "a month that's only in this browser is listed, and can't be closed in the account" {
+    let app = started("/dashboard", true)
+    tell(mut app, "local", "", std.json.encode(billed_on("b", "Orbit", "2026-11-05", "400")))
+    tell(mut app, "go", "/month-end", "")
+    let page = app.view()
+    assert page.contains("href=\"/month-end?month=2026-11\"") && page.contains("November 2026 isn't in your account") && !page.contains("data-on=\"books.close\"")
+}
