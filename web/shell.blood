@@ -3,7 +3,7 @@ namespace web
 
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
-const PLACES: [(str, str, str); 11] = [
+const PLACES: [(str, str, str); 12] = [
     ("/dashboard", "dashboard", "Dashboard"),
     ("/invoices", "versions", "Invoices"),
     ("/bills", "bill", "Bills"),
@@ -12,6 +12,7 @@ const PLACES: [(str, str, str); 11] = [
     ("/contacts", "user", "Contacts"),
     ("/reports", "chart", "Reports"),
     ("/books", "book", "Books"),
+    ("/month-end", "checks", "Month end"),
     ("/vault", "vault", "Vault"),
     ("/settings", "settings", "Settings"),
     ("/create/invoice", "receipt", "Create invoice"),
@@ -29,6 +30,7 @@ fn App.path(app: App) -> str {
         .Contacts => "/contacts"
         .Reports => "/reports"
         .Books | .NewAdjustment | .Adjustment(_) => "/books"
+        .MonthEnd => "/month-end"
         .Vault | .Paper(_) => "/vault"
         .Settings(_) => "/settings"
         .Create => "/create/invoice"
@@ -46,6 +48,7 @@ fn App.address(app: App) -> str {
         .Contacts => app.contacts_address()
         .Reports => app.reports_address()
         .Books => app.ledger_address()
+        .MonthEnd => app.month_end_address()
         .Edit(place) => "/edit/${place.key()}"
         .Create => if app.start is .Draft(id) { "/create/invoice?draft=$id" } else { "/create/invoice" }
         .NewPurchase => app.buying.address()
@@ -95,6 +98,7 @@ fn App.view(app: App) -> str {
         .Contacts => app.contacts_view()
         .Reports => app.reports_view()
         .Books => app.books_view()
+        .MonthEnd => app.month_end_view()
         .NewAdjustment | .Adjustment(_) => app.adjustment_view()
         .Vault => app.vault_view()
         .Paper(place) => app.paper_view(place)
@@ -149,7 +153,7 @@ fn App.bar_actions(app: App) -> str {
         .NewPurchase | .Purchase(_) => app.purchase_actions()
         .NewAdjustment | .Adjustment(_) => app.adjustment_actions()
         .Bank => app.bank_actions()
-        .Contacts => icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
+        .Contacts | .MonthEnd => icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
         .Reports => app.reports_actions()
         .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}<a class=\"button outline\" href=\"/books/adjustments/new\" aria-label=\"Add adjustment\">${icon("plus")}<span>Add adjustment</span></a>${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
         .Vault => upload_button(app.library.me is .Waiting)

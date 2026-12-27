@@ -35,7 +35,7 @@ fn App.put_purchase(mut app: App, p: invoice.Purchase) {
 
 /// Learns from everything that's here, for the screens that need it.
 fn App.settle_sorter(mut app: App) {
-    if app.buying.sorter is .Some(_) || !(app.route is .Expenses | .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
+    if app.buying.sorter is .Some(_) || !(app.route is .Expenses | .MonthEnd | .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
     app.buying.sorter = .Some(invoice.Sorter.of(app.library.purchases.all(), app.library.names()))
     // What's open was filled in before there was anything to learn from.
     let form = std.mem.take(mut app.buying.form) ?? { return }
@@ -74,12 +74,15 @@ fn App.is_closed(app: App, p: invoice.Purchase) -> bool {
     !last.is_empty() && p.date.len() >= 7 && !(std.text.cmp(p.date[0..7], last) is .Greater)
 }
 
-/// What still needs a category, the vendor with the most first.
-fn App.unsorted(app: App) -> Vec<Unsorted> {
+/// Whether its lines are being given a category, or it's on its way to the account.
+fn App.is_sorting(app: App, p: invoice.Purchase) -> bool { std.slice.any(app.buying.sorting, { x => x.id == p.id }) || app.library.purchases.moving.contains(p.id) }
+
+/// What still needs a category in a month, or in all of them for "", the vendor with the most first.
+fn App.unsorted(app: App, month: str) -> Vec<Unsorted> {
     let out: Vec<Unsorted> = []
     let .Some(s) = app.buying.sorter else { return out }
     for p in app.library.purchases.all() {
-        if std.slice.any(app.buying.sorting, { x => x.id == p.id }) || app.library.purchases.moving.contains(p.id) || app.is_closed(p) { continue }
+        if !p.date.starts_with(month) || app.is_sorting(p) || app.is_closed(p) { continue }
         for i in 0..p.lines.len() {
             let l = p.lines[i]
             if !l.category.is_empty() { continue }
@@ -100,17 +103,23 @@ fn App.unsorted(app: App) -> Vec<Unsorted> {
 
 /// Asks about the vendors that nothing is known of, once for each.
 fn App.unsorted_view(app: App) -> str {
-    let .Some(s) = app.buying.sorter else { return "" }
-    let all = app.unsorted()
+    let (nudge, rows) = app.unsorted_rows("", OFFERS)
+    "$nudge${when(!rows.is_empty(), "<section class=\"offers sorting\" aria-labelledby=\"sorting\"><h2 id=\"sorting\">What were these for?</h2><p>Say it once for each vendor. The next ones are sorted for you.</p>$rows</section>")}"
+}
+
+/// The offer to sort what's known, and a question for each of the first vendors that nothing is known of.
+fn App.unsorted_rows(app: App, month: str, limit: u64) -> (str, str) {
+    let .Some(s) = app.buying.sorter else { return ("", "") }
+    let all = app.unsorted(month)
     let known: u64 = 0
     for u in all { if !u.sure.is_empty() { known += u.lines.len() } }
-    let out = when(known > 0, "<div class=\"nudge\"><span>${plural(known, "older expense has", "older expenses have")} no category, and we know where ${if known == 1 { "it goes" } else { "they go" }}</span>${button("outline xs", "purchase.sort-all", "", "${icon("tick")}Sort ${if known == 1 { "it" } else { "them" }}")}</div>")
+    let nudge = when(known > 0, "<div class=\"nudge\"><span>${plural(known, "older expense has", "older expenses have")} no category, and we know where ${if known == 1 { "it goes" } else { "they go" }}</span>${button("outline xs", "purchase.sort-all", month, "${icon("tick")}Sort ${if known == 1 { "it" } else { "them" }}")}</div>")
     all.retain({ u => u.sure.is_empty() })
-    if all.is_empty() { return out }
+    if all.is_empty() { return (nudge, "") }
     let names = app.library.purchases.categories()
     let common = app.library.purchases.common_categories()
-    out.push("<section class=\"offers sorting\" aria-labelledby=\"sorting\"><h2 id=\"sorting\">What were these for?</h2><p>Say it once for each vendor. The next ones are sorted for you.</p><ul>")
-    for i in 0..std.num.min(all.len(), OFFERS) {
+    let out = "<ul>"
+    for i in 0..std.num.min(all.len(), limit) {
         let u = all[i]
         let (place, line) = u.lines[0]
         let key = "${place.key()} $line"
@@ -121,8 +130,8 @@ fn App.unsorted_view(app: App) -> str {
         for name in names { rest.push(option(name, name, "")) }
         out.push("<li><div><strong><a href=\"/expenses/${esc(place.key())}\">${esc(u.vendor)}</a></strong><p>${when(!u.description.is_empty(), "${esc(u.description)}, ")}${when(n > 1, "$n expenses, ")}${sums_text(u.sums)}</p></div><div class=\"picks\" role=\"group\" aria-label=\"Category for ${esc(u.vendor)}\">$picks${picker("purchase.sort", esc(key), "Another category for ${esc(u.vendor)}", rest)}</div></li>")
     }
-    out.push("</ul>${when(all.len() > OFFERS, "<p class=\"note\">${all.len() - std.num.min(all.len(), OFFERS)} more after these.</p>")}</section>")
-    out
+    out.push("</ul>${when(all.len() > limit, "<p class=\"note\">${all.len() - std.num.min(all.len(), limit)} more after these.</p>")}")
+    (nudge, out)
 }
 
 /// The categories used most, for a vendor that says nothing by itself.
@@ -190,7 +199,7 @@ fn App.answer_sorting(mut app: App, e: Event) {
     let place = place_of(parts[0]) ?? { return }
     let line = std.num.parse_u64(parts[1]) ?? { return }
     let changed: Vec<invoice.Purchase> = []
-    for u in app.unsorted() {
+    for u in app.unsorted("") {
         if !std.slice.any(u.lines, { l => l.0 == place && l.1 == line }) { continue }
         for (at, i) in u.lines {
             let k = changed.find_index({ p => place_in(p) == at }) ?? changed.len()
@@ -203,10 +212,10 @@ fn App.answer_sorting(mut app: App, e: Event) {
 }
 
 /// Sorts what has no category yet and would get one now.
-fn App.sort_all(mut app: App) {
+fn App.sort_all(mut app: App, month: str) {
     let changed: Vec<invoice.Purchase> = []
     if app.buying.sorter is .Some(s) {
-        for u in app.unsorted() {
+        for u in app.unsorted(month) {
             if u.sure.is_empty() { continue }
             for (at, _) in u.lines {
                 if std.slice.any(changed, { p => place_in(p) == at }) { continue }

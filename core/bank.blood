@@ -300,6 +300,26 @@ fn accounts_of(statements: [view BankStatement]) -> Vec<BankAccount> {
 /// The first day on any statement, and the last one that every account has a statement for.
 pub struct Stretched { pub from: str, pub day: str }
 
+/// What there is of one account: its first and last day, and the months with a line.
+pub struct AccountDays { pub name: str, pub from: str, pub day: str, pub months: Vec<str> }
+
+pub fn account_days(statements: [view BankStatement]) -> Vec<AccountDays> {
+    let out: Vec<AccountDays> = []
+    for a in accounts_of(statements) {
+        let one = AccountDays { name: a.name.clone(), from: "", day: "", months: [] }
+        for s in a.statements {
+            for l in statements[s].lines {
+                if one.from.is_empty() || std.text.cmp(l.day, one.from) is .Less { one.from = l.day.clone() }
+                if std.text.cmp(l.day, one.day) is .Greater { one.day = l.day.clone() }
+                let month: str = l.day[0..7].clone()
+                if !one.months.contains(month) { one.months.push(move month) }
+            }
+        }
+        out.push(move one)
+    }
+    out
+}
+
 /// None when there's no day that all accounts have.
 pub fn days_covered(statements: [view BankStatement]) -> Option<Stretched> {
     let (from, day) = ("", "")

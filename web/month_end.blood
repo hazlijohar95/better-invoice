@@ -1,0 +1,348 @@
+/// The checklist for closing a month: what's still to do, what's worth a look, and the figures. Like the list on the
+/// dashboard it's worked out each time, so doing something is what ticks it off, and nothing here is stored.
+namespace web
+
+pub struct MonthEnd {
+    /// `YYYY-MM`, or "" for the last one that's over.
+    pub month: str = ""
+}
+
+/// How many vendors, bank lines or remarks are shown at once.
+const SHOWN: u64 = 8
+
+/// The statements in one currency next to the books.
+struct BankSide { currency: str, r: invoice.Reconciled, days: Option<invoice.Stretched>, accounts: Vec<invoice.AccountDays> }
+
+/// `books` are the ones that count things when they're invoiced, as if no month were closed.
+fn App.bank_sides(app: App, books: invoice.Books) -> Vec<BankSide> {
+    let out: Vec<BankSide> = []
+    for code in app.bank_currencies() {
+        let statements = app.statements_in(code)
+        out.push(BankSide { currency: code.clone(), days: invoice.days_covered(statements), accounts: invoice.account_days(statements), r: invoice.reconcile(statements, books.movements(code)) })
+    }
+    out
+}
+
+/// What has to be done in one month, besides what's only worth a look.
+struct MonthWork {
+    month: str
+    /// Nothing has to be done in it any more, whatever it was closed with.
+    closed: bool = false
+    /// Costs without a category.
+    costs: u64 = 0
+    /// Bank lines that aren't in the books.
+    lines: u64 = 0
+    /// Whether the statements stop before this month: 1 or 0.
+    ends: u64 = 0
+    /// What the books point out.
+    findings: u64 = 0
+}
+
+fn MonthWork.count(w: MonthWork) -> u64 { if w.closed { 0 } else { w.costs + w.lines + w.ends + w.findings } }
+
+/// The open months and the closed ones that something was left in, newest first, and which open one each finding of the books
+/// belongs to.
+struct Works { last: str, rows: Vec<MonthWork>, findings: Vec<str> }
+
+fn Works.at(mut w: Works, move month: str) -> u64 {
+    if w.rows.find_index({ x => x.month == month }) is .Some(i) { return i }
+    w.rows.push(MonthWork { closed: is_through(month, w.last), month })
+    w.rows.len() - 1
+}
+
+/// Whether a month is closed, when `last` is the last one that is.
+fn is_through(month: str, last: str) -> bool { !last.is_empty() && !is_later(month, last) }
+
+fn is_later(a: str, b: str) -> bool { std.text.cmp(a, b) is .Greater }
+
+fn App.works(app: App, b: invoice.Books, sides: [BankSide]) -> Works {
+    let now = app.today[0..7].clone()
+    let last = app.closed()
+    let out = Works { last: last.clone(), rows: [MonthWork { month: m.clone() } for m in app.closes(b, now)], findings: [] }
+    for p in app.library.purchases.all() {
+        if p.date.len() < 7 || is_later(p.date[0..7], now) || (app.is_closed(p) && !is_through(p.date[0..7], last)) { continue }
+        for l in p.lines {
+            if !l.category.is_empty() { continue }
+            let i = out.at(p.date[0..7].clone())
+            out.rows[i].costs += 1
+        }
+    }
+    for side in sides {
+        let statements = app.statements_in(side.currency)
+        for s in 0..statements.len() {
+            for i in 0..statements[s].lines.len() {
+                let month = statements[s].lines[i].day[0..7]
+                if !(side.r.ties[s][i] is .Nothing) || is_later(month, now) { continue }
+                let at = out.at(month.clone())
+                out.rows[at].lines += 1
+            }
+        }
+    }
+    // Another account that goes on is enough: this one may be closed.
+    for w in mut out.rows {
+        if !is_later(now, w.month) || std.slice.any(sides, { x => std.slice.any(x.accounts, { a => a.months.contains(w.month) }) }) { continue }
+        if std.slice.any(sides, { x => std.slice.any(x.accounts, { a => is_later(w.month, a.day[0..7]) }) }) { w.ends = 1 }
+    }
+    if !b.findings.is_empty() {
+        if !std.slice.any(out.rows, { x => !x.closed }) { let _ = out.at(if last.is_empty() { now.clone() } else { invoice.month_after(last) }) }
+        out.rows.sort_by { x, y => std.text.cmp(y.month, x.month) }
+        let open: Vec<str> = [w.month.clone() for w in out.rows if !w.closed]
+        // The first and the last day of each document.
+        let days: std.Map<str, (str, str)> = std.Map.new()
+        for p in b.postings {
+            let key = address_of(p.about)
+            let first: str = if days.lookup(key) is .Some(d) { d.0.clone() } else { p.day.clone() }
+            days.insert(move key, (move first, p.day.clone()))
+        }
+        for f in b.findings {
+            // What a charge is counts from the start. The others are about money that moved, up to the last time.
+            let day: str = if days.lookup(address_of(f.about)) is .Some(d) { if f.doubt is .Unclear { d.0.clone() } else { d.1.clone() } } else { "" }
+            // What's in a closed month, or in none, is put right in the first one that's open.
+            let month = open[0].clone()
+            for m in open { if day.is_empty() || !is_later(day[0..7], m) { month = m.clone() } }
+            let at = out.at(month.clone())
+            out.rows[at].findings += 1
+            out.findings.push(move month)
+        }
+    }
+    out.rows.sort_by { x, y => std.text.cmp(y.month, x.month) }
+    out
+}
+
+fn App.month_end_address(app: App) -> str {
+    let query: str = ""
+    push_part(mut query, "month", app.month_end.month)
+    "/month-end$query"
+}
+
+fn App.read_month_end(mut app: App, query: str) { app.month_end = MonthEnd { month: std.url.query_param(query, "month") ?? "" } }
+
+/// The one in the address, or else the last one that's over, which is the one to close.
+fn App.month_shown(app: App, rows: [MonthWork]) -> str {
+    let (m, now) = (app.month_end.month.clone(), app.today[0..7].clone())
+    if m.len() == 7 && invoice.is_period(m) && !is_later(m, now) { return m }
+    for w in rows { if !w.closed && is_later(now, w.month) { return w.month.clone() } }
+    if !app.closed().is_empty() { return app.closed() }
+    if rows.is_empty() { month_before(now) } else { rows[0].month.clone() }
+}
+
+@derive(Copy, Eq)
+enum Mark { Done, Todo, Look }
+
+/// One step. `text` and `body` are markup.
+fn step(mark: Mark, title: str, text: str, body: str) -> str {
+    let (look, picture, name) = match mark {
+        .Done => ("done", "tick", "Done")
+        .Todo => ("open", "arrow-right", "To do")
+        .Look => ("look", "eye-scanner", "Worth a look")
+    }
+    "<li class=\"step $look\"><span class=\"step-mark\">${icon(picture)}</span><div><h2><span class=\"unseen\">$name: </span>$title</h2>${when(!text.is_empty(), "<p>$text</p>")}$body</div></li>"
+}
+
+/// At most `SHOWN` of these, and how many more there are.
+fn step_rows(look: str, rows: [str]) -> str {
+    if rows.is_empty() { return "" }
+    let shown = ""
+    for i in 0..std.num.min(rows.len(), SHOWN) { shown.push(rows[i]) }
+    "<ul class=\"$look\">$shown</ul>${when(rows.len() > SHOWN, "<p class=\"note\">${rows.len() - std.num.min(rows.len(), SHOWN)} more after these.</p>")}"
+}
+
+fn cost_row(p: invoice.Purchase, l: invoice.Cost) -> str {
+    let what = if l.category.is_empty() { l.description.clone() } else { l.category.clone() }
+    "<li><div><strong><a href=\"/expenses/${esc(place_in(p).key())}\">${esc(p.vendor)}</a></strong>${when(!what.is_empty(), "<p>${esc(what)}</p>")}</div><b class=\"number\">${esc(invoice.format_money(p.currency, l.amount))}</b></li>"
+}
+
+fn App.costs_step(app: App, w: MonthWork) -> str {
+    let sorted: Vec<str> = []
+    let left: Vec<str> = []
+    for p in app.library.purchases.all() {
+        if !p.date.starts_with(w.month) { continue }
+        for l in p.lines { if l.guessed { sorted.push(cost_row(p, l)) } else if l.category.is_empty() { left.push(cost_row(p, l)) } }
+    }
+    let known = when(!sorted.is_empty(), "<details class=\"figures\"><summary>${plural(sorted.len(), "cost was", "costs were")} sorted for you${icon("chevron-down")}</summary>${step_rows("remarks", sorted)}</details>")
+    if w.costs == 0 { return step(.Done, "Every cost has a category", "", known) }
+    let title = plural(w.costs, "cost has no category", "costs have no category")
+    if w.closed { return step(.Look, title, "The month was closed like this.", "${step_rows("remarks", left)}$known") }
+    let (nudge, rows) = app.unsorted_rows(w.month, SHOWN)
+    let text: str = if app.buying.sorting.is_empty() { "Say it once for each vendor. The next ones are sorted for you." } else { "Saving what you chose…" }
+    step(.Todo, title, text, "$nudge${when(!rows.is_empty(), "<div class=\"offers\">$rows</div>")}$known")
+}
+
+/// How many days an account may have no line at the start or the end of a month, before that's pointed out.
+const QUIET: i64 = 7
+
+/// What the statements don't have of a month, for each account. One that starts later may be new, so it only counts when its
+/// currency has nothing else.
+fn App.uncovered(app: App, month: str, sides: [BankSide]) -> Vec<str> {
+    let out: Vec<str> = []
+    let is_over = is_later(app.today[0..7], month)
+    let (first, last) = ("$month-01", invoice.last_day(month, app.today))
+    for side in sides {
+        let others = std.slice.any(side.accounts, { a => a.months.contains(month) })
+        for a in side.accounts {
+            let name = "${esc(a.name)} (${esc(side.currency)})"
+            if a.months.contains(month) {
+                if (invoice.days_between(first, a.from) ?? 0) > QUIET { out.push("$name starts on ${day_text(a.from)}.") }
+                if is_over && (invoice.days_between(a.day, last) ?? 0) > QUIET { out.push("$name stops on ${day_text(a.day)}.") }
+            } else if is_later(month, a.day[0..7]) {
+                if is_over || !others { out.push("$name stops on ${day_text(a.day)}.") }
+            } else if is_later(a.from[0..7], month) {
+                if !others { out.push("$name starts on ${day_text(a.from)}.") }
+            } else { out.push("$name has no lines in ${month_text(month)}.") }
+        }
+    }
+    out
+}
+
+fn App.bank_step(app: App, w: MonthWork, sides: [BankSide]) -> str {
+    let add = "<div class=\"step-actions\"><a class=\"button outline xs\" href=\"/bank\">Go to Bank</a></div>"
+    if sides.is_empty() { return step(.Look, "There's no bank statement to compare with", "Add one, and each line is matched to your books.", add) }
+    let rows: Vec<str> = []
+    for side in sides {
+        let statements = app.statements_in(side.currency)
+        for s in 0..statements.len() {
+            for i in 0..statements[s].lines.len() {
+                let l = statements[s].lines[i]
+                if !(side.r.ties[s][i] is .Nothing) || !l.day.starts_with(w.month) { continue }
+                rows.push("<li><div><strong><a href=\"/bank?currency=${esc(side.currency)}\">${esc(l.text)}</a></strong><p>${day_text(l.day)}, ${esc(statements[s].account)}</p></div><b class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(side.currency, l.amount))}</b></li>")
+            }
+        }
+    }
+    let text = std.text.join(app.uncovered(w.month, sides), " ")
+    let covered = std.slice.any(sides, { x => std.slice.any(x.accounts, { a => a.months.contains(w.month) }) })
+    if !rows.is_empty() {
+        let title = plural(rows.len(), "bank line isn't in your books", "bank lines aren't in your books")
+        let body = "${step_rows("remarks", rows)}$add"
+        return if w.closed { step(.Look, title, "The month was closed like this. $text", body) } else { step(.Todo, title, "Match ${if rows.len() == 1 { "it" } else { "each" }} to a payment, or add what's missing. $text", body) }
+    }
+    if w.ends > 0 && !w.closed { return step(.Todo, "Add the bank statement for ${month_text(w.month)}", text, add) }
+    if !covered { return step(.Look, "No bank statement covers ${month_text(w.month)}", text, add) }
+    if !text.is_empty() { return step(.Look, "Your bank statements may not cover all of ${month_text(w.month)}", "Every line they have is in your books. $text", add) }
+    step(.Done, "Every bank line is in your books", "", "")
+}
+
+fn App.findings_step(app: App, w: MonthWork, b: invoice.Books, months: [str]) -> str {
+    if w.findings == 0 { return step(.Done, "Your books add up", "", "") }
+    let rows: Vec<str> = []
+    for i in 0..b.findings.len() { if months[i] == w.month { rows.push(app.finding_view(b.findings[i])) } }
+    step(.Todo, "${plural(w.findings, "thing", "things")} to put right", "", step_rows("remarks", rows))
+}
+
+/// What may be fine, and only its owner can tell. `open` are the books as if no month were closed.
+fn App.remarks(app: App, month: str, open: invoice.Books, sides: [BankSide]) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = invoice.last_day(month, app.today)
+    let is_over = is_later(app.today[0..7], month)
+    if is_over {
+        for a in open.absent(month) {
+            let amount = esc(invoice.format_money(a.currency, a.amount))
+            let before = month_text(month_before(month))
+            let key = Place { storage: a.last.storage, id: a.last.id.clone() }.key()
+            let (title, action) = match a.last.kind {
+                .Purchase => ("Nothing from ${esc(a.name)}", "<a class=\"button outline xs\" href=\"/expenses/new\">Add expense</a>")
+                .Adjustment => ("No ${esc(a.name)}", "<a class=\"button outline xs\" href=\"/books/adjustments/new?copy=${esc(key)}\">Copy the last one</a>")
+                _ => ("Nothing billed to ${esc(a.name)}", "<a class=\"button outline xs\" href=\"/create/invoice\">Create invoice</a>")
+            }
+            out.push(finding_row(title, "It was there the three months before. <a href=\"${esc(address_of(a.last))}\">$before</a> had $amount.", action))
+        }
+    }
+    let all = app.library.purchases.all()
+    for (i, j) in invoice.twins(all, month) {
+        let (p, other) = (all[i], all[j])
+        out.push(finding_row("${esc(purchase_name(p))} may be here twice", "${day_text(p.date)}, ${money(p.currency, try p.total())}. Delete one if it's the same.", "<a class=\"button outline xs\" href=\"/expenses/${esc(place_in(p).key())}\">Open one</a><a class=\"button outline xs\" href=\"/expenses/${esc(place_in(other).key())}\">Open the other</a>"))
+    }
+    for side in sides {
+        let days = side.days ?? { continue }
+        let n: u64 = 0
+        for i in 0..side.r.movements.len() { if side.r.movements[i].day.starts_with(month) && side.r.is_missing(i, days) { n += 1 } }
+        if n > 0 { out.push(finding_row("${plural(n, "payment is", "payments are")} on no ${esc(side.currency)} statement", "The bank may have ${if n == 1 { "it" } else { "them" }} in the next month.", "<a class=\"button outline xs\" href=\"/bank?currency=${esc(side.currency)}\">Go to Bank</a>")) }
+    }
+    let (late, overdue) = (0u64, 0u64)
+    for p in all { if p.due_date is .Some(day) && !is_later(day, last) && p.due(app.today) is .Late && app.is_owed(p) { late += 1 } }
+    for r in app.library.records() {
+        let day: str = r.invoice_fields.invoice_details.due_date ?? ""
+        if !day.is_empty() && !is_later(day, last) && state_of(r, app.today) is .Overdue { overdue += 1 }
+    }
+    if late > 0 { out.push(finding_row("${plural(late, "bill is", "bills are")} late", "Due by ${day_text(last)}. If you paid ${if late == 1 { "it" } else { "them" }}, note the payment.", "<a class=\"button outline xs\" href=\"/bills\">Go to Bills</a>")) }
+    if overdue > 0 { out.push(finding_row("${plural(overdue, "invoice is", "invoices are")} overdue", "Due by ${day_text(last)}. If you were paid, note the payment.", "<a class=\"button outline xs\" href=\"/invoices?status=overdue\">See ${if overdue == 1 { "it" } else { "them" }}</a>")) }
+    out
+}
+
+/// What was earned and spent, next to the month before, counted the way the reports are.
+fn App.review_step(app: App, b: invoice.Books, month: str) -> str {
+    let before = month_before(month)
+    let rows = ""
+    for c in b.currencies {
+        let (earned, was_earned) = (b.flows(.Earned, c, month).total, b.flows(.Earned, c, before).total)
+        let (spent, was_spent) = (b.flows(.Spent, c, month).total, b.flows(.Spent, c, before).total)
+        if earned.is_zero() && spent.is_zero() && was_earned.is_zero() && was_spent.is_zero() { continue }
+        rows.push("<tbody>")
+        for (name, now, then) in [("Earned", earned, was_earned), ("Spent", spent, was_spent), ("Net profit", earned.saturating_sub(spent), was_earned.saturating_sub(was_spent))] {
+            rows.push("<tr><th scope=\"row\">$name${when(b.currencies.len() > 1, " <small>${esc(c)}</small>")}</th><td class=\"number\">${statement_amount(c, then)}</td><td class=\"number\">${statement_amount(c, now)}</td><td class=\"number\">${percent_text(now, then)}</td></tr>")
+        }
+        rows.push("</tbody>")
+    }
+    if rows.is_empty() { return step(.Look, "Look over the figures", "Nothing was earned or spent in ${month_text(month)}.", "") }
+    let links = ""
+    for (show, name) in [("trends", "What changed"), ("profit", "Profit and loss"), ("balance", "Balance sheet"), ("cash", "Cash flow")] { links.push("<a class=\"button outline xs\" href=\"/reports?show=$show&amp;period=$month\">$name</a>") }
+    let text = if app.ledger.basis is .Cash { "Sales and expenses count when they're paid." } else { "Sales and expenses count when they're invoiced." }
+    step(.Look, "Look over the figures", text, "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\"><span class=\"unseen\">Figure</span></th><th scope=\"col\" class=\"number\">${month_text(before)}</th><th scope=\"col\" class=\"number\">${month_text(month)}</th><th scope=\"col\" class=\"number\">Change</th></tr></thead>$rows</table></div><div class=\"step-actions\">$links</div>")
+}
+
+fn App.close_step(app: App, w: MonthWork, rows: [MonthWork], b: invoice.Books) -> str {
+    let (last, name) = (app.closed(), month_text(w.month))
+    if is_through(w.month, last) {
+        return step(.Done, "$name is closed", "What changes in it now is posted in ${month_text(invoice.month_after(last))}, as a correction.", when(w.month == last, "<div class=\"step-actions\">${button("ghost xs", "books.reopen", last, "Reopen")}</div>"))
+    }
+    if !is_later(app.today[0..7], w.month) { return step(.Look, "Close $name once it's over", "Its figures then stay the same, whatever you change later.", "") }
+    if app.closes(b, w.month).is_empty() { return step(.Look, "There's nothing in $name to close", "", "") }
+    let text = "Its figures then stay the same, whatever you change later."
+    let earlier = 0u64
+    let left = 0u64
+    let first: str = ""
+    for x in rows {
+        if !is_later(w.month, x.month) || x.closed { continue }
+        earlier += 1
+        if x.count() > 0 {
+            left += x.count()
+            first = x.month.clone()
+        }
+    }
+    if earlier > 0 { text.push(" ${plural(earlier, "earlier month is", "earlier months are")} closed with it.") }
+    if left > 0 { text.push(" <a href=\"/month-end?month=$first\">${plural(left, "thing is", "things are")} still to do there</a>.") }
+    let ready = w.count() == 0 && left == 0
+    step(.Todo, "Close $name", text, "<div class=\"step-actions\">${button(if ready { "xs" } else { "outline xs" }, "books.close", w.month, "Close $name")}</div>")
+}
+
+fn App.month_end_view(app: App) -> str {
+    let out = "<div class=\"page-body month-end\">"
+    let trouble = app.books_trouble()
+    if app.library.statements.failed() { trouble.push("Some bank statements couldn't be loaded. ") }
+    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
+    if !app.bank_settled() || !app.library.purchases_settled() { return "$out${bones("Loading your checklist…")}</div>" }
+    let b = app.books(.Accrual)
+    let last = app.closed()
+    let open = app.open_books(.Accrual)
+    let sides = app.bank_sides(open)
+    if b.currencies.is_empty() && last.is_empty() && sides.is_empty() {
+        return "$out${blank(figures_art(), "Nothing to close yet", "Once you have invoices or expenses, this lists what to check before you close a month.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/expenses/new\">Add expense</a></div>")}</div>"
+    }
+    let works = app.works(b, sides)
+    let month = app.month_shown(works.rows)
+    let chips = [w.clone() for w in works.rows if !w.closed]
+    for m in [last.clone(), month.clone()] { if !m.is_empty() && !std.slice.any(chips, { x => x.month == m }) { chips.push(MonthWork { month: m.clone(), closed: is_through(m, last) }) } }
+    chips.sort_by { x, y => std.text.cmp(y.month, x.month) }
+    out.push("<nav class=\"month-tabs\" aria-label=\"Month\">")
+    for w in chips {
+        let n = w.count()
+        out.push("<a href=\"/month-end?month=${w.month}\"${when(w.month == month, " aria-current=\"page\"")}>${month_text(w.month)}${if n > 0 { "<span class=\"left\">$n<span class=\"unseen\"> to do</span></span>" } else if w.closed { "${icon("tick")}<span class=\"unseen\">Closed</span>" } else { "" }}</a>")
+    }
+    out.push("</nav>")
+    let w = (if works.rows.find_index({ x => x.month == month }) is .Some(i) { works.rows[i].clone() } else { MonthWork { month: month.clone(), closed: is_through(month, last) } })
+    let (n, name) = (w.count(), month_text(month))
+    let head: str = if n > 0 { "${plural(n, "thing", "things")} to do in $name" } else if w.closed { "$name is closed" } else if !is_later(app.today[0..7], month) { "Nothing to do in $name so far" } else { "Nothing left to do in $name" }
+    let remarks = app.remarks(month, open, sides)
+    let looks = if remarks.is_empty() { step(.Done, "Nothing looks out of place", "", "") } else { step(.Look, "${plural(remarks.len(), "thing", "things")} worth a look", if w.closed { "These may be fine." } else { "These may be fine. You can close the month either way." }, step_rows("remarks", remarks)) }
+    out.push("<p class=\"month-state\" role=\"status\">$head</p><ol class=\"steps\">${app.costs_step(w)}${app.bank_step(w, sides)}${app.findings_step(w, b, works.findings)}$looks${if app.ledger.basis is .Cash { app.review_step(app.books(.Cash), month) } else { app.review_step(b, month) }}${app.close_step(w, works.rows, b)}</ol></div>")
+    out
+}

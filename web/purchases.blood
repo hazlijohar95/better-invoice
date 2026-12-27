@@ -209,18 +209,9 @@ fn App.written_purchase(app: App, form: PurchaseForm) -> (invoice.Purchase, Vec<
     (move p, move issues)
 }
 
-/// Another purchase that seems to be the same: the vendor's number is the same, or without one the day and
-/// the total are.
+/// Another purchase that seems to be the same.
 fn App.twin_purchase(app: App, p: invoice.Purchase) -> Option<invoice.Purchase> {
-    if p.vendor.is_empty() { return .None }
-    let total = (try p.total()).ok()
-    for each in app.library.purchases.all() {
-        if each.id == p.id || std.text.lower(each.vendor) != std.text.lower(p.vendor) { continue }
-        let same = if !p.number.is_empty() && !each.number.is_empty() { std.text.lower(each.number) == std.text.lower(p.number) } else {
-            each.date == p.date && each.currency == p.currency && (try each.total()).ok() == total
-        }
-        if same { return .Some(each.to_owned()) }
-    }
+    for each in app.library.purchases.all() { if p.is_twin(each) { return .Some(each.to_owned()) } }
     .None
 }
 
@@ -487,7 +478,7 @@ fn App.on_purchases(mut app: App, e: Event) {
             app.follow_purchase(e)
         }
         "purchase.sort" => app.answer_sorting(e)
-        "purchase.sort-all" => app.sort_all()
+        "purchase.sort-all" => app.sort_all(e.key)
         "purchase.sorted" => app.on_sorted(e)
         "purchase.category" => {
             app.buying.category = if app.buying.category == e.key { "" } else { e.key.clone() }
