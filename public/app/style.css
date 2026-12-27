@@ -374,7 +374,7 @@ main.fills { padding-bottom: 12px; }
 .custom input { flex: 1 1 100%; }
 .custom span { display: none; }
 
-.chips { display: flex; gap: 6px; padding: 1px; overflow-x: auto; scrollbar-width: none; }
+.chips { position: relative; display: flex; gap: 6px; padding: 1px; overflow-x: auto; scrollbar-width: none; }
 .chips > * { display: flex; flex: none; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 99px; background: var(--secondary); font-size: 13px; transition: background-color var(--quick); }
 .chips > *:hover { background: rgb(255 255 255 / 15%); }
 .chips > :is([aria-pressed="true"], [aria-current]) { background: var(--key); color: var(--key-foreground); }
@@ -573,7 +573,7 @@ tr:has(+ .more-row), .more-row { background: color-mix(in oklab, var(--foregroun
 
 /* Tables */
 
-.table-wrap { overflow-x: auto; }
+.table-wrap { position: relative; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { font-weight: 500; text-align: left; white-space: nowrap; }
 thead th { height: 34px; padding: 0 12px; border-bottom-width: 1px; color: var(--muted-foreground); font-size: 12px; }

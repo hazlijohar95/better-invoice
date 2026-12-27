@@ -306,6 +306,12 @@ const isScreen = (path) => screens.some((s) => (s.endsWith("*") ? path.startsWit
 document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element)) return
   const link = e.target.closest("a[href]")
+  // A place on the open page, which isn't an address of its own.
+  if (link?.getAttribute("href").startsWith("#")) {
+    e.preventDefault()
+    document.getElementById(link.hash.slice(1))?.scrollIntoView()
+    return
+  }
   if (link && link.origin === location.origin && isScreen(link.pathname) && !link.target && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     document.documentElement.classList.remove("sidebar-open")
