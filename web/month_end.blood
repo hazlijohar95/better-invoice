@@ -58,7 +58,9 @@ fn is_later(a: str, b: str) -> bool { std.text.cmp(a, b) is .Greater }
 fn App.works(app: App, b: invoice.Books, sides: [BankSide]) -> Works {
     let now = app.today[0..7].clone()
     let last = app.closed()
-    let out = Works { last: last.clone(), rows: [MonthWork { month: m.clone() } for m in app.closes(b, now)], findings: [] }
+    let out = Works { last: last.clone(), rows: [], findings: [] }
+    // Also what's only in this browser while the account is what gets closed.
+    for p in b.postings { if is_later(p.day[0..7], last) && !is_later(p.day[0..7], now) { let _ = out.at(p.day[0..7].clone()) } }
     for p in app.library.purchases.all() {
         if p.date.len() < 7 || is_later(p.date[0..7], now) || (app.is_closed(p) && !is_through(p.date[0..7], last)) { continue }
         for l in p.lines {
@@ -295,7 +297,14 @@ fn App.close_step(app: App, w: MonthWork, rows: [MonthWork], b: invoice.Books) -
         return step(.Done, "$name is closed", "What changes in it now is posted in ${month_text(invoice.month_after(last))}, as a correction.", when(w.month == last, "<div class=\"step-actions\">${button("ghost xs", "books.reopen", last, "Reopen")}</div>"))
     }
     if !is_later(app.today[0..7], w.month) { return step(.Look, "Close $name once it's over", "Its figures then stay the same, whatever you change later.", "") }
-    if app.closes(b, w.month).is_empty() { return step(.Look, "There's nothing in $name to close", "", "") }
+    if app.closes(b, w.month).is_empty() {
+        for p in b.postings {
+            if !p.day.starts_with(w.month) { continue }
+            let (to, where_to) = match p.about.kind { .Purchase => ("/expenses", "Expenses"), .Adjustment => ("/books", "Books"), _ => ("/invoices", "Invoices") }
+            return step(.Look, "$name isn't in your account", "What's in it is only in this browser. Move it to your account to close it there.", "<div class=\"step-actions\"><a class=\"button outline xs\" href=\"$to\">Go to $where_to</a></div>")
+        }
+        return step(.Look, "There's nothing in $name to close", "", "")
+    }
     let text = "Its figures then stay the same, whatever you change later."
     let earlier = 0u64
     let left = 0u64
