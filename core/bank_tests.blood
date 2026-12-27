@@ -207,3 +207,7 @@ test "two statements of one day follow each other, whichever comes first" {
         assert c is .Some(x) && x.bank == num("960") && x.before == num("1000") && x.gaps.is_zero()
     }
 }
+
+test "a file that has its headings again on each page keeps every page" {
+    assert lines_in("Date,Description,Amount\n01/12/2026,A,-1.00\nDate,Description,Amount\n02/12/2026,B,-2.00\n03/12/2026,C,3.00\n") == "2026-12-01 A -1; 2026-12-02 B -2; 2026-12-03 C 3"
+}

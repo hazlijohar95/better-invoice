@@ -202,6 +202,8 @@ pub fn BankFile.of(text: str) -> Option<BankFile> {
 
 /// The first transaction, when there may be a row above the names that looks like one: `Account,12345678,Exported,24/12/2026`.
 fn below_names(rows: [Vec<str>], start: u64) -> u64 {
+    // With names above it already, the ones further down are those of the next page.
+    for i in 0..start { if is_names(rows[i]) && names_day(rows[i]) { return start } }
     for i in start + 1..rows.len() {
         if !is_names(rows[i]) || !names_day(rows[i]) { continue }
         let before: u64 = 0

@@ -340,8 +340,10 @@ fn run(config: Config, req: http.Request, entry: Entry) -> http.Response needs {
         .RemovePayment => change_payment(caller(req)?, id, req.param(1) ?? "", .None, today)?
         .Adjustments => json(200, list_adjustments(caller(req)?)?.known()?)
         .Adjustment => {
-            let row = find_row(caller(req)?, ADJUSTMENTS, id)?.known()? ?? { return refuse(404, NO_ADJUSTMENT) }
-            if row.adjustment() is .Some(a) { json(200, a.clone()) } else { refuse(500, UNREADABLE_ADJUSTMENT) }
+            let asked = find_row(caller(req)?, ADJUSTMENTS, id)?
+            let names = asked.names()
+            let row = (move asked).known()? ?? { return refuse(404, NO_ADJUSTMENT) }
+            if row.adjustment(names) is .Some(a) { json(200, a.clone()) } else { refuse(500, UNREADABLE_ADJUSTMENT) }
         }
         .SaveAdjustment => save_adjustment(caller(req)?, id, req.json<invoice.SaveAdjustment>()?)?
         .DeleteAdjustment => deleted(delete_row(caller(req)?, ADJUSTMENTS, id)?.known()?, NO_ADJUSTMENT)

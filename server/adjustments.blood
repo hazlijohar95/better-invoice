@@ -7,12 +7,16 @@ const NO_ROOM_FOR_ADJUSTMENT: str = "There's no room left in your account for mo
 
 const ADJUSTMENTS: Table = Table { name: "adjustments", created: .AdjustmentCreated, edited: .AdjustmentEdited, deleted: .AdjustmentDeleted, most: 2_000, bytes: 1_000_000 }
 
-fn TextRow.adjustment(row: TextRow) -> Option<invoice.Adjustment> needs { std.sys.Stdio } { row.read<invoice.Adjustment>("adjustment") }
+fn TextRow.adjustment(row: TextRow, names: invoice.Names) -> Option<invoice.Adjustment> needs { std.sys.Stdio } {
+    let found = row.read<invoice.Adjustment>("adjustment")?
+    .Some((move found).renamed(names))
+}
 
 /// None for each that can't be read, so that its owner is told about it.
 fn list_adjustments(who: Caller) -> Asked<Vec<Option<invoice.Adjustment>>> needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let asked = who.rows<TextRow>(who.texts(ADJUSTMENTS))?
-    Asked { user: asked.user.clone(), found: [row.adjustment() for row in asked.found] }
+    let names = asked.names()
+    Asked { user: asked.user.clone(), found: [row.adjustment(names) for row in asked.found] }
 }
 
 /// Saves an adjustment, new or changed, under the id its owner chose. The same one again, after an answer
@@ -29,10 +33,13 @@ fn save_adjustment(who: Caller, id: str, move body: invoice.SaveAdjustment) -> h
     let given = invoice.is_id(a.revision)
     if !given { a.revision = new_id()? }
     for _ in 0..TRIES {
-        let row = find_row(who, ADJUSTMENTS, id)?.known()?
+        let asked = find_row(who, ADJUSTMENTS, id)?
+        let names = asked.names()
+        let row = (move asked).known()?
+        a = (move a).renamed(names)
         let was: Option<str> = .None
         if row is .Some(r) {
-            let now = r.adjustment() ?? { return refuse(500, UNREADABLE_ADJUSTMENT) }
+            let now = r.adjustment(names) ?? { return refuse(500, UNREADABLE_ADJUSTMENT) }
             a.created_at = now.created_at
             let same = invoice.Adjustment { updated_at: now.updated_at, ..a.clone() }
             if given && same == now { return json(200, now) }

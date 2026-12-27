@@ -224,7 +224,7 @@ fn everything(who: Caller) -> Asked<Everything> needs { sql.Db, std.sys.Stdio } 
     for row in out.rows(bought)? { if row.purchase(names) is .Some(p) { purchases.push(p.clone()) } else { odd.push(row.clone()) } }
     let adjustments: Vec<invoice.Adjustment> = []
     let strange: Vec<TextRow> = []
-    for row in out.rows(adjusted)? { if row.adjustment() is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
+    for row in out.rows(adjusted)? { if row.adjustment(names) is .Some(a) { adjustments.push(a.clone()) } else { strange.push(row.clone()) } }
     let statements: Vec<invoice.BankStatement> = []
     let blurred: Vec<TextRow> = []
     for row in out.rows(banked)? { if row.statement() is .Some(s) { statements.push(s.clone()) } else { blurred.push(row.clone()) } }

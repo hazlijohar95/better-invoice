@@ -117,3 +117,23 @@ test "of two who change what they both read, the second is told, also when they 
         assert http.call(.Put, "/api/invoices/i", who, edit(inv, .None, "r9")).status == 422
     }
 }
+
+test "a renamed category has its new name in adjustments too, also in a month that's closed" {
+    provide { std.sys.Host, sql.sqlite.Memory, GoogleSays, Shelf, Bell, App(Config {}) } {
+        migrate()?
+        let who = signed_in(true, "ada")?
+        let cost = r#"{"adjustment":{"title":"Stock","date":"2026-11-05","currency":"USD","lines":[{"account":"expenses","label":"Cost of goods","amount":"7"},{"account":"bank","amount":"-7"}]}}"#
+        let bill = r#"{"purchase":{"vendor":"Mill","date":"2026-11-06","currency":"USD","lines":[{"category":"Cost of goods","amount":"10"}]}}"#
+        assert http.call(.Put, "/api/adjustments/a", who, cost).status == 201 && http.call(.Put, "/api/purchases/p", who, bill).status == 201
+        let gross = "\"Gross profit\""
+        let was = body_text(http.call(.Get, "/api/reports/profit?period=2026-11", who))
+        assert was.contains("-17") && was.contains("Cost of goods")
+        for closed in [false, true] {
+            if closed { assert http.call(.Put, "/api/closings/2026-11", who).status < 300 }
+            assert http.call(.Put, "/api/me/categories", who, if closed { r#"{"was":"COGS","now":"Goods sold"}"# } else { r#"{"was":"Cost of goods","now":"COGS"}"# }).status == 200
+            let now = body_text(http.call(.Get, "/api/reports/profit?period=2026-11", who))
+            assert now.contains(gross) && now.contains("-17") && now.contains(if closed { "Goods sold" } else { "COGS" }) && !now.contains(if closed { "COGS" } else { "Cost of goods" })
+            assert body_text(http.call(.Get, "/api/adjustments", who)).contains(if closed { "Goods sold" } else { "COGS" })
+        }
+    }
+}
