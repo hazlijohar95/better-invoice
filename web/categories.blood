@@ -35,7 +35,7 @@ fn App.put_purchase(mut app: App, p: invoice.Purchase) {
 
 /// Learns from everything that's here, for the screens that need it.
 fn App.settle_sorter(mut app: App) {
-    if app.buying.sorter is .Some(_) || !(app.route is .Expenses | .MonthEnd | .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
+    if app.buying.sorter is .Some(_) || !(app.route is .Expenses | .CostOfRevenue | .MonthEnd | .NewPurchase | .Purchase(_)) || !app.library.purchases_settled() { return }
     app.buying.sorter = .Some(invoice.Sorter.of(app.library.purchases.all(), app.library.names()))
     // What's open was filled in before there was anything to learn from.
     let form = std.mem.take(mut app.buying.form) ?? { return }
@@ -266,15 +266,16 @@ fn Kept.used_categories(p: Kept<invoice.Purchase>) -> Vec<Used> {
 /// How many vendors are named for each category.
 const NAMED: u64 = 3
 
-fn App.categories_settings(app: App) -> str {
-    if !app.library.purchases_settled() || app.library.defaults_state is .Waiting { return loading("Loading your categories…") }
+fn App.category_type(app: App, name: str) -> str { if app.is_direct(name) { "Cost of revenue" } else { "Expense" } }
+
+fn App.categories_page(app: App) -> Page {
+    if !app.library.purchases_settled() || app.library.defaults_state is .Waiting { return Page { body: "<div class=\"page-body\">${bones("Loading your categories…")}</div>" } }
     let used = app.library.purchases.used_categories()
     let rows = ""
     for u in used {
         let names = [esc(u.vendors[i]) for i in 0..std.num.min(u.vendors.len(), NAMED)]
         let more = u.vendors.len() - names.len()
-        let who = "${std.text.join(names, ", ")}${when(more > 0, " and $more more")}"
-        rows.push(setting(esc(u.name), "${plural(u.count, "expense", "expenses")} from $who", button("outline xs", "category", u.name, "Rename")))
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\"><a href=\"${esc(focus_address(.Spent, .Kind, u.name, "", "", ""))}\">${esc(u.name)}</a></th><td>${app.category_type(u.name)}</td><td>${std.text.join(names, ", ")}${when(more > 0, " and $more more")}</td><td class=\"number\">${u.count}</td><td class=\"row-actions\">${button("outline xs", "category", u.name, "Rename")}</td></tr>")
     }
     let rest = ""
     let known = app.library.names()
@@ -282,11 +283,12 @@ fn App.categories_settings(app: App) -> str {
     for usual in invoice.EXPENSES {
         let name = known.of(usual)
         if done.contains(name) || std.slice.any(used, { u => std.text.lower(u.name) == std.text.lower(name) }) { continue }
-        rest.push(setting(esc(name), "", button("outline xs", "category", name, "Rename")))
+        rest.push("<tr><th scope=\"row\">${esc(name)}</th><td>${app.category_type(name)}</td><td></td><td class=\"number\">0</td><td class=\"row-actions\">${button("outline xs", "category", name, "Rename")}</td></tr>")
         done.push(move name)
     }
-    let how = "Expenses are sorted by who they're from and by what you chose before. If one is wrong, change it on the expense, and the others from that vendor follow. To add a category, type a new one there."
-    "${group("In use", how, if rows.is_empty() { "<p>Nothing yet. They show here once you add expenses.</p>" } else { rows })}${when(!rest.is_empty(), group("Ready to use", "Your expenses go to these when they fit.", rest))}"
+    let table = "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th><th scope=\"col\">Vendors</th><th scope=\"col\" class=\"number\">Expenses</th><th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>$rows$rest</tbody></table></div>"
+    let aside = "<aside class=\"panel\"><h2>How sorting works</h2><p>Expenses are sorted by who they're from and by what you chose before. If one is wrong, change it on the expense, and the others from that vendor follow.</p><p>To add a category, type a new one on an expense.</p></aside>"
+    Page { right: "<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>", body: "<div class=\"page-body with-aside\"><div>$table</div>$aside</div>" }
 }
 
 fn App.rename_dialog(app: App, was: str, typed: str) -> str {

@@ -421,7 +421,7 @@ fn App.add_files(mut app: App, e: Event) {
     let before: i64 = 0
     let target = app.open_invoice()
     // One file is a purchase to be written now. Of more, each is offered afterwards.
-    let brings = files.len() == 1 && app.route is .Bills | .Expenses | .NewPurchase | .Purchase(_)
+    let brings = files.len() == 1 && app.route is .Bills | .Expenses | .CostOfRevenue | .NewPurchase | .Purchase(_)
     let kind: str = match app.route { .Bills => "bill", .Expenses => "receipt", _ => "" }
     for f in files {
         let name = invoice.clean_file_name(f.name)

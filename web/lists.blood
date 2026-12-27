@@ -7,6 +7,7 @@ fn App.only_here(app: App, storage: invoice.Storage) -> str { when(storage is .L
 /// The filters and the order as an address, which shows the same list again.
 fn Filter.address(f: Filter) -> str {
     let query: str = ""
+    if f.view != "board" && !(f.view == "list" && f.active()) { push_part(mut query, "view", f.view) }
     push_part(mut query, "query", f.text.trim())
     push_part(mut query, "kind", f.kind)
     push_part(mut query, "status", f.status)
@@ -35,7 +36,7 @@ fn Filter.read(query: str) -> Filter {
     for k in invoice.KINDS { kinds.push(k.name()) }
     let states: Vec<str> = []
     for s in invoice.STATES { states.push(s.name()) }
-    Filter {
+    let out = Filter {
         text: std.url.query_param(query, "query") ?? ""
         kind: one_of(query, "kind", kinds, "")
         status: one_of(query, "status", states, "")
@@ -45,7 +46,11 @@ fn Filter.read(query: str) -> Filter {
         to: day_in(query, "to")
         sort: one_of(query, "sort", ["total", "date", "paid"], "created")
         descending: (std.url.query_param(query, "order") ?? "") != "ascending"
+        view: one_of(query, "view", ["list", "summary"], "board")
     }
+    // Only the list has filters and an order.
+    if out.active() || out.sort != "created" || !out.descending { out.view = "list" }
+    out
 }
 
 fn Filter.active(f: Filter) -> bool {
@@ -129,13 +134,82 @@ fn page_button(event: str, label: str, to: u64, on: bool) -> str {
     "<button type=\"button\" class=\"button outline xs\" data-on=\"$event\" data-key=\"$to\"${when(!on, " disabled")}>$label</button>"
 }
 
-fn App.invoices_view(app: App) -> str {
-    let out = "<div class=\"page-body\">"
+fn App.invoices_page(app: App) -> Page {
+    let left = segments("filter.view", "How to show your invoices", [("board", "Board"), ("list", "List"), ("summary", "Summary")], app.filter.view)
+    let right = "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}<span>Create invoice</span></a>"
+    let none = app.library.records().is_empty() && app.library.my_drafts().is_empty()
+    Page { left, right, body: if app.filter.view == "list" || none || !app.library.records_settled() { app.invoices_view() } else if app.filter.view == "summary" { app.summary_view() } else { app.invoices_board() } }
+}
+
+/// What couldn't be loaded or read.
+fn App.invoice_notes(app: App) -> str {
+    let out = ""
     if app.library.server.state is .Failed || app.library.me is .Failed {
         out.push(alert("bad", "Your account's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}"))
     }
     if app.library.local.state is .Failed { out.push(alert("bad", "This browser's invoices couldn't be loaded", "${button("danger xs", "refresh", "", "Retry")}")) }
     if !app.library.unreadable().is_empty() { out.push(alert("warn", "Some invoices can't be shown", app.library.unreadable())) }
+    out
+}
+
+/// The invoices by what happens to them next. Quotes and credit notes are in the list.
+fn App.invoices_board(app: App) -> str {
+    let names = [("Drafts", "", "Nothing half written."), ("Ready to send", "", "Every invoice is sent."), ("Sent", "", "Nobody has one to pay."), ("Overdue", "", "Nothing is late."), ("Paid", "Past $RECENT days", "Nothing was paid lately.")]
+    let cards: Vec<str> = ["" for _ in names]
+    let counts: Vec<u64> = [0 for _ in names]
+    let sums: Vec<Vec<Sum>> = []
+    for _ in names { sums.push([]) }
+    for d in app.library.my_drafts() {
+        counts[0] += 1
+        if counts[0] > LANE { continue }
+        let client = d.invoice.client_details.name
+        cards[0].push("<li class=\"lane-card\"><strong><a href=\"${esc(d.address())}\">${if client.is_empty() { "No client yet" } else { esc(client) }}</a></strong><p>${if d.is_new() { "New ${std.text.lower(d.invoice.invoice_details.kind.title())}" } else { "Changes to ${esc(d.invoice.number())}" }}${when(!d.day.is_empty(), ", ${day_text(d.day)}")}</p></li>")
+    }
+    for r in app.library.latest() {
+        let d = r.invoice_fields.invoice_details
+        if !(d.kind is .Invoice) { continue }
+        let s = (try r.standing(app.today)).ok() ?? { continue }
+        let at: u64 = match s.state {
+            .Open => 1
+            .Sent | .PartPaid => 2
+            .Overdue => 3
+            .Paid => { if !app.is_recent(moved_day(r)) { continue }; 4 }
+            _ => { continue }
+        }
+        let amount = if at == 4 { s.total } else { s.left }
+        add_sum(mut sums[at], std.text.upper(d.currency), amount)
+        counts[at] += 1
+        if counts[at] > LANE { continue }
+        let key = esc(record_place(r).key())
+        let client = r.invoice_fields.client_details.name
+        let day: str = if at == 4 { "Paid ${day_text(moved_day(r))}" } else if d.due_date is .Some(due) { "Due ${day_text(due)}" } else { day_text(d.date) }
+        let next = if at == 1 { button("outline xs", "share", record_place(r).key(), "Share link") } else if at == 4 { "" } else { button("outline xs", "events", record_place(r).key(), "Note a payment") }
+        cards[at].push("<li class=\"lane-card${when(at == 3, " late")}\"><div><strong><a href=\"/edit/$key\">${if client.is_empty() { "No client" } else { esc(client) }}</a></strong><b class=\"number\">${esc(invoice.format_money(d.currency, amount))}</b></div><p>${apart([esc(r.invoice_fields.short_number()), day, app.only_here(r.storage)])}</p>${when(!next.is_empty(), "<div class=\"row-actions\">$next</div>")}</li>")
+    }
+    let out = "<div class=\"page-body wide\">${app.invoice_notes()}<div class=\"lanes\">"
+    for i in 0..names.len() { out.push(lane(names[i].0, names[i].1, sums[i], counts[i], cards[i], names[i].2)) }
+    "$out</div>${when(std.slice.any(counts, { n => n > LANE }), "<p class=\"note\">Each column shows $LANE. The list has all of them.</p>")}</div>"
+}
+
+/// What's been collected and what's still owed, over all time, and who the most was billed to.
+fn App.summary_view(app: App) -> str {
+    let out = "<div class=\"page-body summary\">${app.invoice_notes()}"
+    let sets = invoice.dashboard(app.library.records(), app.today, app.months, 5)
+    if sets.is_empty() { return "$out${empty("Nothing to add up yet", "Quotes and voided invoices don't count.", "")}</div>" }
+    let at = sets.find_index({ s => s.currency == app.currency }) ?? 0
+    let codes = [s.currency.clone() for s in sets]
+    if codes.len() > 1 { out.push("<div class=\"dash-controls\">${currency_picker(codes, codes[at])}</div>") }
+    let f = sets[at]
+    let late = f.overdue_count > 0
+    out.push("<dl class=\"cards\">${card("", "Collected", f.currency, f.collected, "")}${card("", "Outstanding", f.currency, f.outstanding, "")}${card(if late { "late" } else { "" }, "Overdue", f.currency, f.overdue, when(late, "<a href=\"/invoices?status=overdue\">${plural(f.overdue_count, "invoice", "invoices")}</a>"))}</dl>")
+    if f.uncounted > 0 { out.push(alert("warn", "Some totals are too large", "${plural(f.uncounted, "invoice is", "invoices are")} left out of these amounts.")) }
+    out.push("<section class=\"panel\" aria-labelledby=\"trends\"><header><h2 id=\"trends\">Billed and collected</h2>${segments("months", "Trend period", [("6", "6 months"), ("12", "12 months")], if app.months == 12 { "12" } else { "6" })}</header>${chart(f)}")
+    if f.undated_count > 0 { out.push("<p class=\"note\">${plural(f.undated_count, "paid invoice has", "paid invoices have")} no payment date, so the chart leaves ${if f.undated_count == 1 { "it" } else { "them" }} out.</p>") }
+    "$out</section>${clients_view(f)}</div>"
+}
+
+fn App.invoices_view(app: App) -> str {
+    let out = "<div class=\"page-body\">${app.invoice_notes()}"
     out.push(app.drafts_view())
     let rows = app.shown()
     if !rows.is_empty() || app.filter.active() { out.push(app.filters()) }

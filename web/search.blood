@@ -17,12 +17,12 @@ fn has_all(text: str, words: [str]) -> bool {
 fn App.hits(app: App) -> Vec<Hit> {
     let words = invoice.search_words(app.prompt.find)
     let out: Vec<Hit> = []
-    for (address, picture, name) in PLACES {
+    for (_, address, picture, name) in PLACES {
         if has_all(name, words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: "", address: address.clone() }) }
     }
     if !words.is_empty() {
         for (section, address, picture, name) in SECTIONS {
-            if section != Section.General && has_all("settings $name", words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: "Settings", address: address.clone() }) }
+            if section != Section.General && section != Section.Apps && has_all("${if section.connects() { "connections" } else { "settings" }} $name", words) { out.push(Hit { group: "Go to", picture: picture.clone(), name: name.clone(), detail: if section.connects() { "Connections" } else { "Settings" }, address: address.clone() }) }
         }
     }
     let count: u64 = 0

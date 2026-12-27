@@ -1,0 +1,307 @@
+/// The dashboard: one period in cards, each of which leads to what's behind it. Which ones are shown, and in what order,
+/// is kept in this browser.
+namespace web
+
+/// Each card: its id, its name, and how much of the width it takes, `full`, `half` or `third`.
+const CARDS: [(str, str, str); 8] = [
+    ("expenses", "Expenses analysis", "half"),
+    ("revenue", "Revenue analysis", "half"),
+    ("cash", "Total cash", "full"),
+    ("income", "Gross income", "third"),
+    ("burn", "Net burn", "third"),
+    ("runway", "Runway", "third"),
+    ("cash-flow", "Cash flow", "half"),
+    ("categories", "Top expense categories", "half"),
+]
+
+/// The ones with a page of their own, and how each is worked out.
+const FIGURES: [(str, str, str); 5] = [
+    ("cash", "What's in the bank at the end of each month, by your books.", "Opening balances + money in − money out"),
+    ("income", "What's left of your revenue after the cost of what you sold, before your other expenses.", "Revenue − cost of revenue"),
+    ("burn", "What running the business took from the bank in a month. Loans and what you put in or take out don't count. Below zero means it brought money in.", "Money out − money in, from running the business"),
+    ("runway", "How long the money lasts if the business goes on using as much as it did in the last whole months.", "Total cash ÷ average net burn of the last three whole months"),
+    ("cash-flow", "What came into the bank, what went out of it, and what's left of the two.", "Money in − money out"),
+]
+
+/// How many months ahead the runway is drawn.
+const AHEAD: u64 = 12
+
+pub struct Board {
+    pub editing: bool = false
+    /// The ids of the cards in their order. One with a `-` before it is hidden.
+    pub cards: Vec<str> = []
+}
+
+fn figure_title(name: str) -> str {
+    for (id, title, _) in CARDS { if id == name { return title.clone() } }
+    ""
+}
+
+/// What was kept, without what isn't a card any more and with what's new at the end.
+fn Board.in_order(b: Board) -> Vec<str> {
+    let out: Vec<str> = []
+    for each in b.cards {
+        let id: str = after(each, "-") ?? each.clone()
+        if std.slice.any(CARDS, { c => c.0 == id }) && !std.slice.any(out, { o => (after(o, "-") ?? o.clone()) == id }) { out.push(each.clone()) }
+    }
+    for (id, _, _) in CARDS { if !std.slice.any(out, { o => (after(o, "-") ?? o.clone()) == id }) { out.push(id.clone()) } }
+    out
+}
+
+fn App.on_board(mut app: App, e: Event) {
+    let cards = app.board.in_order()
+    let at = cards.find_index({ c => (after(c, "-") ?? c.clone()) == e.key })
+    match e.name {
+        "board.edit" => {
+            app.board.editing = e.value == "edit"
+            return
+        }
+        "board.recalled" => {
+            app.board.cards = [c.clone() for c in std.text.split(e.value, ",") if !c.is_empty()]
+            return
+        }
+        "board.show" => { if at is .Some(i) { cards[i] = if cards[i].starts_with("-") { e.key.clone() } else { "-${e.key}" } } }
+        "board.up" => {
+            if at is .Some(i) && i > 0 {
+                let one = cards[i].clone()
+                cards[i] = cards[i - 1].clone()
+                cards[i - 1] = move one
+            }
+        }
+        "board.down" => {
+            if at is .Some(i) && i + 1 < cards.len() {
+                let one = cards[i].clone()
+                cards[i] = cards[i + 1].clone()
+                cards[i + 1] = move one
+            }
+        }
+        "board.reset" => { cards = [] }
+        _ => return
+    }
+    app.commands.push(Command { name: "remember", key: "board", value: std.text.join(cards, ",") })
+    app.board.cards = move cards
+}
+
+fn App.dashboard_page(app: App) -> Page {
+    let trouble = app.trouble()
+    let note = when(!trouble.is_empty(), alert("warn", "Some data is unavailable", trouble))
+    let add = menu("board-add", "", "${icon("plus")}<span>Add</span>", "Add something", "<a href=\"/create/invoice\">${icon("receipt")}<span>Invoice</span></a><a href=\"/expenses/new\">${icon("receipt-dollar")}<span>Expense</span></a><a href=\"/expenses/new?as=bill\">${icon("bill")}<span>Bill</span></a>")
+    if !app.library.books_settled() { return Page { right: add, body: "<div class=\"page-body dashboard\">$note<div role=\"status\" class=\"skeletons\"><span class=\"unseen\">Loading your financial overview…</span><div></div><div></div><div></div><div class=\"tall\"></div></div></div>" } }
+    let s = app.shown_books(Reporting {})
+    if s.books.currencies.is_empty() {
+        let none = if trouble.is_empty() { blank(figures_art(), "Nothing here yet", "Your cash, income and spending show up here with your first invoice or expense.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/expenses/new\">Add expense</a></div>") } else { empty("Your overview couldn't be loaded", "", button("outline", "refresh", "", "Retry")) }
+        return Page { right: add, body: "<div class=\"page-body dashboard\">$note$none</div>" }
+    }
+    let cards = ""
+    let order = app.board.in_order()
+    for i in 0..order.len() {
+        let hidden = order[i].starts_with("-")
+        if hidden && !app.board.editing { continue }
+        let id: str = after(order[i], "-") ?? order[i].clone()
+        let inner = app.board_card(s, id)
+        let (title, size) = ("", "")
+        for (each, name, width) in CARDS {
+            if each == id {
+                title = name.clone()
+                size = width.clone()
+            }
+        }
+        let tools = when(app.board.editing, "<div class=\"card-tools\" role=\"group\" aria-label=\"$title\">${once(icon_button("outline", "board.up", id, "arrow-left", "Move $title back"))}${once(icon_button("outline", "board.down", id, "arrow-right", "Move $title forward"))}${icon_button("outline", "board.show", id, if hidden { "eye-off" } else { "eye" }, if hidden { "Show $title" } else { "Hide $title" })}</div>")
+        cards.push("<div class=\"board-card $size${when(hidden, " hidden")}\" data-id=\"card-$id\">$tools$inner</div>")
+    }
+    if cards.is_empty() { cards = empty("Every card is hidden", "", button("outline", "board.reset", "", "Show them all")) }
+    let editing = when(app.board.editing, "<div class=\"nudge\"><span>Move a card, or hide it. This is kept in this browser.</span>${button("outline xs", "board.reset", "", "Back to how it was")}</div>")
+    Page { left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right: add, body: "<div class=\"page-body dashboard${when(app.board.editing, " editing")}\">$note$editing<div class=\"board\">$cards</div></div>" }
+}
+
+/// One of the figures: its amounts over the months, and what it is in the period.
+struct Figure { title: str, figure: str, detail: str, chart: str, low: bool }
+
+/// `▲ 12% vs Nov 2026`, or "" when there's nothing to compare with.
+fn versus(now: decimal.Decimal, was: decimal.Decimal, before: str) -> str {
+    if before.is_empty() || !was.is_positive() { return "" }
+    let part = percent_text(now, was)
+    if part.is_empty() { return "" }
+    let up = decimal.Decimal.cmp(now, was) is .Greater
+    "<span class=\"versus\">${when(now != was, icon(if up { "arrow-up" } else { "arrow-down" }))}$part vs ${period_head(before)}</span>"
+}
+
+fn App.figure(app: App, s: Shown, id: str) -> Figure {
+    let months = app.window(s.period)
+    let currency = s.currency
+    let before = period_before(s.period)
+    let title = figure_title(id)
+    match id {
+        "cash" => {
+            let sums = s.books.cash_by_month(currency, months)
+            let cash = s.books.cash_after(currency, s.period, app.today)
+            let was = if before.is_empty() { decimal.Decimal.ZERO } else { s.books.cash_after(currency, before, app.today).held }
+            Figure { title, figure: esc(invoice.format_money(currency, cash.held)), detail: if cash.held.is_negative() { "The books have less than nothing in the bank. <a href=\"/books/adjustments/new?as=opening\">Enter opening balances</a>" } else { versus(cash.held, was, before) }, chart: line_chart(currency, months, sums, months.len(), s.period, "money.month", "In the bank at the end of each month"), low: cash.held.is_negative() }
+        }
+        "income" => {
+            let direct = s.books.costs(app.direct_costs(), true)
+            let sums = s.books.flow_by_month(.Earned, currency, months)
+            let costs = direct.flow_by_month(.Spent, currency, months)
+            for i in 0..sums.len() { sums[i] = sums[i].saturating_sub(costs[i]) }
+            let now = s.books.flows(.Earned, currency, s.period).total.saturating_sub(direct.flows(.Spent, currency, s.period).total)
+            let was = if before.is_empty() { decimal.Decimal.ZERO } else { s.books.flows(.Earned, currency, before).total.saturating_sub(direct.flows(.Spent, currency, before).total) }
+            Figure { title, figure: esc(invoice.format_money(currency, now)), detail: versus(now, was, before), chart: chart_or_note(month_bars(currency, months, sums, s.period, "period", "Gross income in each month")), low: now.is_negative() }
+        }
+        "burn" => {
+            let sums = s.books.burn_by_month(currency, months)
+            let now = decimal.Decimal.ZERO
+            for x in s.books.burn_by_month(currency, [s.period.clone()]) { now = now.saturating_add(x) }
+            let detail: str = if now.is_negative() { "Profitable: it brought money in" } else if now.is_zero() { "Nothing moved" } else {
+                let was = decimal.Decimal.ZERO
+                if !before.is_empty() { for x in s.books.burn_by_month(currency, [before.clone()]) { was = was.saturating_add(x) } }
+                versus(now, was, before)
+            }
+            Figure { title, figure: esc(invoice.format_money(currency, now)), detail, chart: chart_or_note(month_bars(currency, months, sums, s.period, "period", "Net burn in each month")), low: false }
+        }
+        "runway" => app.runway(s, months)
+        _ => {
+            let (into, out_of) = s.books.bank_by_month(currency, months)
+            let (paid_in, paid_out) = s.books.bank_by_month(currency, [s.period.clone()])
+            let net = paid_in[0].saturating_sub(paid_out[0])
+            Figure { title, figure: esc(invoice.format_money(currency, net)), detail: "Net in ${period_text(s.period)}", chart: flow_chart(currency, months, into, out_of, s.period, "money.month"), low: net.is_negative() }
+        }
+    }
+}
+
+fn chart_or_note(chart: str) -> str { if chart.is_empty() { "<p class=\"note quiet-chart\">It takes two months to draw this.</p>" } else { chart.clone() } }
+
+/// What's in the bank so far, and where it goes at the same rate.
+fn App.runway(app: App, s: Shown, months: [str]) -> Figure {
+    let title = figure_title("runway")
+    let cash = s.books.cash_after(s.currency, s.period, app.today)
+    // What's known ends with the period, or with today.
+    let last = last_month(s.period, app.today)
+    let known: Vec<str> = [m.clone() for m in months if !(std.text.cmp(m, last) is .Greater) && !(std.text.cmp(m, app.today[0..7]) is .Greater)]
+    let sums = s.books.cash_by_month(s.currency, known)
+    let all = known.clone()
+    let start = if known.is_empty() { last } else { known[known.len() - 1].clone() }
+    if cash.left is .Some(_) {
+        let held = cash.held
+        for i in 1..AHEAD + 1 {
+            held = held.saturating_sub(cash.burn)
+            if held.is_negative() { held = decimal.Decimal.ZERO }
+            all.push(invoice.month_plus(start, i.to_i64()))
+            sums.push(held)
+            if held.is_zero() { break }
+        }
+    }
+    let rate = if cash.months == 1 { "${esc(invoice.format_money(s.currency, cash.burn.abs()))} in the last whole month" } else { "${esc(invoice.format_money(s.currency, cash.burn.abs()))} a month, over the last ${cash.months} months" }
+    let (figure, detail): (str, str) = if cash.held.is_negative() { ("Check your balance", "The books have less than nothing in the bank") } else if cash.months == 0 { ("Not known yet", "This needs a whole month to go by") } else if cash.left is .Some(left) { (lasting(left), "Using $rate") } else { ("Not running out", if cash.burn.is_zero() { "Nothing moved in the last whole months" } else { "Bringing in $rate" }) }
+    Figure { title, figure: move figure, detail: move detail, chart: line_chart(s.currency, all, sums, known.len(), s.period, "period", "Cash at the end of each month, and what's expected"), low: cash.held.is_negative() }
+}
+
+fn App.board_card(app: App, s: Shown, id: str) -> str {
+    let query = app.period_query()
+    match id {
+        "expenses" => app.analysis_view(s, .Spent)
+        "revenue" => app.analysis_view(s, .Earned)
+        "categories" => {
+            let costs = s.with(s.books.costs(app.direct_costs(), false))
+            let now = costs.books.flows(.Spent, s.currency, s.period)
+            let list = if now.kinds.is_empty() { "<p class=\"note\">Nothing was spent in ${period_text(s.period)}.</p>" } else { linked_shares(costs, .Spent, .Kind, "", now.kinds[0..std.num.min(now.kinds.len(), HIGHLIGHTS)], now.total) }
+            "<section class=\"panel\"><header><div><h2><a href=\"/expenses${esc(app.tab_query("categories"))}\">Top expense categories</a></h2><p>${period_text(s.period)}</p></div><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong></header>$list</section>"
+        }
+        _ => {
+            let f = app.figure(s, id)
+            "<section class=\"panel figure-card${when(f.low, " late")}\"><header><div><h2><a href=\"/figures/$id${esc(query)}\">${f.title}</a></h2><p>${period_text(s.period)}</p></div><div class=\"total\"><strong class=\"number\">${f.figure}</strong>${when(!f.detail.is_empty(), "<small>${f.detail}</small>")}</div></header>${f.chart}</section>"
+        }
+    }
+}
+
+/// A few sentences on what was earned or spent: how much more or less it is, and what made the difference.
+fn App.analysis_view(app: App, s: Shown, flow: invoice.Flow) -> str {
+    let earned = flow is .Earned
+    let one = s.with(if earned { s.books.clone() } else { s.books.costs(app.direct_costs(), false) })
+    let before = period_before(s.period)
+    let now = one.books.flows(flow, s.currency, s.period)
+    let was = if before.is_empty() { invoice.Flows {} } else { one.books.flows(flow, s.currency, before) }
+    let (title, path): (str, str) = if earned { ("Revenue analysis", "/revenue") } else { ("Expenses analysis", "/expenses") }
+    let name: str = if earned { "Revenue" } else { "Expenses" }
+    let running = !(invoice.ends_of(s.period) is .None) && !(std.text.cmp(last_month(s.period, app.today), app.today[0..7]) is .Less)
+    let sum = "<b>${esc(invoice.format_money(s.currency, now.total))}</b>"
+    let text = if before.is_empty() { "$name came to $sum in all." } else if now.total.is_zero() && was.total.is_zero() { "Nothing in ${period_text(s.period)} or ${period_text(before)}." } else if was.total.is_zero() { "$name came to $sum, with nothing in ${period_text(before)}." } else if now.total == was.total { "$name came to $sum, the same as in ${period_text(before)}." } else {
+        let up = decimal.Decimal.cmp(now.total, was.total) is .Greater
+        let part = percent_text(now.total, was.total).replace("+", "").replace("-", "")
+        "$name ${if up { "rose" } else { "fell" }} ${when(!part.is_empty(), "$part ")}to $sum, ${esc(invoice.format_money(s.currency, now.total.saturating_sub(was.total).abs()))} ${if up { "more" } else { "less" }} than ${period_text(before)}."
+    }
+    let rows = ""
+    if !was.kinds.is_empty() {
+        // Everything one earns is often sales, so there it's the customers that say something.
+        let side: invoice.Side = if earned { .Party } else { .Kind }
+        let list = if earned { invoice.shifts(now.parties, was.parties) } else { invoice.shifts(now.kinds, was.kinds) }
+        for i in 0..std.num.min(list.len(), NOTABLE) {
+            let c = list[i]
+            let up = c.by().is_positive()
+            let how: str = if c.before.is_zero() { "is new, with ${esc(invoice.format_money(s.currency, c.now))}" } else if c.now.is_zero() { "had nothing, after ${esc(invoice.format_money(s.currency, c.before))}" } else {
+                let part = percent_text(c.now, c.before)
+                "${if up { "rose" } else { "fell" }} ${esc(invoice.format_money(s.currency, c.by().abs()))}${when(!part.is_empty(), " ($part)")}"
+            }
+            let why = when(!earned && !c.before.is_zero() && !c.now.is_zero(), app.drivers(one, flow, c, before))
+            rows.push("<li><p>${focus_link(flow, side, c.name, s.period, s.currency, "")} $how.${when(!why.is_empty(), " Mostly $why.")}</p></li>")
+        }
+    } else {
+        for x in now.kinds[0..std.num.min(now.kinds.len(), NOTABLE)] { rows.push("<li><p>${focus_link(flow, .Kind, x.name, s.period, s.currency, "")} came to ${esc(invoice.format_money(s.currency, x.amount))}.</p></li>") }
+    }
+    let head = "<header><div><h2><a href=\"$path${esc(app.period_query())}\">$title</a></h2><p>${period_text(s.period)}</p></div></header>"
+    "<section class=\"panel analysis\">$head<p class=\"lead\">$text</p>${when(!rows.is_empty(), "<h3>Notable changes</h3><ol>$rows</ol>")}${when(running, "<p class=\"note\">${period_text(s.period)} isn't over, so this may still change.</p>")}</section>"
+}
+
+/// How many changes an analysis names.
+const NOTABLE: u64 = 4
+
+/// One figure by itself: a larger chart, its amounts, the entries behind it, and what it means.
+fn App.figure_page(app: App, id: str) -> Page {
+    let head = back_link("/dashboard${app.period_query()}", "Back to dashboard")
+    if !app.library.books_settled() { return Page { tabs: head, body: "<div class=\"page-body\">${bones("Loading…")}</div>" } }
+    let s = app.shown_books(Reporting {})
+    if app.no_reports(s) is .Some(none) { return Page { tabs: head, body: "<div class=\"page-body\">$none</div>" } }
+    let f = app.figure(s, id)
+    let (about, formula) = ("", "")
+    for (each, text, how) in FIGURES {
+        if each == id {
+            about = text.clone()
+            formula = how.clone()
+        }
+    }
+    let rows = app.figure_entries(s, id)
+    let links = match id {
+        "income" => "<a href=\"${esc(app.report_link("/statements", "show=profit"))}\">Profit and loss</a><a href=\"/revenue${esc(app.period_query())}\">Revenue</a><a href=\"/cost-of-revenue${esc(app.period_query())}\">Cost of revenue</a>"
+        _ => "<a href=\"${esc(app.report_link("/statements", "show=cash"))}\">Cash flow</a><a href=\"/bank\">Banks &amp; cards</a>"
+    }
+    let body = "<div class=\"page-body figure-page\"><div><section class=\"panel figure-card${when(f.low, " late")}\"><header><div><h2>${f.title}</h2><p>${period_text(s.period)}</p></div><div class=\"total\"><strong class=\"number\">${f.figure}</strong>${when(!f.detail.is_empty(), "<small>${f.detail}</small>")}</div></header>${f.chart}</section>$rows</div><aside class=\"panel\"><h2>About this figure</h2><p>$about</p><h3>How it's worked out</h3><p class=\"formula\">$formula</p><h3>See also</h3><nav>$links</nav></aside></div>"
+    Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", body }
+}
+
+/// The entries in the period that a figure is made of, newest first.
+fn App.figure_entries(app: App, s: Shown, id: str) -> str {
+    let direct = s.books.costs(app.direct_costs(), true)
+    let rows: Vec<(str, str, decimal.Decimal)> = []
+    if id == "income" {
+        for m in s.books.moves(.Earned, s.currency, s.period) { rows.push((s.books.postings[m.at].day.clone(), app.entry_name(s.books.postings[m.at]), m.amount)) }
+        for m in direct.moves(.Spent, s.currency, s.period) { rows.push((direct.postings[m.at].day.clone(), app.entry_name(direct.postings[m.at]), m.amount.neg())) }
+        rows.sort_by { a, b => std.text.cmp(b.0, a.0) }
+    } else {
+        for n in 0..s.books.postings.len() {
+            let p = s.books.postings[s.books.postings.len() - 1 - n]
+            if p.about.currency != s.currency || !p.is_in(s.period) { continue }
+            let amount = decimal.Decimal.ZERO
+            for l in p.lines { if l.account is .Bank { amount = amount.saturating_add(l.amount) } }
+            if !amount.is_zero() { rows.push((p.day.clone(), app.entry_name(p), amount)) }
+        }
+    }
+    let (count, list) = (rows.len(), "")
+    for (day, name, amount) in rows[0..std.num.min(count, PAGE)] { list.push("<tr><td>${day_text(day)}</td><th scope=\"row\">$name</th><td class=\"number\">${statement_amount(s.currency, amount)}</td></tr>") }
+    if count == 0 { return "<section class=\"panel\"><header><h2>Entries</h2></header><p class=\"note\">Nothing in ${period_text(s.period)}.</p></section>" }
+    "<section class=\"panel\" aria-labelledby=\"behind\"><header><h2 id=\"behind\">Entries</h2><span class=\"note\">$count</span></header><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Day</th><th scope=\"col\">Entry</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$list</tbody></table></div>${when(count > PAGE, "<p class=\"note\">${count - std.num.min(count, PAGE)} more before these. <a href=\"${entries_link("", s.period, s.currency)}\">See all in the ledger</a></p>")}</section>"
+}
+
+/// What an entry is called, as a link to its document while that's there.
+fn App.entry_name(app: App, p: invoice.Posting) -> str {
+    let party = when(!p.about.party.is_empty() && !(p.about.kind is .Adjustment) && p.title() != p.about.party, "<small>${esc(p.about.party)}</small>")
+    if app.is_there(p.about) { "<a href=\"${esc(address_of(p.about))}\">${esc(p.title())}</a>$party" } else { "${esc(p.title())}$party" }
+}

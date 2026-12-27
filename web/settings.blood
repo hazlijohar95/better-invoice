@@ -1,21 +1,19 @@
-/// The settings screen. Each section has its own address. To add one: a case in `Section`, a row in
+/// Settings, and Connections, which has the ones about other software. Each section has its own address. To add one: a case in `Section`, a row in
 /// `SECTIONS` and its view in `App.settings_view`.
 namespace web
 
 @derive(Copy, Eq)
-pub enum Section { General, Details, Products, Categories, Images, Apps, Keys, Webhooks, Data }
+pub enum Section { General, Details, Images, Apps, Keys, Webhooks, Data }
 
 /// Each section's address, icon and name, in the order they're listed.
-const SECTIONS: [(Section, str, str, str); 9] = [
+const SECTIONS: [(Section, str, str, str); 7] = [
     (.General, "/settings", "settings", "General"),
     (.Details, "/settings/details", "id-badge", "Default details"),
-    (.Products, "/settings/products", "layout-grid", "Products"),
-    (.Categories, "/settings/categories", "tag", "Categories"),
     (.Images, "/settings/images", "image-sparkle", "Images"),
-    (.Apps, "/settings/apps", "connect", "Connected apps"),
-    (.Keys, "/settings/keys", "fingerprint", "API keys"),
-    (.Webhooks, "/settings/webhooks", "arrow-up-right", "Webhooks"),
     (.Data, "/settings/data", "database", "Your data"),
+    (.Apps, "/connections", "connect", "Connected apps"),
+    (.Keys, "/connections/keys", "fingerprint", "API keys"),
+    (.Webhooks, "/connections/webhooks", "arrow-up-right", "Webhooks"),
 ]
 
 fn Section.at(path: str) -> Option<Section> {
@@ -32,22 +30,28 @@ fn Section.path(s: Section) -> str {
     ""
 }
 
+/// Whether it's about other software, and so on Connections.
+fn Section.connects(s: Section) -> bool { s is .Apps | .Keys | .Webhooks }
+
 /// What `theme.js` can show. `system` follows the device.
 const THEMES: [(str, str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")]
 
 fn App.settings_view(app: App, section: Section) -> str {
-    let at = SECTIONS.find_index({ s => s.0 == section }) ?? 0
+    let at: u64 = 0
+    for (each, _, _, _) in SECTIONS {
+        if each == section { break }
+        if each.connects() == section.connects() { at += 1 }
+    }
     // The mark behind the open one slides to the next, by its place in the list.
-    let out = "<div class=\"settings\"><nav aria-label=\"Settings\" style=\"--at:$at\">"
+    let out = "<div class=\"settings\"><nav aria-label=\"${if section.connects() { "Connections" } else { "Settings" }}\" style=\"--at:$at\">"
     for (each, address, picture, name) in SECTIONS {
+        if each.connects() != section.connects() { continue }
         out.push("<a href=\"$address\"${when(each == section, " aria-current=\"page\"")}>${icon(picture)}$name</a>")
     }
     out.push("</nav><div class=\"settings-body\" data-id=\"${section.path()}\">")
     out.push(match section {
         .General => "${group("Appearance", "", app.theme_setting())}${group("Account", "", app.account_settings())}"
         .Details => app.details_settings()
-        .Products => app.products_settings()
-        .Categories => app.categories_settings()
         .Images => "${when(app.library.server_pictures is .Failed, alert("bad", "Your account's images couldn't be loaded", ""))}${app.gallery("Logos", .Logo)}${app.gallery("Signatures", .Signature)}"
         .Apps => app.apps_settings()
         .Keys => app.keys_settings()

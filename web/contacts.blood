@@ -1,16 +1,19 @@
-/// Everyone that invoices and expenses name, with what they come to. Nobody keeps this list: it follows from the
-/// books, so a name shows up with its first document.
+/// Everyone that invoices and expenses name, with what they come to: all of them by letter, and vendors and customers
+/// each by period. Nobody keeps this list: it follows from the books, so a name shows up with its first document.
 namespace web
 
 pub struct Contacts {
-    /// `clients` or `vendors`.
-    pub tab: str = "clients"
     pub text: str = ""
+    /// The one whose own page it is, or "".
+    pub name: str = ""
+    /// The row that's unfolded, by name.
+    pub open: str = ""
     pub page: u64 = 0
 }
 
 struct Contact {
     name: str
+    vendor: bool
     /// What was billed to them or bought from them in the last twelve months, and in all.
     year: decimal.Decimal
     all: decimal.Decimal
@@ -18,28 +21,31 @@ struct Contact {
     count: u64
     first: str
     last: str
-    /// What most of it was for.
+    /// What it was for, the most first.
     kinds: Vec<invoice.Share>
 }
 
 fn App.contacts_address(app: App) -> str {
     let query: str = ""
-    if app.contacts.tab != "clients" { push_part(mut query, "show", app.contacts.tab) }
+    if app.route is .Contacts { push_part(mut query, "currency", app.currency) } else { query = app.period_query() }
+    push_part(mut query, "name", app.contacts.name)
     push_part(mut query, "text", app.contacts.text)
-    push_part(mut query, "currency", app.currency)
-    "/contacts$query"
+    "${app.path()}$query"
 }
 
 fn App.read_contacts(mut app: App, query: str) {
-    app.contacts = Contacts { tab: if (std.url.query_param(query, "show") ?? "") == "vendors" { "vendors" } else { "clients" }, text: std.url.query_param(query, "text") ?? "" }
+    if app.ledger.period is .None || !(std.url.query_param(query, "period") ?? "").is_empty() { app.read_period(query) }
     app.currency = std.url.query_param(query, "currency") ?? ""
+    app.contacts = Contacts { text: std.url.query_param(query, "text") ?? "", name: std.url.query_param(query, "name") ?? "" }
 }
 
 fn App.on_contacts(mut app: App, e: Event) {
-    app.contacts.page = 0
     match e.name {
-        "contacts.tab" => { app.contacts.tab = if e.value == "vendors" { "vendors" } else { "clients" } }
-        "contacts.text" => { app.contacts.text = e.value.clone() }
+        "contacts.open" => { app.contacts.open = if app.contacts.open == e.key { "" } else { e.key.clone() } }
+        "contacts.text" => {
+            app.contacts.text = e.value.clone()
+            app.contacts.page = 0
+        }
         "contacts.page" => { app.contacts.page = std.num.parse_u64(e.key) ?? 0 }
         _ => {}
     }
@@ -53,7 +59,7 @@ fn App.contacts_in(app: App, b: invoice.Books, currency: str, vendors: bool) -> 
     for p in b.postings {
         if p.about.currency != currency || p.about.kind is .Adjustment || (p.about.kind is .Purchase) != vendors { continue }
         let i = out.find_index({ c => invoice.same_party(c.name, p.about.party) }) ?? out.len()
-        if i == out.len() { out.push(Contact { name: p.about.party.clone(), year: decimal.Decimal.ZERO, all: decimal.Decimal.ZERO, owed: decimal.Decimal.ZERO, count: 0, first: p.day.clone(), last: p.day.clone(), kinds: [] }) }
+        if i == out.len() { out.push(Contact { name: p.about.party.clone(), vendor: vendors, year: decimal.Decimal.ZERO, all: decimal.Decimal.ZERO, owed: decimal.Decimal.ZERO, count: 0, first: p.day.clone(), last: p.day.clone(), kinds: [] }) }
         // They're oldest first.
         out[i].last = p.day.clone()
         if p.cause is .Issued { out[i].count += 1 }
@@ -67,11 +73,10 @@ fn App.contacts_in(app: App, b: invoice.Books, currency: str, vendors: bool) -> 
             let amount = if vendors { l.amount } else { l.amount.neg() }
             out[i].all = out[i].all.saturating_add(amount)
             if recent { out[i].year = out[i].year.saturating_add(amount) }
-            if vendors && l.account is .Expenses {
-                match out[i].kinds.find_index({ k => k.name == l.label }) {
-                    .Some(k) => { out[i].kinds[k].amount = out[i].kinds[k].amount.saturating_add(amount) }
-                    .None => out[i].kinds.push(invoice.Share { name: l.label.clone(), amount })
-                }
+            let name: str = if l.label.is_empty() { l.account.name() } else { l.label.clone() }
+            match out[i].kinds.find_index({ k => k.name == name }) {
+                .Some(k) => { out[i].kinds[k].amount = out[i].kinds[k].amount.saturating_add(amount) }
+                .None => out[i].kinds.push(invoice.Share { name: move name, amount })
             }
         }
     }
@@ -83,41 +88,129 @@ fn App.contacts_in(app: App, b: invoice.Books, currency: str, vendors: bool) -> 
     out
 }
 
-fn App.contacts_view(app: App) -> str {
-    let out = "<div class=\"page-body contacts\">"
-    let trouble = app.books_trouble()
-    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    if !app.library.books_settled() { return "$out${bones("Loading your contacts…")}</div>" }
+fn new_contact_links() -> str { "<a class=\"button outline\" href=\"/expenses/new\">${icon("store")}<span>New vendor</span></a><a class=\"button\" href=\"/create/invoice\">${icon("user")}<span>New customer</span></a>" }
+
+/// The first letter of a name, or `#` for one that starts with anything else.
+fn letter_of(name: str) -> str {
+    let up = std.text.upper(name.trim())
+    if up.is_empty() { return "#" }
+    let first = std.bytes.of_str(up)[0]
+    if first >= 65 && first <= 90 { up[0..1].clone() } else { "#" }
+}
+
+fn App.contacts_page(app: App) -> Page {
+    let right = new_contact_links()
+    if !app.library.books_settled() { return Page { right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your contacts…")}</div>" } }
     let b = app.books(.Accrual)
     let currency = app.books_currency(b)
-    let vendors = app.contacts.tab == "vendors"
-    let currencies = ""
-    for c in b.currencies { currencies.push(option(c, c, currency)) }
-    out.push("<div class=\"dash-controls\">${segments("contacts.tab", "Who", [("clients", "Clients"), ("vendors", "Vendors")], app.contacts.tab)}<span></span><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\">${when(b.currencies.len() > 1, picker("currency", "", "Currency", currencies))}</div>")
-    let all = app.contacts_in(b, currency, vendors)
-    if all.is_empty() {
-        out.push(if vendors { blank(vault_art(), "No vendors yet", "Whoever you buy from shows up here with your first expense.", "<a class=\"button\" href=\"/expenses/new\">Add expense</a>") } else { blank(figures_art(), "No clients yet", "Whoever you bill shows up here with your first invoice.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>") })
-        return "$out</div>"
+    let vendors = app.contacts_in(b, currency, true)
+    let all = app.contacts_in(b, currency, false)
+    let (customers, sellers) = (all.len(), vendors.len())
+    let (received, paid) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
+    for c in all { received = received.saturating_add(c.year) }
+    for c in vendors {
+        paid = paid.saturating_add(c.year)
+        all.push(Contact { kinds: [], name: c.name.clone(), first: c.first.clone(), last: c.last.clone(), ..c })
     }
-    let (fresh, active, owed) = (0u64, 0u64, decimal.Decimal.ZERO)
-    let month = app.today[0..7].clone()
-    for c in all {
-        if c.first.starts_with(month) { fresh += 1 }
-        if !c.year.is_zero() { active += 1 }
-        owed = owed.saturating_add(c.owed)
-    }
-    out.push("<dl class=\"cards\"><div class=\"card\"><dt>Active in 12 months</dt><dd class=\"figure\">$active</dd><dd>of ${all.len()} in all</dd></div><div class=\"card\"><dt>New this month</dt><dd class=\"figure\">$fresh</dd></div><div class=\"card\"><dt>${if vendors { "You owe them" } else { "They owe you" }}</dt><dd class=\"figure\">${esc(invoice.format_money(currency, owed))}</dd><dd><a href=\"/reports?show=${if vendors { "owing" } else { "owed" }}&amp;period=all&amp;currency=${esc(currency)}\">See for how long</a></dd></div></dl>")
+    if all.is_empty() { return Page { right, body: "<div class=\"page-body\">${app.trouble_note()}${blank(figures_art(), "No contacts yet", "Whoever you bill or buy from shows up here with your first invoice or expense.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/expenses/new\">Add expense</a></div>")}</div>" } }
     let words = invoice.search_words(app.contacts.text)
     all.retain({ c => has_all(c.name, words) })
-    if all.is_empty() { return "$out${empty("Nobody matches “${esc(app.contacts.text)}”", "", "")}</div>" }
-    let (start, end) = page_of(all.len(), app.contacts.page)
-    let rows = ""
-    for i in start..end {
-        let c = all[i]
-        let what: str = if vendors { if c.kinds.is_empty() { "" } else { c.kinds[0].name.clone() } } else { plural(c.count, "document", "documents") }
-        let more = if vendors && c.kinds.len() > 1 { " and ${c.kinds.len() - 1} more" } else { "" }
-        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${focus_link(if vendors { .Spent } else { .Earned }, .Party, c.name, "", currency, "")}<small>${esc(what)}$more</small></th><td>${day_text(c.last)}</td><td class=\"number\">${esc(invoice.format_money(currency, c.year))}</td><td class=\"number\">${esc(invoice.format_money(currency, c.all))}</td><td class=\"number\">${statement_amount(currency, c.owed)}</td></tr>")
+    all.sort_by { x, y =>
+        let (a, c) = (letter_of(x.name), letter_of(y.name))
+        if a == c { std.text.cmp(std.text.lower(x.name), std.text.lower(y.name)) } else { std.text.cmp(a, c) }
     }
-    out.push("<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last activity</th><th scope=\"col\" class=\"number\">12 months</th><th scope=\"col\" class=\"number\">All time</th><th scope=\"col\" class=\"number\">${if vendors { "You owe" } else { "Owes you" }}</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, all.len())}<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div>")
+    let (rows, letters, letter) = ("", "", "")
+    for c in all {
+        let first = letter_of(c.name)
+        if first != letter {
+            letter = first
+            letters.push("<a href=\"#letter-${if letter == "#" { "other" } else { letter }}\">$letter</a>")
+            rows.push("<tr class=\"letter\" id=\"letter-${if letter == "#" { "other" } else { letter }}\"><th colspan=\"5\" scope=\"rowgroup\">$letter</th></tr>")
+        }
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${focus_link(if c.vendor { .Spent } else { .Earned }, .Party, c.name, "", currency, "")}</th><td>${badge("plain", if c.vendor { "Vendor" } else { "Customer" })}</td><td>${day_text(c.last)}</td><td class=\"number\">${esc(invoice.format_money(currency, c.year))}</td><td class=\"number\">${statement_amount(currency, c.owed)}</td></tr>")
+    }
+    let sum = received.to_f64() + paid.to_f64()
+    let part = if sum > 0.0 { std.num.min(std.num.max(received.to_f64() / sum * 100.0, 0.0), 100.0) } else { 50.0 }
+    let cards = "<section class=\"panel\"><h2>Total activity</h2><p class=\"note\">Last 12 months</p><div class=\"both\" aria-hidden=\"true\"><i class=\"in\" style=\"width:${number(part)}%\"></i><i class=\"out\"></i></div><dl class=\"facts\"><div><dt><i class=\"in\"></i>Billed</dt><dd class=\"number\">${esc(invoice.format_money(currency, received))}</dd></div><div><dt><i class=\"out\"></i>Bought</dt><dd class=\"number\">${esc(invoice.format_money(currency, paid))}</dd></div></dl></section><section class=\"panel\"><h2>Total contacts</h2><p class=\"figure\">${customers + sellers}</p><dl class=\"facts\"><div><dt><a href=\"/customers\">Customers</a></dt><dd>$customers</dd></div><div><dt><a href=\"/vendors\">Vendors</a></dt><dd>$sellers</dd></div></dl></section>"
+    let table = if all.is_empty() { empty("Nobody matches “${esc(app.contacts.text)}”", "", "") } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th><th scope=\"col\">Last activity</th><th scope=\"col\" class=\"number\">12 months</th><th scope=\"col\" class=\"number\">Open</th></tr></thead><tbody>$rows</tbody></table></div>" }
+    Page { left: "<nav class=\"letters\" aria-label=\"Letters\">$letters</nav>${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"dash-controls\"><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\"></div>$table<p class=\"note\">Amounts are without tax that you pass on or claim back. Open is what they owe you, or what you owe a vendor.</p></div></div></div>" }
+}
+
+/// How many of these had anything to do with a flow in a period.
+fn active_in(b: invoice.Books, flow: invoice.Flow, currency: str, period: str, known: [Contact]) -> u64 {
+    let n: u64 = 0
+    for t in b.tracks(flow, .Party, currency, [], period) { if std.slice.any(known, { k => invoice.same_party(k.name, t.name) }) { n += 1 } }
+    n
+}
+
+/// Vendors or Customers: who was active in a period, and what they came to. Or everything about one of them.
+fn App.party_page(app: App) -> Page {
+    let vendors = app.route is .Vendors
+    let flow: invoice.Flow = if vendors { .Spent } else { .Earned }
+    let title: str = if vendors { "Vendors" } else { "Customers" }
+    let right = if vendors { "<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>New vendor</span></a>" } else { "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}<span>New customer</span></a>" }
+    let one = !app.contacts.name.is_empty()
+    let head = if one { back_link("${app.path()}${app.period_query()}", "All ${std.text.lower(title)}") } else { "" }
+    if !app.library.books_settled() { return Page { tabs: head, right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your ${std.text.lower(title)}…")}</div>" } }
+    if one {
+        let s = app.shown_books(Reporting { tab: "trends" })
+        return Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right, body: "<div class=\"page-body flows\">${app.trouble_note()}${app.focus_view(s, Focus { flow, side: .Party, name: app.contacts.name.clone() })}</div>" }
+    }
+    let b = app.books(.Accrual)
+    let currency = app.books_currency(b)
+    let known = app.contacts_in(b, currency, vendors)
+    if known.is_empty() {
+        let none = if vendors { blank(vault_art(), "No vendors yet", "Whoever you buy from shows up here with your first expense.", "<a class=\"button\" href=\"/expenses/new\">Add expense</a>") } else { blank(figures_art(), "No customers yet", "Whoever you bill shows up here with your first invoice.", "<a class=\"button\" href=\"/create/invoice\">Create invoice</a>") }
+        return Page { right, left: currency_picker(b.currencies, currency), body: "<div class=\"page-body\">${app.trouble_note()}$none</div>" }
+    }
+    let all_months = b.months(currency)
+    let period = app.books_period(all_months)
+    let window = app.window(period)
+    // An adjustment, such as payroll, names nobody.
+    let counts: Vec<(str, u64)> = [(unit.clone(), active_in(b, flow, currency, unit, known)) for unit in chip_periods(all_months, period, app.today)]
+    let tracks = b.tracks(flow, .Party, currency, window, period)
+    tracks.retain({ t => t.count > 0 && std.slice.any(known, { k => invoice.same_party(k.name, t.name) }) })
+    let words = invoice.search_words(app.contacts.text)
+    let cards = app.party_cards(b, tracks, known, currency, period, vendors)
+    tracks.retain({ t => has_all(t.name, words) })
+    let (start, end) = page_of(tracks.len(), app.contacts.page)
+    let rows = ""
+    for t in tracks[start..end] {
+        let at = known.find_index({ k => invoice.same_party(k.name, t.name) }) ?? { continue }
+        let c = known[at]
+        let open = app.contacts.open == t.name && !t.name.is_empty()
+        let kinds = b.only(flow, .Party, t.name).flows(flow, currency, period).kinds
+        let what: str = if kinds.is_empty() { "" } else { "${esc(kinds[0].name)}${when(kinds.len() > 1, " and ${kinds.len() - 1} more")}" }
+        rows.push("<tr${when(open, " class=\"on\"")}><th scope=\"row\" class=\"invoice-name\"><button type=\"button\" class=\"unfold\" data-on=\"contacts.open\" data-key=\"${esc(t.name)}\" aria-expanded=\"$open\" aria-label=\"More about ${esc(name_or(t.name))}\">${icon("chevron-right")}</button>${focus_link(flow, .Party, t.name, period, currency, "")}</th><td>$what</td><td>${spark(t.by_month)}</td><td class=\"number\">${esc(invoice.format_money(currency, t.now))}<small>${plural(t.count, "entry", "entries")}</small></td></tr>")
+        if !open { continue }
+        let list = ""
+        for k in kinds { list.push("<div><dt>${focus_link(flow, .Kind, k.name, period, currency, "")}</dt><dd class=\"number\">${esc(invoice.format_money(currency, k.amount))}</dd></div>") }
+        rows.push("<tr class=\"more-row\"><td colspan=\"4\"><div><dl class=\"facts\">$list</dl><dl class=\"facts\"><div><dt>First seen</dt><dd>${day_text(c.first)}</dd></div><div><dt>Last activity</dt><dd>${day_text(c.last)}</dd></div><div><dt>${if vendors { "You owe" } else { "Owes you" }}</dt><dd class=\"number\">${esc(invoice.format_money(currency, c.owed))}</dd></div><div><dt>All time</dt><dd class=\"number\">${esc(invoice.format_money(currency, c.all))}</dd></div></dl></div></td></tr>")
+    }
+    let table = if rows.is_empty() { empty(if words.is_empty() { "Nobody in ${period_text(period)}" } else { "Nobody matches “${esc(app.contacts.text)}”" }, "", "") } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Category</th><th scope=\"col\">Last 12 months</th><th scope=\"col\" class=\"number\">Amount</th></tr></thead><tbody>$rows</tbody></table></div>${pager("contacts.page", start, end, tracks.len())}" }
+    Page { left: "${period_chips(counts, period, "active")}${unit_picker(period)}${currency_picker(b.currencies, currency)}", right, body: "<div class=\"page-body contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"dash-controls\"><input type=\"search\" data-input=\"contacts.text\" aria-label=\"Find a name\" placeholder=\"Find a name\" value=\"${esc(app.contacts.text)}\"></div>$table<p class=\"note\">Amounts are without tax that you pass on or claim back.</p></div></div></div>" }
+}
+
+/// What the ones who were active in the period come to, beside the list.
+fn App.party_cards(app: App, b: invoice.Books, tracks: [invoice.Track], known: [Contact], currency: str, period: str, vendors: bool) -> str {
+    let what: str = if vendors { "vendors" } else { "customers" }
+    let flow: invoice.Flow = if vendors { .Spent } else { .Earned }
+    let (fresh, total) = (0u64, decimal.Decimal.ZERO)
+    for t in tracks {
+        total = total.saturating_add(t.now)
+        if known.find_index({ k => invoice.same_party(k.name, t.name) }) is .Some(i) && invoice.in_period(known[i].first, period) { fresh += 1 }
+    }
+    let out = "<section class=\"panel\"><dl class=\"facts large\"><div><dt>New $what</dt><dd>$fresh</dd></div><div><dt>Active $what</dt><dd>${tracks.len()}</dd></div></dl></section>"
+    let top = [invoice.Share { name: t.name.clone(), amount: t.now } for t in tracks[0..std.num.min(tracks.len(), HIGHLIGHTS)]]
+    let s = Shown { how: Reporting {}, part: "", books: invoice.Books.new(), currency: currency.clone(), months: [], period: period.clone(), departments: [], locations: [], only: "" }
+    if !top.is_empty() { out.push("<section class=\"panel\">${linked_shares(s, flow, .Party, "Top $HIGHLIGHTS $what", top, total)}</section>") }
+    let a = b.aging(if vendors { .Payable } else { .Receivable }, currency, "", app.today, invoice.due_days(app.library.records(), app.library.purchases.all()))
+    if !a.parties.is_empty() {
+        let rows = ""
+        for i in 0..invoice.AGES.len() { rows.push("<div><dt>${invoice.AGES[i]}</dt><dd class=\"number\">${statement_amount(currency, a.ages[i])}</dd></div>") }
+        out.push("<section class=\"panel\"><h2><a href=\"/statements?show=${if vendors { "owing" } else { "owed" }}&amp;period=all&amp;currency=${esc(currency)}\">${if vendors { "Bills outstanding" } else { "Invoices outstanding" }}</a></h2><p class=\"figure\">${esc(invoice.format_money(currency, a.total))}</p><dl class=\"facts\">$rows</dl></section>")
+    }
+    let kinds = b.flows(flow, currency, period)
+    if !kinds.kinds.is_empty() { out.push("<section class=\"panel\">${linked_shares(s, flow, .Kind, if vendors { "Spend by category" } else { "Revenue by category" }, kinds.kinds[0..std.num.min(kinds.kinds.len(), HIGHLIGHTS)], kinds.total)}</section>") }
     out
 }

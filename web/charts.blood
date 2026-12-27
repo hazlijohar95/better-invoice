@@ -1,0 +1,138 @@
+/// The charts that more than one screen has: a line over months, money in and out, months in parts, and a small one
+/// for a row of a table. Each month is a target for the pointer and the Tab key that says its exact amounts.
+namespace web
+
+/// How many parts of a month have a colour of their own. The rest is one part.
+const PARTS: u64 = 5
+
+fn grid(s: Scale) -> str {
+    let out = ""
+    let tick = s.low
+    while tick <= s.high + s.step / 2.0 {
+        out.push("<div class=\"grid\" style=\"bottom:${number(s.place(tick))}%\"><span>${compact(tick)}</span></div>")
+        tick = tick + s.step
+    }
+    out
+}
+
+fn scale_for(sets: [Vec<decimal.Decimal>]) -> Scale {
+    let (low, high): (f64, f64) = (0.0, 0.0)
+    for each in sets {
+        for x in each {
+            low = std.num.min(low, x.to_f64())
+            high = std.num.max(high, x.to_f64())
+        }
+    }
+    scale_of(low, high)
+}
+
+/// How far from the left the middle of month `i` is, in percent.
+fn middle(i: u64, count: u64) -> f64 { (i.to_f64() + 0.5) / count.to_f64() * 100.0 }
+
+/// A month that can be clicked, or one that's only looked at when `event` is "".
+fn month_target(event: str, month: str, back: f64, chosen: bool, label: str, inner: str) -> str {
+    let name = month_text(month)
+    let shared = "class=\"month\" style=\"--back:-${number(back)}%\" aria-label=\"$name: $label\""
+    let body = "$inner<span class=\"month-name\">${name[0..3]}</span>"
+    if event.is_empty() { "<div $shared tabindex=\"0\">$body</div>" } else { "<button type=\"button\" $shared data-on=\"$event\" data-key=\"$month\" aria-pressed=\"$chosen\">$body</button>" }
+}
+
+/// What there was at the end of each month. The months after `known` of them are what's expected, and dashed.
+fn line_chart(currency: str, months: [str], sums: [decimal.Decimal], known: u64, period: str, event: str, name: str) -> str {
+    let n = months.len()
+    if n < 2 || std.slice.all(sums, { x => x.is_zero() }) { return "<p class=\"note quiet-chart\">Nothing to draw yet.</p>" }
+    let s = scale_for([[x for x in sums]])
+    let (line, ahead, targets, dots) = ("", "", "", "")
+    let zero = 100.0 - s.place(0.0)
+    let area = "${number(middle(0, n))},${number(zero)} "
+    for i in 0..n {
+        let (x, y) = (middle(i, n), s.place(sums[i].to_f64()))
+        let point = "${number(x)},${number(100.0 - y)} "
+        if i < known {
+            line.push(point)
+            area.push(point)
+        }
+        if i + 1 >= known { ahead.push(point) }
+        let amount = esc(invoice.format_money(currency, sums[i]))
+        let on = invoice.in_period("${months[i]}-01", period) && !period.is_empty()
+        if on || i + 1 == known { dots.push("<i class=\"dot\" style=\"left:${number(x)}%;bottom:${number(y)}%\"></i>") }
+        let expected = i >= known
+        targets.push(month_target(if expected { "" } else { event }, months[i], x, on, "$amount${when(expected, ", expected")}", "<span class=\"tip\"><strong>${month_text(months[i])}</strong><b>$amount</b>${when(expected, "<small>If it goes on like this</small>")}</span>"))
+    }
+    if known > 0 { area.push("${number(middle(known - 1, n))},${number(zero)}") }
+    "<div class=\"chart area\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polygon points=\"$area\"/><polyline points=\"$line\"/>${when(known < n, "<polyline class=\"ahead\" points=\"$ahead\"/>")}</svg>$dots<div class=\"months\">$targets</div></div></div>"
+}
+
+/// Money in above the line and money out below it, with what's left of the two as a line over them.
+fn flow_chart(currency: str, months: [str], into: [decimal.Decimal], out_of: [decimal.Decimal], period: str, event: str) -> str {
+    let n = months.len()
+    let net = [into[i].saturating_sub(out_of[i]) for i in 0..n]
+    let below = [x.neg() for x in out_of]
+    if std.slice.all(into, { x => x.is_zero() }) && std.slice.all(out_of, { x => x.is_zero() }) { return "<p class=\"note quiet-chart\">No money moved in these months.</p>" }
+    let s = scale_for([[x for x in into], below.clone(), net.clone()])
+    let zero = s.place(0.0)
+    let (line, targets) = ("", "")
+    for i in 0..n {
+        let x = middle(i, n)
+        line.push("${number(x)},${number(100.0 - s.place(net[i].to_f64()))} ")
+        let (up, down) = (s.place(into[i].to_f64()) - zero, zero - s.place(below[i].to_f64()))
+        let (a, b, c) = (esc(invoice.format_money(currency, into[i])), esc(invoice.format_money(currency, out_of[i])), esc(invoice.format_money(currency, net[i])))
+        let inner = "<i class=\"column in\" style=\"bottom:${number(zero)}%;height:${number(up)}%\"></i><i class=\"column down out\" style=\"bottom:${number(zero - down)}%;height:${number(down)}%\"></i><span class=\"tip\"><strong>${month_text(months[i])}</strong><span>In<b>$a</b></span><span>Out<b>$b</b></span><span>Net<b>$c</b></span></span>"
+        targets.push(month_target(event, months[i], x, !period.is_empty() && invoice.in_period("${months[i]}-01", period), "$a in, $b out", inner))
+    }
+    "<div class=\"chart flows-chart\" role=\"group\" aria-label=\"Money in and out in each month\"><div class=\"plot\">${grid(s)}<div class=\"months\">$targets</div><svg class=\"line\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><polyline points=\"$line\"/></svg></div></div>"
+}
+
+/// The largest of these in each month on top of each other, with the rest as one part. What's below zero in a month
+/// can't be stacked, so it's left out of the column and still counted in its total.
+fn stacked_chart(currency: str, months: [str], tracks: [invoice.Track], period: str, event: str, name: str) -> str {
+    let n = months.len()
+    let count = std.num.min(tracks.len(), PARTS)
+    if count == 0 { return "" }
+    let parts: Vec<(str, Vec<decimal.Decimal>)> = [(tracks[i].name.clone(), tracks[i].by_month.clone()) for i in 0..count]
+    if tracks.len() > count {
+        let rest = [decimal.Decimal.ZERO for _ in 0..n]
+        for i in count..tracks.len() { for m in 0..n { rest[m] = rest[m].saturating_add(tracks[i].by_month[m]) } }
+        parts.push(("Everything else", move rest))
+    }
+    let (tops, totals): (Vec<decimal.Decimal>, Vec<decimal.Decimal>) = ([], [])
+    for m in 0..n {
+        let (top, total) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
+        for (_, amounts) in parts {
+            total = total.saturating_add(amounts[m])
+            if amounts[m].is_positive() { top = top.saturating_add(amounts[m]) }
+        }
+        tops.push(top)
+        totals.push(total)
+    }
+    let s = scale_for([tops])
+    let targets = ""
+    for m in 0..n {
+        let (inner, tip, at) = ("", "", 0.0f64)
+        for i in 0..parts.len() {
+            let amount = parts[i].1[m]
+            if amount.is_zero() { continue }
+            tip.push("<span><i class=\"part-$i\"></i>${esc(name_or(parts[i].0))}<b>${esc(invoice.format_money(currency, amount))}</b></span>")
+            if !amount.is_positive() { continue }
+            let height = s.place(amount.to_f64())
+            inner.push("<i class=\"column part-$i\" style=\"bottom:${number(at)}%;height:${number(height)}%\"></i>")
+            at = at + height
+        }
+        let total = esc(invoice.format_money(currency, totals[m]))
+        targets.push(month_target(event, months[m], middle(m, n), !period.is_empty() && invoice.in_period("${months[m]}-01", period), total, "$inner<span class=\"tip\"><strong>${month_text(months[m])}</strong>$tip<span>Total<b>$total</b></span></span>"))
+    }
+    let legend = ""
+    for i in 0..parts.len() { legend.push("<li><i class=\"part-$i\"></i>${esc(name_or(parts[i].0))}</li>") }
+    "<ul class=\"parts\">$legend</ul><div class=\"chart stacked\" role=\"group\" aria-label=\"$name\"><div class=\"plot\">${grid(s)}<div class=\"months\">$targets</div></div></div>"
+}
+
+fn name_or(name: str) -> str { if name.is_empty() { "No name" } else { name.clone() } }
+
+/// Twelve small columns, for a row. The table has the amounts, so a screen reader skips it.
+fn spark(sums: [decimal.Decimal]) -> str {
+    let high: f64 = 0.0
+    for x in sums { high = std.num.max(high, x.to_f64()) }
+    let out = "<span class=\"spark\" aria-hidden=\"true\">"
+    for x in sums { out.push("<i style=\"height:${if high > 0.0 { number(std.num.max(x.to_f64(), 0.0) / high * 100.0) } else { "0" }}%\"></i>") }
+    "$out</span>"
+}

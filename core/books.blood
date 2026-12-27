@@ -411,8 +411,8 @@ pub fn Books.of(records: [view Record], purchases: [view Purchase], basis: Basis
     out
 }
 
-/// Whether a day is in a period, which is a month `2026-12`, a year `2026`, or "" for all time.
-pub fn Posting.is_in(p: Posting, period: str) -> bool { p.day.starts_with(period) }
+/// Whether an entry is in a period, as `periods.blood` has them.
+pub fn Posting.is_in(p: Posting, period: str) -> bool { in_period(p.day, period) }
 
 /// The months with a posting in one currency, newest first.
 pub fn Books.months(b: Books, currency: str) -> Vec<str> {
@@ -444,8 +444,7 @@ pub fn Books.accounts(b: Books, currency: str, period: str) -> Vec<AccountFigure
     for p in b.postings {
         if p.about.currency != currency { continue }
         let inside = p.is_in(period)
-        // A period's own days start with it, and sort after it.
-        if !inside && std.text.cmp(p.day, period) is .Greater { break }
+        if !inside && is_past(p.day, period) { break }
         for l in p.lines {
             let at = out.find_index({ f => f.account == l.account && f.label == l.label }) ?? out.len()
             if at == out.len() { out.push(AccountFigures { account: l.account, label: l.label.clone() }) }

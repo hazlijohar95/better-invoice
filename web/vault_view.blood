@@ -194,7 +194,7 @@ fn App.vault_view(app: App) -> str {
 
 /// What shows over any screen while files are dragged there, uploaded or read.
 fn App.drop_view(app: App) -> str {
-    let hint: str = if app.route is .Bank { "Drop a CSV file from your bank" } else if app.route is .Bills | .Expenses | .NewPurchase { "Drop a bill or receipt to add it" } else if app.route is .Purchase(_) { "Drop a file to keep it with this expense" } else if app.open_invoice().is_empty() { "Drop files to add them to your vault" } else { "Drop files to attach them to this invoice" }
+    let hint: str = if app.route is .Bank | .Reconciliations { "Drop a CSV file from your bank" } else if app.route is .Bills | .Expenses | .CostOfRevenue | .NewPurchase { "Drop a bill or receipt to add it" } else if app.route is .Purchase(_) { "Drop a file to keep it with this expense" } else if app.open_invoice().is_empty() { "Drop files to add them to your vault" } else { "Drop files to attach them to this invoice" }
     "<div class=\"vault-drop\" aria-hidden=\"true\">${icon("file-plus")}<strong>$hint</strong></div><div class=\"vault-progress\" role=\"status\">${app.vault.progress()}</div>"
 }
 

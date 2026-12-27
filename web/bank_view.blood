@@ -1,4 +1,4 @@
-/// The screen where the bank and the books are compared.
+/// Where the bank and the books are compared: the parts of Reconciliations.
 namespace web
 
 /// How far an entry may be from a line to be offered for it, and how many are.
@@ -11,49 +11,9 @@ fn bank_file_button(label: str, look: str) -> str {
     "<label class=\"button $look\">${icon("upload")}<span>$label</span><input type=\"file\" accept=\".csv,.txt,.tsv,text/csv,text/plain\" data-text=\"statement.file\" aria-label=\"$label\"></label>"
 }
 
-fn App.bank_actions(app: App) -> str {
-    if app.banking.file is .Some(i) {
-        return "${button("outline", "statement.cancel", "", "Cancel")}<button type=\"button\" class=\"button\" data-on=\"statement.save\" data-key=\"\" data-save${when(i.saving, " disabled")}>${icon(if i.saving { "loader-circle" } else { "tick" })}<span>Save</span></button>"
-    }
-    let some = !app.library.statements.all().is_empty()
-    "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${when(some && app.bank_settled(), bank_file_button("Add statement", ""))}"
-}
-
 fn App.about_statement(app: App, place: Place) -> str {
     let .Some(s) = app.library.statements.find(place) else { return "" }
     "<p class=\"about\"><strong>${esc(s.account)}</strong><span>${day_text(s.first_day())} to ${day_text(s.last_day())}</span><span>${plural(s.lines.len(), "line", "lines")}</span></p>"
-}
-
-fn App.bank_view(app: App) -> str {
-    let out = "<div class=\"page-body bank\">"
-    let trouble = app.books_trouble()
-    let lib = app.library.statements
-    if lib.failed() { trouble.push("Some bank statements couldn't be loaded. ") }
-    if lib.unreadable() > 0 { trouble.push("${plural(lib.unreadable(), "bank statement", "bank statements")} can't be read. ") }
-    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    if !app.bank_settled() { return "$out${bones("Loading your bank statements…")}</div>" }
-    if app.banking.file is .Some(i) { return "$out${app.import_view(i)}</div>" }
-    if app.library.syncs() && !lib.local.is_empty() {
-        let n = lib.local.len()
-        out.push("<div class=\"nudge\"><span>${plural(n, "bank statement is", "bank statements are")} only in this browser</span>${busy_button("outline xs", "statement.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>")
-    }
-    if lib.all().is_empty() {
-        return "$out${blank(figures_art(), "Check your books against your bank", "Add a statement that you downloaded from your bank as CSV. Each line is matched to your invoices and expenses, and you see what's missing on either side.", "<div class=\"blank-actions\">${bank_file_button("Choose a file", "")}</div>")}</div>"
-    }
-    let currency = app.bank_currency()
-    let codes = app.bank_currencies()
-    let currencies = ""
-    for c in codes { currencies.push(option(c, c, currency)) }
-    if codes.len() > 1 { out.push("<div class=\"dash-controls\">${picker("currency", "", "Currency", currencies)}</div>") }
-    let statements = app.statements_in(currency)
-    // Corrections of closed months are no money that moved, so these are the books as the documents say.
-    let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(currency))
-    out.push(app.agreement_view(r, statements, currency))
-    out.push(app.bank_lines(r, statements, currency))
-    out.push(app.missing_view(r, statements, currency))
-    out.push(statements_view(r, statements))
-    out.push("</div>")
-    out
 }
 
 /// What the two sides come to, and what's between them.

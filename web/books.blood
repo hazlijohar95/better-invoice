@@ -10,6 +10,8 @@ pub struct Ledger {
     /// The name of the account whose entries are shown, or "" for all.
     pub account: str = ""
     pub page: u64 = 0
+    /// What the names of the accounts are narrowed to.
+    pub text: str = ""
 }
 
 /// The period and account that are chosen, and the currency, as an address. `all` is all time.
@@ -55,10 +57,7 @@ fn App.on_books(mut app: App, e: Event) {
             app.commands.push(Command { name: "remember", key: "books-basis", value: e.value.clone() })
         }
         "books.recalled" => { app.ledger.basis = invoice.Basis.parse(e.value) ?? { return } }
-        "books.period" => {
-            app.ledger.period = .Some(e.value.clone())
-            app.buying.page = 0
-        }
+        "books.text" => { app.ledger.text = e.value.clone() }
         "books.account" => { app.ledger.account = if app.ledger.account == e.key { "" } else { e.key.clone() } }
         "books.page" => { app.ledger.page = std.num.parse_u64(e.key) ?? 0 }
         "books.export" => app.export_books()
@@ -82,14 +81,13 @@ fn App.books_currency(app: App, b: invoice.Books) -> str {
     b.currencies[best].clone()
 }
 
-/// The period that's shown. One that was chosen is, also without entries, up to today. Otherwise it's the latest month that isn't in the future.
+/// The period that's shown. One that was chosen is, up to today, also without entries. Otherwise it's the latest month that isn't in
+/// the future.
 fn App.books_period(app: App, months: [str]) -> str {
-    if app.ledger.period is .Some(p) && (p.is_empty() || std.slice.any(months, { m => m.starts_with(p) }) || invoice.is_period(p) && !(std.text.cmp(p, app.today[0..p.len()]) is .Greater)) { return p.clone() }
+    if app.ledger.period is .Some(p) && is_any_period(p) && (app.has_begun(p) || std.slice.any(months, { m => invoice.in_period("$m-01", p) })) { return p.clone() }
     for m in months { if !(std.text.cmp(m, app.today) is .Greater) { return m.clone() } }
     if months.is_empty() { "" } else { months[months.len() - 1].clone() }
 }
-
-fn period_text(period: str) -> str { if period.is_empty() { "All time" } else { month_text(period) } }
 
 /// Everything that's saved, in double entry, as if no month were closed.
 fn App.open_books(app: App, basis: invoice.Basis) -> invoice.Books {
@@ -123,57 +121,104 @@ fn App.export_books(mut app: App) {
     if !app.books_trouble().is_empty() { app.bad("This file may be incomplete", app.books_trouble()) }
 }
 
-fn App.books_view(app: App) -> str {
-    let out = "<div class=\"page-body books\">"
+fn App.ledger_page(app: App) -> Page {
+    let right = "<a class=\"button\" href=\"/books/adjustments/new\">${icon("plus")}<span>Add adjustment</span></a>"
+    let some = !app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty()
+    if some { right = "${button("outline", "books.export", "", "${icon("download")}<span>Export CSV</span>")}$right" }
     let trouble = app.books_trouble()
-    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    if !app.library.books_settled() {
-        out.push("${bones("Loading your books…")}</div>")
-        return out
-    }
+    let out = "<div class=\"page-body books\">${app.trouble_note()}"
+    if !app.library.books_settled() { return Page { right, body: "$out${bones("Loading your ledger…")}</div>" } }
     let b = app.books(app.ledger.basis)
     if b.currencies.is_empty() {
-        if !trouble.is_empty() { return "$out${empty("Your books couldn't be loaded", "", button("outline", "refresh", "", "Retry"))}</div>" }
-        out.push("${blank(figures_art(), "No entries yet", "Every invoice, expense and payment is added here as a balanced entry, for your accountant or other software.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/books/adjustments/new?as=opening\">Enter opening balances</a></div>")}</div>")
-        return out
+        let none = if !trouble.is_empty() { empty("Your books couldn't be loaded", "", button("outline", "refresh", "", "Retry")) } else { blank(figures_art(), "No entries yet", "Every invoice, expense and payment is added here as a balanced entry, for your accountant or other software.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/books/adjustments/new?as=opening\">Enter opening balances</a></div>") }
+        return Page { right, body: "$out$none</div>" }
     }
     let currency = app.books_currency(b)
     let months = b.months(currency)
     let period = app.books_period(months)
-    let currencies = ""
-    for c in b.currencies { currencies.push(option(c, c, currency)) }
-    out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(months, period))}${when(b.currencies.len() > 1, picker("currency", "", "Currency", currencies))}<span></span>${segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name())}</div>")
-    out.push("${app.adjustments_note()}${app.closing_view(b, period)}")
+    let counts: Vec<(str, u64)> = []
+    for unit in chip_periods(months, period, app.today) {
+        let n: u64 = 0
+        for p in b.postings { if p.about.currency == currency && p.is_in(unit) { n += 1 } }
+        counts.push((unit.clone(), n))
+    }
+    let left = "${period_chips(counts, period, "entries")}${unit_picker(period)}${currency_picker(b.currencies, currency)}"
+    out.push("<div class=\"dash-controls\"><span></span>${app.basis_choice()}</div>${app.adjustments_note()}${app.closing_view(b, period)}${app.findings_view(b, currency)}")
     let accounts = b.accounts(currency, period)
     if accounts.is_empty() {
-        out.push("${app.findings_view(b, currency)}${if app.ledger.basis is .Cash { empty("Nothing in ${esc(currency)} has been paid yet", "Choose “When invoiced” to see what you billed and bought.", "") } else { empty("No entries in ${esc(currency)}", "", "") }}</div>")
-        return out
+        let none = if app.ledger.basis is .Cash { empty("Nothing in ${esc(currency)} has been paid yet", "Choose “When invoiced” to see what you billed and bought.", "") } else { empty("No entries in ${esc(currency)}", "", "") }
+        return Page { left, right, body: "$out$none</div>" }
     }
-    out.push(books_cards(accounts, currency, app.ledger.basis))
-    out.push(app.findings_view(b, currency))
     let chosen: str = if std.slice.any(accounts, { a => a.name() == app.ledger.account }) { app.ledger.account } else { "" }
-    out.push(accounts_view(accounts, currency, chosen))
-    out.push(app.postings_view(b, currency, period, chosen))
+    let main = if chosen.is_empty() { "${books_cards(accounts, currency, app.ledger.basis)}${app.postings_view(b, currency, period, "")}${accounts_view(accounts, currency, chosen)}" } else { app.account_view(b, accounts, currency, period, chosen) }
+    out.push("<div class=\"split\">${app.account_list(b, accounts, currency, period, chosen)}<div class=\"split-main\">$main</div></div>")
     out.push("<p class=\"more\"><a href=\"/developers#load-the-books-into-other-software\" target=\"_blank\">Load the books into other software</a></p></div>")
-    out
+    Page { left, right, body: move out }
 }
 
-/// All time, each year, and each month with entries. The chosen one is among them in any case.
-fn period_options(months: [str], chosen: str) -> str {
-    let out = option("", "All time", chosen)
-    let year: str = ""
-    let all = [m.clone() for m in months]
-    if chosen.len() == 7 && !all.contains(chosen) { all.push(chosen.clone()) }
-    if chosen.len() == 4 && !std.slice.any(months, { m => m.starts_with(chosen) }) { out.push(option(chosen, chosen, chosen)) }
-    all.sort_by { a, b => std.text.cmp(b, a) }
-    for m in all {
-        if m[0..4] != year {
-            year = m[0..4].clone()
-            out.push(option(year, year, chosen))
+/// Whether an account usually has more credits, as sales and debts do. Those read better without a minus.
+fn is_credit_side(a: invoice.BookAccount) -> bool { a is .Sales | .Income | .Payable | .Tax | .Debts | .Equity | .Returns }
+
+fn signed(x: decimal.Decimal, turned: bool) -> decimal.Decimal { if turned { x.neg() } else { x } }
+
+/// Every account with what's in it, in the groups that they're read in. One that's chosen shows its entries.
+fn App.account_list(app: App, b: invoice.Books, accounts: [invoice.AccountFigures], currency: str, period: str, chosen: str) -> str {
+    let words = invoice.search_words(app.ledger.text)
+    let out = "<nav class=\"split-list\" aria-label=\"Accounts\"><input type=\"search\" data-input=\"books.text\" aria-label=\"Find an account\" placeholder=\"Find an account\" value=\"${esc(app.ledger.text)}\"><button type=\"button\" class=\"list-row\" data-on=\"books.account\" data-key=\"${esc(chosen)}\" aria-pressed=\"${chosen.is_empty()}\"${when(chosen.is_empty(), " disabled")}><span>All accounts</span></button>"
+    let group: str = ""
+    let shown: u64 = 0
+    for a in accounts {
+        let name = a.name()
+        if !has_all(name, words) { continue }
+        shown += 1
+        if group_of(a.account) != group {
+            group = group_of(a.account)
+            out.push("<h3>$group</h3>")
         }
-        out.push(option(m, month_text(m), chosen))
+        let count: u64 = 0
+        for p in b.postings { if p.about.currency == currency && p.is_in(period) && std.slice.any(p.lines, { l => l.account == a.account && l.label == a.label }) { count += 1 } }
+        let turned = is_credit_side(a.account)
+        out.push("<button type=\"button\" class=\"list-row\" data-on=\"books.account\" data-key=\"${esc(name)}\" aria-pressed=\"${name == chosen}\"><span>${esc(name)}<small>${plural(count, "entry", "entries")}</small></span><b class=\"number\">${statement_amount(currency, signed(a.balance, turned))}</b></button>")
     }
-    out
+    if shown == 0 { out.push("<p class=\"note\">No account matches.</p>") }
+    "$out</nav>"
+}
+
+/// The entries of one account, newest first, each with what was in it after that.
+fn App.account_view(app: App, b: invoice.Books, accounts: [invoice.AccountFigures], currency: str, period: str, name: str) -> str {
+    let at = accounts.find_index({ a => a.name() == name }) ?? { return "" }
+    let a = accounts[at]
+    let turned = is_credit_side(a.account)
+    // What's in it at the end of the period, and from there back.
+    let held = a.balance
+    let moves: Vec<(u64, decimal.Decimal, decimal.Decimal)> = []
+    for n in 0..b.postings.len() {
+        let i = b.postings.len() - 1 - n
+        let p = b.postings[i]
+        if p.about.currency != currency || !p.is_in(period) { continue }
+        let amount = decimal.Decimal.ZERO
+        let here = false
+        for l in p.lines {
+            if l.account != a.account || l.label != a.label { continue }
+            amount = amount.saturating_add(l.amount)
+            here = true
+        }
+        if !here { continue }
+        moves.push((i, amount, held))
+        held = held.saturating_sub(amount)
+    }
+    let out = "<section class=\"panel\" aria-labelledby=\"entries\"><header><div><h2 id=\"entries\">${esc(name)}</h2><p>${plural(moves.len(), "entry", "entries")} in ${period_text(period)}</p></div><div class=\"total\"><strong class=\"number\">${esc(invoice.format_money(currency, signed(a.balance, turned)))}</strong><small>Balance</small></div></header>"
+    if moves.is_empty() { return "$out<p class=\"note\">Nothing moved in this account in ${period_text(period)}.</p></section>" }
+    let (start, end) = page_of(moves.len(), app.ledger.page)
+    let rows = ""
+    for (i, amount, after_it) in moves[start..end] {
+        let p = b.postings[i]
+        let others: Vec<str> = []
+        for l in p.lines { if !(l.account == a.account && l.label == a.label) && !others.contains(l.name()) { others.push(l.name()) } }
+        let source: str = match p.about.kind { .Purchase => "Expense", .Adjustment => "Adjustment", .Credit => "Credit note", _ => "Invoice" }
+        rows.push("<tr data-id=\"${esc(p.id)}\"><td>${day_text(p.day)}</td><th scope=\"row\">${app.entry_name(p)}</th><td>$source</td><td>${esc(std.text.join(others, ", "))}</td><td class=\"number\">${statement_amount(currency, signed(amount, turned))}</td><td class=\"number\">${statement_amount(currency, signed(after_it, turned))}</td></tr>")
+    }
+    "$out<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Other account</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("books.page", start, end, moves.len())}</section>"
 }
 
 /// What the period comes to. Pointing at a figure says what's counted in it.

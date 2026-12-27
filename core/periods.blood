@@ -1,0 +1,76 @@
+/// Periods: a month `2026-12`, a year `2026`, a run of months `2026-10..2026-12`, or "" for all time. The API only takes
+/// the first two and all time; the app also shows quarters and the last few months, which are runs.
+namespace invoice
+
+/// The first and the last month of a period.
+@derive(Eq)
+pub struct Ends { pub from: str, pub to: str }
+
+/// What's between the two months of a run.
+const RUN: str = ".."
+
+pub fn run_of(from: str, to: str) -> str { if from == to { from.clone() } else { "$from$RUN$to" } }
+
+/// None for all time, and for a day.
+pub fn ends_of(period: str) -> Option<Ends> {
+    match period.len() {
+        4 => .Some(Ends { from: "$period-01", to: "$period-12" })
+        7 => .Some(Ends { from: period.clone(), to: period.clone() })
+        16 => .Some(Ends { from: period[0..7].clone(), to: period[9..16].clone() })
+        _ => .None
+    }
+}
+
+/// Whether this is a run of months, the first one first.
+pub fn is_run(text: str) -> bool {
+    text.len() == 16 && text.is_ascii() && text[7..9] == RUN && is_day("${text[0..7]}-01") && is_day("${text[9..16]}-01") && std.text.cmp(text[0..7], text[9..16]) is .Less
+}
+
+pub fn in_period(day: str, period: str) -> bool {
+    if period.len() != 16 { return day.starts_with(period) }
+    if day.len() < 7 { return false }
+    !(std.text.cmp(day[0..7], period[0..7]) is .Less) && !(std.text.cmp(day[0..7], period[9..16]) is .Greater)
+}
+
+/// Whether a day comes after the whole of a period. A period's own days start with it, and sort after it.
+fn is_past(day: str, period: str) -> bool {
+    if period.len() == 16 { return day.len() >= 7 && std.text.cmp(day[0..7], period[9..16]) is .Greater }
+    !day.starts_with(period) && std.text.cmp(day, period) is .Greater
+}
+
+/// The month so many months after this one, or before it.
+pub fn month_plus(month: str, by: i64) -> str {
+    let first = std.time.parse_date("$month-01") ?? { return month.clone() }
+    std.time.format_date(std.time.add_months(first, by))[0..7].clone()
+}
+
+/// How many months there are in a period.
+pub fn months_long(period: str) -> i64 {
+    let s = ends_of(period) ?? { return 0 }
+    let a = std.time.parse_date("${s.from}-01") ?? { return 0 }
+    let b = std.time.parse_date("${s.to}-01") ?? { return 0 }
+    (b.year.to_i64() - a.year.to_i64()) * 12 + b.month.to_i64() - a.month.to_i64() + 1
+}
+
+/// The period of the same length that's so many of them later, or earlier.
+pub fn period_plus(period: str, by: i64) -> str {
+    let s = ends_of(period) ?? { return period.clone() }
+    let n = months_long(period) * by
+    let (from, to) = (month_plus(s.from, n), month_plus(s.to, n))
+    if period.len() == 4 { from[0..4].clone() } else { run_of(from, to) }
+}
+
+test "a run of months has the days of those months" {
+    assert run_of("2026-10", "2026-12") == "2026-10..2026-12" && run_of("2026-10", "2026-10") == "2026-10"
+    assert is_run("2026-10..2026-12") && !is_run("2026-12..2026-10") && !is_run("2026-10--2026-12") && !is_run("2026-13..2027-01") && !is_run("2026-12")
+    let run = "2025-11..2026-01"
+    assert in_period("2025-11-01", run) && in_period("2026-01-31", run) && !in_period("2026-02-01", run) && !in_period("2025-10-31", run) && !in_period("", run)
+    assert is_past("2026-02-01", run) && !is_past("2026-01-31", run) && !is_past("2025-01-01", run)
+    assert in_period("2026-01-31", "") && in_period("2026-01-31", "2026") && !in_period("2026-01-31", "2026-02")
+}
+
+test "a period moves by its own length" {
+    assert period_plus("2026-01", -1) == "2025-12" && period_plus("2026", 1) == "2027" && period_plus("", -1) == ""
+    assert period_plus("2026-10..2026-12", -1) == "2026-07..2026-09" && period_plus("2025-11..2026-01", 1) == "2026-02..2026-04"
+    assert months_long("2026-10..2026-12") == 3 && months_long("2026") == 12 && months_long("2026-12") == 1 && months_long("") == 0
+}

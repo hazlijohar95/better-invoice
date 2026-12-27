@@ -252,7 +252,7 @@ fn App.on_adjustment_saved(mut app: App, e: Event) {
             // The books open where it is.
             app.currency = a.currency.clone()
             app.ledger = Ledger { basis: app.ledger.basis, period: .Some(a.date[0..7].clone()) }
-            app.go(if app.adjusting.given is .Some(_) { "/bank" } else { "/books" })
+            app.go(if app.adjusting.given is .Some(_) { "/reconciliations" } else { "/books" })
         }
         return
     }

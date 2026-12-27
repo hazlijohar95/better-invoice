@@ -1,0 +1,139 @@
+/// The two screens that show reports: Statements, with a tab for each, and Custom reports, with a list to choose from.
+/// What a report looks like is in `reports.blood`.
+namespace web
+
+/// The reports to start from: its settings, icon, name and what it says.
+const READY: [(str, str, str, str); 2] = [
+    ("show=trends", "arrow-up-down", "What changed", "What you earned and spent next to the period before, and what made the difference."),
+    ("show=items", "package", "What you sold", "Every item on your invoices, with its quantity and its part of your sales."),
+]
+
+/// The names of the headings on the statement that's open.
+fn App.headings(app: App) -> Vec<str> {
+    if !app.library.books_settled() { return [] }
+    let report = invoice.Report.parse(app.reporting.tab) ?? { return [] }
+    [r.name.clone() for r in app.shown_statement(app.shown_books(app.reporting.clone()), report).rows if r.weight is .Heading]
+}
+
+/// Every statement of the period in one file.
+fn App.export_statements(mut app: App) {
+    if !app.library.books_settled() { return app.bad("Still loading", "Try again once everything is here.") }
+    let out = ""
+    let (currency, period) = ("", "")
+    for tab in STATEMENT_TABS {
+        let s = app.shown_books(Reporting { tab: tab.clone(), span: app.reporting.span })
+        out.push("${when(!out.is_empty(), "\r\n")}${invoice.cell(report_title(s.how))}\r\n${app.report_csv(s)}")
+        currency = s.currency.clone()
+        period = s.period.clone()
+    }
+    let trouble = app.books_trouble()
+    app.commands.push(Command { name: "text", key: "text/csv", value: move out, tag: "statements-${if period.is_empty() { "all" } else { period }}-${std.text.lower(currency)}${when(!trouble.is_empty(), "-incomplete")}.csv" })
+    if !trouble.is_empty() { app.bad("This file may be incomplete", trouble) }
+}
+
+/// An address of either screen, with the period and the currency that are chosen.
+fn App.report_link(app: App, path: str, settings: str) -> str {
+    let query: str = if settings.is_empty() { "" } else { "?$settings" }
+    if app.ledger.period is .Some(p) { push_part(mut query, "period", if p.is_empty() { "all" } else { p }) }
+    push_part(mut query, "currency", app.currency)
+    "$path$query"
+}
+
+/// What both screens have in common: what's shown when there's nothing to report, or None.
+fn App.no_reports(app: App, s: Shown) -> Option<str> {
+    if !s.books.currencies.is_empty() { return .None }
+    if !app.books_trouble().is_empty() { return .Some(empty("Your reports couldn't be loaded", "", button("outline", "refresh", "", "Retry"))) }
+    .Some(blank(figures_art(), "Nothing to report yet", "Your profit, balance sheet and cash flow write themselves from your invoices and expenses.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/expenses/new\">Add expense</a></div>"))
+}
+
+fn App.basis_choice(app: App) -> str { segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name()) }
+
+fn App.statements_page(app: App) -> Page {
+    let tab = if is_statement(app.reporting.tab) { app.reporting.tab.clone() } else { "profit" }
+    let (tabs, open): (Vec<(str, str)>, str) = ([], "")
+    for (key, name) in TABS {
+        if !is_statement(key) { continue }
+        tabs.push((app.report_link("/statements", "show=$key"), name.clone()))
+        if key == tab { open = name.clone() }
+    }
+    let head = tabs_view("Statements", tabs, open)
+    if !app.library.books_settled() { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}${bones("Loading your statements…")}</div>" } }
+    let s = app.shown_books(Reporting { tab: tab.clone(), ..app.reporting.clone() })
+    if app.no_reports(s) is .Some(none) { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}$none</div>" } }
+    let left = "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}"
+    let items = "${menu_item("reports.export", "", "download", "$open as CSV")}${menu_item("reports.export-all", "", "folder", "All statements as CSV")}${menu_item("reports.print", "", "file", "Print or save as PDF")}"
+    let right = "${button("outline", "preset.keep", "", "${icon("star")}<span>Save report</span>")}${menu("statement-files", "", "${icon("download")}<span>Download statements</span>", "Download statements", items)}"
+    let analysis = when(tab == "profit" && s.how.by is .None && s.only.is_empty(), "<div class=\"halves\">${app.analysis_view(s, .Spent)}${app.analysis_view(s, .Earned)}</div>")
+    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}$analysis${app.report_tools(s)}${app.report_view(s)}</div>" }
+}
+
+/// How many periods are side by side, what's split or left out, and when things count: a line above the report.
+fn App.report_tools(app: App, s: Shown) -> str {
+    let out = "<div class=\"dash-controls\">"
+    if invoice.Report.parse(s.how.tab) is .Some(report) {
+        let spans: Vec<(str, str)> = if s.period.is_empty() { [] } else if s.period.len() == 4 { [("1", "1 yr"), ("2", "2 yr"), ("3", "3 yr"), ("12", "Months")] } else if s.period.len() == 7 { [("1", "1 mo"), ("3", "3 mo"), ("6", "6 mo"), ("12", "12 mo")] } else { [("1", "1"), ("2", "2"), ("3", "3")] }
+        let chosen: str = if s.how.by is .Some(_) { "" } else if s.period.len() == 4 && s.how.span == 6 || s.period.len() == 16 && s.how.span > 3 { "3" } else { "${s.how.span}" }
+        if !spans.is_empty() { out.push(segments("reports.span", "How many periods side by side", spans, chosen)) }
+        if report is .Profit && (!s.departments.is_empty() || !s.locations.is_empty()) {
+            out.push(picker("reports.by", "", "Split by", "${option("", "Not split", s.how.by_name())}${when(!s.departments.is_empty(), option("department", "By department", s.how.by_name()))}${when(!s.locations.is_empty(), option("location", "By location", s.how.by_name()))}"))
+        }
+    }
+    if s.how.splits() { out.push("${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}") }
+    out.push("<span></span>")
+    if !s.how.goes_by_invoice() { out.push(app.basis_choice()) }
+    if invoice.Report.parse(s.how.tab) is .Some(_) { out.push(icon_button("ghost", "reports.fold-all", "", if s.how.folded.is_empty() { "minimize" } else { "maximize" }, if s.how.folded.is_empty() { "Fold every section" } else { "Unfold every section" })) }
+    "$out</div>"
+}
+
+fn App.reports_page(app: App) -> Page {
+    let listing = app.reporting.tab.is_empty() && app.reporting.saved.is_empty()
+    let head = if listing { "" } else { back_link(app.report_link("/reports", ""), "All reports") }
+    if !app.library.books_settled() { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}${bones("Loading your reports…")}</div>" } }
+    let how = app.reporting.clone()
+    if how.tab.is_empty() { how.tab = "trends" }
+    let s = app.shown_books(how)
+    if app.no_reports(s) is .Some(none) { return Page { tabs: head, body: "<div class=\"page-body reports\">${app.trouble_note()}$none</div>" } }
+    let left = "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}"
+    if listing { return Page { left, right: app.run_menu(s), body: "<div class=\"page-body reports\">${app.trouble_note()}${app.reports_list(s)}</div>" } }
+    let saved = app.saved_report()
+    if saved is .Some(p) {
+        let right = "${button("outline", "reports.print", "", "${icon("file")}<span>Print</span>")}${when(std.slice.any(p.parts, { x => Reporting.read(x).tab != "trends" }), button("", "reports.export", "", "${icon("download")}<span>Export CSV</span>"))}"
+        return Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}<div class=\"dash-controls\"><span></span>${app.basis_choice()}</div>${app.saved_view(p, s)}</div>" }
+    }
+    if !app.reporting.saved.is_empty() {
+        let none = if app.library.presets.settled(app.library.user is .Some(_)) { empty("Report not found", "It may have been deleted, or it's in another account or browser.", "") } else { bones("Loading the report…") }
+        return Page { tabs: head, body: "<div class=\"page-body reports\">$none</div>" }
+    }
+    let right = "${button("outline", "reports.print", "", "${icon("file")}<span>Print</span>")}${button("outline", "preset.keep", "", "${icon("star")}<span>Save report</span>")}${when(s.how.tab != "trends", button("", "reports.export", "", "${icon("download")}<span>Export CSV</span>"))}"
+    Page { tabs: head, left, right, body: "<div class=\"page-body reports\">${app.trouble_note()}${app.report_tools(s)}${app.report_view(s)}</div>" }
+}
+
+/// The ones that can be run: those to start from, and a profit and loss for each way it can be split.
+fn App.starters(app: App, s: Shown) -> Vec<(str, str, str, str)> {
+    let out: Vec<(str, str, str, str)> = [x.clone() for x in READY]
+    if !s.departments.is_empty() { out.push(("show=profit&by=department", "departments", "Profit by department", "The profit and loss with a column for each department.")) }
+    if !s.locations.is_empty() { out.push(("show=profit&by=location", "location", "Profit by location", "The profit and loss with a column for each location.")) }
+    out
+}
+
+fn App.run_menu(app: App, s: Shown) -> str {
+    let items = ""
+    for (settings, picture, name, _) in app.starters(s) { items.push("<a href=\"${esc(app.report_link(if settings.starts_with("show=profit") { "/statements" } else { "/reports" }, settings))}\">${icon(picture)}<span>$name</span></a>") }
+    menu("run-report", "", "${icon("plus")}<span>Run report</span>", "Run a report", items)
+}
+
+fn report_card(address: str, picture: str, name: str, text: str, about: str) -> str {
+    "<a class=\"report-card\" href=\"${esc(address)}\"><span class=\"report-mark\">${icon(picture)}</span><strong>${esc(name)}</strong><p>${esc(text)}</p><small>${esc(about)}</small></a>"
+}
+
+fn App.reports_list(app: App, s: Shown) -> str {
+    let saved = ""
+    for p in app.library.presets_of(.Report) {
+        let names: Vec<str> = [report_title(Reporting.read(part)) for part in p.parts]
+        saved.push(report_card(app.report_link("/reports", "saved=${place_in(p).key()}"), "star", p.name, std.text.join(names, ", "), plural(p.parts.len(), "report", "reports")))
+    }
+    let ready = ""
+    for (settings, picture, name, text) in app.starters(s) { ready.push(report_card(app.report_link(if settings.starts_with("show=profit") { "/statements" } else { "/reports" }, settings), picture, name, text, period_text(s.period))) }
+    let mine = if saved.is_empty() { "<p class=\"note\">Open any report or statement and choose “Save report”. It keeps the settings, and shows whichever period you choose.</p>" } else { "<div class=\"report-cards\">$saved</div>" }
+    "<section aria-labelledby=\"saved-reports\"><h2 class=\"list-title\" id=\"saved-reports\">Saved</h2>$mine</section><section aria-labelledby=\"ready-reports\"><h2 class=\"list-title\" id=\"ready-reports\">Ready to run</h2><div class=\"report-cards\">$ready</div></section>"
+}

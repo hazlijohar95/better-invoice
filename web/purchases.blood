@@ -69,6 +69,8 @@ pub struct Buying {
     /// The category that Expenses is narrowed to, or "".
     pub category: str = ""
     pub page: u64 = 0
+    /// Whether the bills are a list by when they're due, instead of a board.
+    pub listed: bool = false
     /// The bills that are being marked as paid.
     pub paying: Vec<str> = []
     /// The vendor whose expenses are shown, or "" for all of them.
@@ -83,7 +85,7 @@ pub struct Buying {
 fn Buying.unsaved(b: Buying) -> bool { if b.form is .Some(f) { f.changed } else { false } }
 
 /// The list that the open purchase was opened from, or belongs to.
-fn Buying.back(b: Buying) -> str { if b.given is .Some(_) { "/bank" } else if b.later { "/bills" } else { "/expenses" } }
+fn Buying.back(b: Buying) -> str { if b.given is .Some(_) { "/reconciliations" } else if b.later { "/bills" } else { "/expenses" } }
 
 fn Buying.address(b: Buying) -> str {
     let query: str = ""
@@ -299,7 +301,7 @@ fn App.on_purchase_saved(mut app: App, e: Event) {
         if mine && app.keep_writing(p) { return }
         if mine {
             let left = if (try p.standing(app.today)).ok() is .Some(s) { s.left.is_positive() } else { false }
-            app.go(if app.buying.given is .Some(_) { "/bank" } else if left { "/bills" } else { "/expenses" })
+            app.go(if app.buying.given is .Some(_) { "/reconciliations" } else if left { "/bills" } else { "/expenses" })
         }
         return
     }
@@ -365,7 +367,7 @@ fn App.purchase_target(app: App) -> str { if app.buying.form is .Some(form) { fo
 /// Takes in a document that was brought for the purchase `target`, or for a new one when that's "". `false`
 /// when nobody is waiting for it any more.
 fn App.bring_to(mut app: App, target: str, key: str) -> bool {
-    if target == app.purchase_target() && app.route is .Bills | .Expenses | .NewPurchase | .Purchase(_) {
+    if target == app.purchase_target() && app.route is .Bills | .Expenses | .CostOfRevenue | .NewPurchase | .Purchase(_) {
         app.bring_paper(key)
         return true
     }
@@ -385,7 +387,7 @@ fn App.bring_paper(mut app: App, key: str) {
     if app.library.papers.find(place) is .Some(d) && app.library.purchases.by_id(d.invoice) is .Some(p) {
         let at = place_in(p)
         if !(app.route is .Purchase(_)) { app.good("This one is in your expenses", purchase_name(p)) }
-        if app.route is .Bills | .Expenses { app.go("/expenses/${at.key()}") }
+        if app.route is .Bills | .Expenses | .CostOfRevenue { app.go("/expenses/${at.key()}") }
         return
     }
     if app.route is .Purchase(open) {
@@ -397,7 +399,7 @@ fn App.bring_paper(mut app: App, key: str) {
         app.commands.push(Command { name: "replace", key: app.buying.address() })
         app.guess_purchase()
         app.read_open()
-    } else if app.route is .Bills | .Expenses {
+    } else if app.route is .Bills | .Expenses | .CostOfRevenue {
         app.go(Buying { paper: key.clone(), later: app.route is .Bills }.address())
     }
 }
@@ -488,10 +490,7 @@ fn App.on_purchases(mut app: App, e: Event) {
             app.buying.vendor = if app.buying.vendor == e.key { "" } else { e.key.clone() }
             app.buying.page = 0
         }
-        "purchase.month" => {
-            app.ledger.period = .Some(e.key.clone())
-            app.buying.page = 0
-        }
+        "purchase.view" => { app.buying.listed = e.value == "list" }
         "purchase.page" => { app.buying.page = std.num.parse_u64(e.key) ?? 0 }
         _ => {}
     }

@@ -1,52 +1,27 @@
-/// The frame around every screen: the sidebar, the header and the open dialog.
+/// The frame around every screen: its name and tabs, what lies on the frame below them, and the open dialog. The sidebar
+/// and the dock are in `places.blood`.
 namespace web
 
 const REPO: str = "https://github.com/hazlijohar95/better-invoice"
 
-const PLACES: [(str, str, str); 12] = [
-    ("/dashboard", "dashboard", "Dashboard"),
-    ("/invoices", "versions", "Invoices"),
-    ("/bills", "bill", "Bills"),
-    ("/expenses", "wallet", "Expenses"),
-    ("/bank", "bank", "Bank"),
-    ("/contacts", "user", "Contacts"),
-    ("/reports", "chart", "Reports"),
-    ("/books", "book", "Books"),
-    ("/month-end", "checks", "Month end"),
-    ("/vault", "vault", "Vault"),
-    ("/settings", "settings", "Settings"),
-    ("/create/invoice", "receipt", "Create invoice"),
-]
-
-/// The entry in the sidebar that the open screen belongs to.
-fn App.path(app: App) -> str {
-    match app.route {
-        .Dashboard => "/dashboard"
-        .Invoices => "/invoices"
-        .Bills => "/bills"
-        .Expenses => "/expenses"
-        .NewPurchase | .Purchase(_) => app.buying.back()
-        .Bank => "/bank"
-        .Contacts => "/contacts"
-        .Reports => "/reports"
-        .Books | .NewAdjustment | .Adjustment(_) => "/books"
-        .MonthEnd => "/month-end"
-        .Vault | .Paper(_) => "/vault"
-        .Settings(_) => "/settings"
-        .Create => "/create/invoice"
-        .Edit(_) | .Shared(_) | .Connect | .Missing => ""
-    }
-}
+/// One screen. `tabs` are in the place of its title, and `left` and `right` lie on the frame below that: usually the
+/// period, and what can be added. All of it is markup.
+pub struct Page { tabs: str = "", left: str = "", right: str = "", body: str = "" }
 
 /// Where the open screen is, as an address.
 fn App.address(app: App) -> str {
     match app.route {
-        .Dashboard => app.dashboard_address()
+        .Dashboard => "/dashboard${app.period_query()}"
+        .Figure(name) => "/figures/$name${app.period_query()}"
         .Invoices => app.filter.address()
+        .Bills => if app.buying.listed { "/bills?view=list" } else { "/bills" }
         .Expenses => app.expenses_address()
+        .Revenue | .CostOfRevenue => app.flow_address()
+        .Statements | .Reports => app.reports_address()
         .Bank => app.bank_address()
-        .Contacts => app.contacts_address()
-        .Reports => app.reports_address()
+        .Reconciliations => app.reconciling_address()
+        .Contacts | .Vendors | .Customers => app.contacts_address()
+        .Tags(_) => "${app.path()}${app.period_query()}"
         .Books => app.ledger_address()
         .MonthEnd => app.month_end_address()
         .Edit(place) => "/edit/${place.key()}"
@@ -72,9 +47,8 @@ fn App.heading(app: App) -> str {
     if app.route is .Purchase(_) { return "Expense" }
     if app.route is .NewAdjustment { return "Add adjustment" }
     if app.route is .Adjustment(_) { return "Adjustment" }
-    for (path, _, name) in PLACES {
-        if path == app.path() { return name.clone() }
-    }
+    if app.route is .Figure(name) { return figure_title(name) }
+    for (_, path, _, name) in PLACES { if path == app.path() { return name.clone() } }
     "Not found"
 }
 
@@ -88,26 +62,61 @@ fn App.view(app: App) -> str {
     if app.route is .Shared(_) { return app.shared_view() }
     // A dialog can't be open here, but its messages can.
     if app.route is .Connect { return app.connect_view() }
-    let main = match app.route {
-        .Dashboard => app.dashboard_view()
-        .Invoices => app.invoices_view()
-        .Bills => app.bills_view()
-        .Expenses => app.expenses_view()
-        .NewPurchase | .Purchase(_) => app.purchase_view()
-        .Bank => app.bank_view()
-        .Contacts => app.contacts_view()
-        .Reports => app.reports_view()
-        .Books => app.books_view()
-        .MonthEnd => app.month_end_view()
-        .NewAdjustment | .Adjustment(_) => app.adjustment_view()
-        .Vault => app.vault_view()
-        .Paper(place) => app.paper_view(place)
-        .Settings(section) => app.settings_view(section)
-        .Create | .Edit(_) => app.editor_view()
-        .Shared(_) | .Connect | .Missing => empty("Page not found", "", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>")
-    }
-    "<div class=\"shell\">${app.top()}${app.sidebar()}<div class=\"screen\"><header class=\"bar\"><h1 class=\"bar-title\">${app.heading()}</h1><div class=\"bar-actions\" data-id=\"${app.screen()}\">${app.bar_actions()}</div></header><main data-drop data-id=\"${app.screen()}\">$main</main>${app.drop_view()}</div></div>${app.dialog_view()}"
+    let page = app.page()
+    let screen = app.screen()
+    let under = when(!page.left.is_empty() || !page.right.is_empty(), "<div class=\"under on-frame\"><div>${page.left}</div><div class=\"bar-actions\">${page.right}</div></div>")
+    let title = if page.tabs.is_empty() { "${icon(app.picture())}<h1 class=\"bar-title\">${esc(app.heading())}</h1>" } else { "<h1 class=\"unseen\">${esc(app.heading())}</h1>${page.tabs}" }
+    let widen = "<button type=\"button\" class=\"button square ghost widen\" data-widen aria-label=\"Change the width of the page\" title=\"Change the width of the page\">${icon("minimize")}${icon("maximize")}</button>"
+    "<div class=\"shell\">${app.sidebar()}<div class=\"screen\"><header class=\"bar on-frame\"><button type=\"button\" class=\"button square ghost rail-toggle\" data-sidebar aria-label=\"Show the menu\">${icon("sidebar-menu")}</button><div class=\"bar-name\">$title</div><div class=\"bar-actions\" data-id=\"$screen\">${app.unsaved_note()}${app.bar_actions()}$widen</div></header><main class=\"${if app.fills() { "fills" } else { "flows" }}\" data-drop data-id=\"$screen\">$under<div class=\"sheet\">${page.body}</div></main>${app.drop_view()}${when(!app.fills(), app.dock())}</div></div>${app.dialog_view()}"
 }
+
+/// What the open screen shows.
+fn App.page(app: App) -> Page {
+    match app.route {
+        .Dashboard => app.dashboard_page()
+        .Figure(name) => app.figure_page(name)
+        .Expenses | .Revenue | .CostOfRevenue => app.flow_page()
+        .Statements => app.statements_page()
+        .Reports => app.reports_page()
+        .Bank => app.bank_page()
+        .Bills => app.bills_page()
+        .Invoices => app.invoices_page()
+        .Products => app.products_page()
+        .Discounts => app.discounts_page()
+        .Contacts => app.contacts_page()
+        .Vendors | .Customers => app.party_page()
+        .NewPurchase | .Purchase(_) => Page { body: app.purchase_view() }
+        .Books => app.ledger_page()
+        .NewAdjustment | .Adjustment(_) => Page { body: app.adjustment_view() }
+        .Reconciliations => app.reconciliations_page()
+        .Categories => app.categories_page()
+        .Tags(d) => app.tags_page(d)
+        .MonthEnd => app.checklist_page()
+        .Vault => Page { right: upload_button(app.library.me is .Waiting), body: app.vault_view() }
+        .Paper(place) => Page { body: app.paper_view(place) }
+        .Settings(section) => Page { body: app.settings_view(section) }
+        .Create | .Edit(_) => Page { body: app.editor_view() }
+        .Shared(_) | .Connect | .Missing => Page { body: empty("Page not found", "", "<a class=\"button\" href=\"/dashboard\">Go to the dashboard</a>") }
+    }
+}
+
+/// Whether the screen takes exactly the room there is, as what's written on does. The others scroll as a whole.
+fn App.fills(app: App) -> bool { app.route is .Create | .Edit(_) | .Paper(_) | .NewPurchase | .Purchase(_) | .NewAdjustment | .Adjustment(_) }
+
+fn App.picture(app: App) -> str {
+    for (_, path, picture, _) in PLACES { if path == app.path() { return picture.clone() } }
+    "file"
+}
+
+/// The parts of a screen, in the place of its title. Each is an address and a name.
+fn tabs_view(name: str, tabs: [(str, str)], open: str) -> str {
+    let out = "<nav class=\"bar-tabs\" aria-label=\"$name\">"
+    for (address, label) in tabs { out.push("<a href=\"${esc(address)}\"${when(label == open, " aria-current=\"page\"")}>${esc(label)}</a>") }
+    "$out</nav>"
+}
+
+/// A link in the place of the title's row, back to what this is a part of.
+fn back_link(address: str, name: str) -> str { "<a class=\"button ghost back\" href=\"${esc(address)}\">${icon("arrow-left")}<span>$name</span></a>" }
 
 /// Names the open screen. Another screen gets a `main` of its own instead of a changed one, which is
 /// what makes it move in. A new invoice stays on its screen when it's saved.
@@ -118,70 +127,29 @@ fn App.screen(app: App) -> str {
         .NewPurchase | .Purchase(_) => "purchase"
         .NewAdjustment | .Adjustment(_) => "adjustment"
         .Missing => "missing"
+        .Figure(_) => "figure"
         _ => after(app.path(), "/") ?? ""
     }
 }
 
-/// The dark bar over everything: the way home, the search, and the account.
-fn App.top(app: App) -> str {
-    let out = "<header class=\"top\"><div class=\"top-start\"><button type=\"button\" class=\"top-button\" data-sidebar aria-label=\"Toggle sidebar\">${icon("sidebar-menu")}</button><a class=\"brand\" href=\"/\"><img src=\"/official/mark.svg\" alt=\"\" width=\"22\" height=\"22\"><span>Invoice <small>by Better-Accountant</small></span></a></div>${app.island()}<div class=\"top-end\">"
-    if app.library.user is .Some(u) {
-        let items = "<div class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></div><a href=\"/settings\">${icon("settings")}<span>Settings</span></a>${menu_item("sign-out", "", "log-out", "Log out")}"
-        out.push(menu("user-menu", "user", "<span class=\"avatar\">${esc(initials(u.name, u.email))}</span>", "Your account", items))
-    }
-    out.push("</div></header>")
-    out
+/// What's waiting to be saved, beside what's done with it.
+fn App.unsaved_note(app: App) -> str {
+    let .Some(form) = app.editor.form else { return "" }
+    if !form.unsaved() { return "" }
+    let inner = if form.saving { "${icon("loader-circle")}<span>Saving…</span>" } else { "<span>${if form.loose() { "Unsaved changes" } else { "Draft kept" }}</span><button type=\"button\" class=\"button white xs\" data-on=\"save\" data-key=\"\" data-save>Save</button>" }
+    "<div class=\"island unsaved\" data-id=\"unsaved\" role=\"status\">$inner</div>"
 }
 
-/// The middle of the bar: the search, or what's waiting to be saved.
-fn App.island(app: App) -> str {
-    if app.editor.form is .Some(form) && form.unsaved() {
-        let inner = if form.saving { "${icon("loader-circle")}<span>Saving…</span>" } else { "<span>${if form.loose() { "Unsaved changes" } else { "Draft kept" }}</span><button type=\"button\" class=\"button white xs\" data-on=\"save\" data-key=\"\" data-save>Save</button>" }
-        return "<div class=\"island unsaved\" data-id=\"unsaved\" role=\"status\">$inner</div>"
-    }
-    "<button type=\"button\" class=\"island\" data-id=\"search\" data-on=\"search\" data-key=\"\" aria-keyshortcuts=\"Meta+K Control+K\">${icon("search")}<span>Search</span><kbd class=\"for-mac\">⌘K</kbd><kbd class=\"for-others\">Ctrl K</kbd></button>"
-}
-
-/// What can be done on the open screen, beside its name.
+/// What can be done on the open screen, beside its name. What's added to it is a line lower.
 fn App.bar_actions(app: App) -> str {
-    let create = "<a class=\"button\" href=\"/create/invoice\">${icon("plus")}<span>Create invoice</span></a>"
     match app.route {
-        .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}$create"
-        .Invoices => create
-        .Bills => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new?as=bill\">${icon("plus")}<span>Add bill</span></a>"
-        .Expenses => "${bring_button(app.library.me is .Waiting)}<a class=\"button\" href=\"/expenses/new\">${icon("plus")}<span>Add expense</span></a>"
+        .Dashboard => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}${segments("board.edit", "What the dashboard shows", [("view", "View"), ("edit", "Edit")], if app.board.editing { "edit" } else { "view" })}"
         .NewPurchase | .Purchase(_) => app.purchase_actions()
         .NewAdjustment | .Adjustment(_) => app.adjustment_actions()
-        .Bank => app.bank_actions()
-        .Contacts | .MonthEnd => icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
-        .Reports => app.reports_actions()
-        .Books => "${icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")}<a class=\"button outline\" href=\"/books/adjustments/new\" aria-label=\"Add adjustment\">${icon("plus")}<span>Add adjustment</span></a>${when(!app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty(), button("", "books.export", "", "${icon("download")}<span>Export CSV</span>"))}"
-        .Vault => upload_button(app.library.me is .Waiting)
         .Create | .Edit(_) => if app.editor.form is .Some(form) { app.toolbar(form) } else { "" }
-        _ => ""
+        .Invoices | .Vault | .Paper(_) | .Settings(_) | .Missing => ""
+        _ => icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
     }
-}
-
-fn App.sidebar(app: App) -> str {
-    let out = "<aside class=\"sidebar\"><nav aria-label=\"Main\">"
-    for (path, picture, name) in PLACES {
-        out.push("<a href=\"$path\"${when(path == app.path(), " aria-current=\"page\"")}>${icon(picture)}$name${when(path == "/bills", app.late_count())}</a>")
-    }
-    out.push("</nav><div class=\"sidebar-foot\">")
-    if app.library.user is .Some(u) {
-        // An account starts without sync, and logging in looks as if it were enough.
-        if !u.syncs { out.push("<div class=\"sync-off\"><span>Sync is off</span>${button("xs", "sync.on", "", "Turn on")}</div>") }
-    } else if app.library.me is .Ready {
-        if app.library.can_sign_in {
-            out.push("<div class=\"login\"><p>Sync across your devices</p>${app.google_button()}</div>")
-        } else {
-            out.push("<p class=\"note\">Your invoices are kept in this browser.</p>")
-        }
-    }
-    // Only GitHub can add the star, so this opens the page it's given on.
-    if app.asks_star { out.push("<a class=\"source\" href=\"$REPO\" target=\"_blank\" rel=\"noreferrer noopener\" data-on=\"starred\">${icon("github")}Star us on GitHub${icon("star")}</a>") }
-    out.push("</div></aside>")
-    out
 }
 
 /// Goes to Google, and comes back to the open screen.

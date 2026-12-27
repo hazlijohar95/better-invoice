@@ -1,0 +1,178 @@
+/// Banks & cards: every account that there are statements of, with its lines as the bank has them. Putting right what the
+/// books don't have is on Reconciliations.
+namespace web
+
+/// One line of an account, by its statement and its row in that, and what was in the account after it when that's known.
+struct AccountLine { statement: u64, row: u64, balance: Option<decimal.Decimal> }
+
+fn App.bank_address(app: App) -> str {
+    let query: str = ""
+    push_part(mut query, "account", app.banking.account)
+    push_part(mut query, "text", app.banking.text)
+    push_part(mut query, "currency", app.currency)
+    "/bank$query"
+}
+
+fn App.read_bank(mut app: App, query: str) {
+    app.currency = std.url.query_param(query, "currency") ?? ""
+    app.banking.account = std.url.query_param(query, "account") ?? ""
+    app.banking.text = std.url.query_param(query, "text") ?? ""
+    app.banking.at = 0
+}
+
+fn App.on_bank(mut app: App, e: Event) {
+    app.banking.at = 0
+    match e.name {
+        "bank.account" => { app.banking.account = e.key.clone() }
+        "bank.text" => { app.banking.text = e.value.clone() }
+        "bank.page" => { app.banking.at = std.num.parse_u64(e.key) ?? 0 }
+        _ => {}
+    }
+}
+
+/// The lines of one account, newest first.
+fn account_lines(statements: [view invoice.BankStatement], account: str) -> Vec<AccountLine> {
+    let out: Vec<AccountLine> = []
+    for s in 0..statements.len() {
+        let one = statements[s]
+        if !invoice.same_account(one.account, account) { continue }
+        // The balance runs from the end back when that's known, or else from the start.
+        let held: Option<decimal.Decimal> = one.closing
+        if held is .None && one.opening is .Some(first) {
+            let all = first
+            for l in one.lines { all = all.saturating_add(l.amount) }
+            held = .Some(all)
+        }
+        for n in 0..one.lines.len() {
+            let row = one.lines.len() - 1 - n
+            out.push(AccountLine { statement: s, row, balance: held })
+            if held is .Some(x) { held = .Some(x.saturating_sub(one.lines[row].amount)) }
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(statements[b.statement].lines[b.row].day, statements[a.statement].lines[a.row].day) }
+    out
+}
+
+/// What stands above both bank screens: what couldn't be loaded, and what's only in this browser.
+fn App.bank_notes(app: App) -> str {
+    let trouble = app.books_trouble()
+    let lib = app.library.statements
+    if lib.failed() { trouble.push("Some bank statements couldn't be loaded. ") }
+    if lib.unreadable() > 0 { trouble.push("${plural(lib.unreadable(), "bank statement", "bank statements")} can't be read. ") }
+    let out = when(!trouble.is_empty(), alert("warn", "Some data is unavailable", trouble))
+    if app.bank_settled() && app.library.syncs() && !lib.local.is_empty() {
+        let n = lib.local.len()
+        out.push("<div class=\"nudge\"><span>${plural(n, "bank statement is", "bank statements are")} only in this browser</span>${busy_button("outline xs", "statement.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>")
+    }
+    out
+}
+
+/// The page that both show while there's nothing to compare: the file that's being brought in, what's loading, or how
+/// to start.
+fn App.bank_first(app: App) -> Option<Page> {
+    let out = "<div class=\"page-body bank\">${app.bank_notes()}"
+    if !app.bank_settled() { return .Some(Page { body: "$out${bones("Loading your bank statements…")}</div>" }) }
+    if app.banking.file is .Some(i) {
+        let right = "${button("outline", "statement.cancel", "", "Cancel")}<button type=\"button\" class=\"button\" data-on=\"statement.save\" data-key=\"\" data-save${when(i.saving, " disabled")}>${icon(if i.saving { "loader-circle" } else { "tick" })}<span>Save</span></button>"
+        return .Some(Page { right, body: "$out${app.import_view(i)}</div>" })
+    }
+    if !app.library.statements.all().is_empty() { return .None }
+    .Some(Page { body: "$out${blank(figures_art(), "Check your books against your bank", "Add a statement that you downloaded from your bank as CSV. Each line is matched to your invoices and expenses, and you see what's missing on either side.", "<div class=\"blank-actions\">${bank_file_button("Choose a file", "")}</div>")}</div>" })
+}
+
+fn App.bank_page(app: App) -> Page {
+    if app.bank_first() is .Some(p) { return p }
+    let currency = app.bank_currency()
+    let statements = app.statements_in(currency)
+    let accounts = invoice.account_days(statements)
+    let chosen: str = accounts[0].name.clone()
+    for a in accounts { if invoice.same_account(a.name, app.banking.account) { chosen = a.name.clone() } }
+    let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(currency))
+    let list = ""
+    for a in accounts {
+        let lines = account_lines(statements, a.name)
+        let open: u64 = 0
+        for l in lines { if r.ties[l.statement][l.row] is .Nothing { open += 1 } }
+        let balance = if !lines.is_empty() && lines[0].balance is .Some(x) { esc(invoice.format_money(currency, x)) } else { "" }
+        list.push("<button type=\"button\" class=\"list-row\" data-on=\"bank.account\" data-key=\"${esc(a.name)}\" aria-pressed=\"${a.name == chosen}\"><span>${esc(a.name)}<small>${plural(lines.len(), "line", "lines")}${when(open > 0, ", $open to sort out")}</small></span><b class=\"number\">$balance</b></button>")
+    }
+    let lines = account_lines(statements, chosen)
+    let total = lines.len()
+    let balance: Option<decimal.Decimal> = if !lines.is_empty() { lines[0].balance } else { .None }
+    let words = invoice.search_words(app.banking.text)
+    lines.retain({ l => has_all(statements[l.statement].lines[l.row].text, words) })
+    let (start, end) = page_of(lines.len(), app.banking.at)
+    let rows = ""
+    for at in lines[start..end] {
+        let l = statements[at.statement].lines[at.row]
+        let (source, category) = match r.ties[at.statement][at.row] {
+            .Nothing => ("<a class=\"badge yellow\" href=\"/reconciliations?currency=${esc(currency)}\">Not in your books</a>", "")
+            .Entry(i) => app.line_facts(r.movements[i])
+            .Between(t, _) => ("Transfer", esc(statements[t].account))
+        }
+        rows.push("<tr><td>${day_text(l.day)}</td><th scope=\"row\" dir=\"auto\">${if l.text.is_empty() { "No description" } else { esc(l.text) }}</th><td>$source</td><td>$category</td><td class=\"number\">${when(l.amount.is_positive(), "+")}${esc(invoice.format_money(currency, l.amount))}</td><td class=\"number\">${if at.balance is .Some(x) { statement_amount(currency, x) } else { "" }}</td></tr>")
+    }
+    let table = if rows.is_empty() { "<p class=\"note\">No line matches “${esc(app.banking.text)}”.</p>" } else { "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Date</th><th scope=\"col\">Party</th><th scope=\"col\">Source</th><th scope=\"col\">Category</th><th scope=\"col\" class=\"number\">Amount</th><th scope=\"col\" class=\"number\">Balance</th></tr></thead><tbody>$rows</tbody></table></div>${pager("bank.page", start, end, lines.len())}" }
+    let head = "<header><div><h2 id=\"account\">${esc(chosen)}</h2><p>${plural(total, "line", "lines")}</p></div>${if balance is .Some(x) { "<div class=\"total\"><strong class=\"number\">${esc(invoice.format_money(currency, x))}</strong><small>Balance by the bank</small></div>" } else { "" }}</header>"
+    let find = "<div class=\"dash-controls\"><input type=\"search\" data-input=\"bank.text\" aria-label=\"Find a line\" placeholder=\"Find a line\" value=\"${esc(app.banking.text)}\"></div>"
+    Page { left: currency_picker(app.bank_currencies(), currency), right: "<a class=\"button outline\" href=\"/reconciliations\">${icon("tick")}<span>Reconcile</span></a>${bank_file_button("Add statement", "")}", body: "<div class=\"page-body bank\">${app.bank_notes()}<div class=\"split\"><nav class=\"split-list\" aria-label=\"Accounts\"><h3>Accounts</h3>$list</nav><div class=\"split-main\">$find<section class=\"panel\" aria-labelledby=\"account\">$head$table</section></div></div></div>" }
+}
+
+/// What a line was for: the document it pays, and the accounts on the other side of it.
+fn App.line_facts(app: App, m: invoice.Movement) -> (str, str) {
+    let link = if app.is_there(m.about) { "<a href=\"${esc(address_of(m.about))}\">${esc(movement_name(m))}</a>" } else { esc(movement_name(m)) }
+    let names: Vec<str> = []
+    if m.about.kind is .Purchase { if app.library.purchases.by_id(m.about.id) is .Some(p) { for l in p.lines { let name = if l.category.is_empty() { invoice.UNSORTED.clone() } else { l.category.clone() }
+        if !names.contains(name) { names.push(move name) } } } } else if !(m.about.kind is .Adjustment) { names.push("Sales") }
+    (link, esc(std.text.join(names, ", ")))
+}
+
+fn App.reconciling_address(app: App) -> str {
+    let query: str = ""
+    push_part(mut query, "currency", app.currency)
+    "/reconciliations$query"
+}
+
+/// How many months each account's row has.
+const TIMELINE: u64 = 14
+
+fn App.reconciliations_page(app: App) -> Page {
+    if app.bank_first() is .Some(p) { return p }
+    let currency = app.bank_currency()
+    let statements = app.statements_in(currency)
+    // Corrections of closed months are no money that moved, so these are the books as the documents say.
+    let r = invoice.reconcile(statements, app.open_books(.Accrual).movements(currency))
+    let body = "<div class=\"page-body bank\">${app.bank_notes()}${app.timeline_view(r, statements)}${app.agreement_view(r, statements, currency)}${app.bank_lines(r, statements, currency)}${app.missing_view(r, statements, currency)}${statements_view(r, statements)}</div>"
+    Page { left: currency_picker(app.bank_currencies(), currency), right: bank_file_button("Add statement", ""), body }
+}
+
+/// Each account over the last months: whether there's a statement, and whether every line of it is in the books.
+fn App.timeline_view(app: App, r: invoice.Reconciled, statements: [view invoice.BankStatement]) -> str {
+    let months = invoice.months_ending(app.today, TIMELINE)
+    let (done, open, none) = (0u64, 0u64, 0u64)
+    let rows = ""
+    for a in invoice.account_days(statements) {
+        let dots = ""
+        for m in months {
+            let (lines, left) = (0u64, 0u64)
+            for s in 0..statements.len() {
+                if !invoice.same_account(statements[s].account, a.name) { continue }
+                for i in 0..statements[s].lines.len() {
+                    if !statements[s].lines[i].day.starts_with(m) { continue }
+                    lines += 1
+                    if r.ties[s][i] is .Nothing { left += 1 }
+                }
+            }
+            let inside = !(std.text.cmp(m, a.from[0..7]) is .Less) && !(std.text.cmp(m, a.day[0..7]) is .Greater)
+            let (look, say): (str, str) = if left > 0 { ("open", "$left to sort out") } else if lines > 0 { ("done", "Every line is in your books") } else if inside { ("quiet", "No lines") } else { ("none", "No statement") }
+            match look { "open" => { open += 1 }, "done" => { done += 1 }, "none" => { none += 1 }, _ => {} }
+            dots.push("<li class=\"$look\" title=\"${month_text(m)}: $say\"><i></i><small aria-hidden=\"true\">${month_text(m)[0..1]}</small><span class=\"unseen\">${month_text(m)}: $say</span></li>")
+        }
+        rows.push("<div class=\"timeline\"><div><strong>${esc(a.name)}</strong><small>${day_text(a.from)} to ${day_text(a.day)}</small></div><ol>$dots</ol></div>")
+    }
+    let total = done + open + none
+    let cards = [("Without a statement", none), ("To sort out", open), ("Matched", done)]
+    let out = "<dl class=\"cards\">"
+    for (name, n) in cards { out.push("<div class=\"card\"><dt>$name</dt><dd class=\"figure\">$n<small> of $total</small></dd><dd>${if n == 1 { "month" } else { "months" }}, over the last $TIMELINE</dd></div>") }
+    "$out</dl><section class=\"panel\" aria-labelledby=\"accounts\"><header><h2 id=\"accounts\">Accounts</h2></header>$rows</section>"
+}

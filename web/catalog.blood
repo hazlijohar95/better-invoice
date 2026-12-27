@@ -1,0 +1,119 @@
+/// Products & services and Discounts: what's set up once and used on invoices, next to what it came to.
+/// Writing one is in `presets.blood`.
+namespace web
+
+/// What both need before they can be shown, or None.
+fn App.presets_first(app: App) -> Option<str> { if app.library.presets.settled(app.library.user is .Some(_)) { .None } else { .Some("<div class=\"page-body\">${bones("Loading…")}</div>") } }
+
+fn App.preset_notes(app: App) -> str {
+    let lib = app.library.presets
+    let out = when(lib.failed(), alert("bad", "Some of these couldn't be loaded", button("outline xs", "refresh", "", "Retry")))
+    if lib.unreadable() > 0 { out.push(alert("warn", "${plural(lib.unreadable(), "saved one can't", "saved ones can't")} be read", "")) }
+    if app.library.syncs() && !lib.local.is_empty() { out.push("<div class=\"nudge\"><span>${plural(lib.local.len(), lib.one, lib.many)} only in this browser</span>${busy_button("outline xs", "preset.move", "", !lib.moving.is_empty(), "database", "Move to your account")}</div>") }
+    out
+}
+
+fn preset_actions(p: invoice.Preset) -> str {
+    let key = place_in(p).key()
+    "${button("outline xs", "preset.edit", key, "Edit")}${icon_button("ghost", "preset.drop", key, "trash", "Delete ${p.name}")}"
+}
+
+fn App.products_page(app: App) -> Page {
+    let right = button("", "preset.new", "product", "${icon("plus")}<span>New item</span>")
+    if app.presets_first() is .Some(body) { return Page { right, body } }
+    let products = app.library.presets_of(.Product)
+    let (cards, rows) = ("", "")
+    let left = ""
+    let sold: Vec<(str, invoice.SoldItems)> = []
+    if app.library.books_settled() {
+        let b = app.books(.Accrual)
+        let live = app.open_books(.Accrual)
+        let records = app.library.records()
+        for c in b.currencies { sold.push((c.clone(), b.items_sold(live, records, c, ""))) }
+        let currency = app.books_currency(b)
+        left = currency_picker(b.currencies, currency)
+        let months = invoice.months_ending(app.today, SPENT_MONTHS)
+        let by_month = b.flow_by_month(.Earned, currency, months)
+        let year = decimal.Decimal.ZERO
+        for x in by_month { year = year.saturating_add(x) }
+        if !b.currencies.is_empty() { cards.push("<section class=\"panel\"><h2><a href=\"/revenue\">Revenue</a></h2><p class=\"note\">Last 12 months</p><p class=\"figure\">${esc(invoice.format_money(currency, year))}</p>${spark(by_month)}</section>") }
+        let top = ""
+        for (code, items) in sold {
+            if code != currency { continue }
+            for i in items.items[0..std.num.min(items.items.len(), HIGHLIGHTS)] { if i.amount.is_positive() { top.push("<li><div><span>${esc(name_or(i.name))}</span><b>${esc(invoice.format_money(code, i.amount))}</b></div></li>") } }
+        }
+        if !top.is_empty() { cards.push("<section class=\"panel\"><div class=\"shares\"><h3>Top sellers</h3><ul>$top</ul></div>${see_all("/reports?show=items&period=all")}</section>") }
+    }
+    let active: u64 = 0
+    for p in products {
+        let (quantity, amount) = (decimal.Decimal.ZERO, decimal.Decimal.ZERO)
+        for (code, items) in sold { if code == p.currency { for i in items.items { if invoice.same_item(i.name, p.name) {
+            quantity = i.quantity
+            amount = i.amount
+        } } } }
+        if amount.is_positive() { active += 1 }
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${esc(p.name)}${when(!p.description.is_empty(), "<small>${esc(p.description)}</small>")}</th><td class=\"number\">${esc(preset_value(p, app.point))}</td><td class=\"number\">${when(!quantity.is_zero(), esc(invoice.write_number(quantity.normalize(), app.point)))}</td><td class=\"number\">${statement_amount(p.currency, amount)}</td><td class=\"row-actions\">${preset_actions(p)}</td></tr>")
+    }
+    cards.push("<section class=\"panel\"><h2>Products</h2><p class=\"figure\">${products.len()}</p><dl class=\"facts\"><div><dt>Billed so far</dt><dd>$active</dd></div><div><dt>Not billed yet</dt><dd>${products.len() - active}</dd></div></dl></section>")
+    let billed = ""
+    let seen: Vec<str> = []
+    for r in app.library.latest() {
+        let code = r.invoice_fields.invoice_details.currency
+        for item in r.invoice_fields.items {
+            let key = "$code/${item.name}"
+            if seen.len() == SUGGESTED || item.name.trim().is_empty() || seen.contains(key) || std.slice.any(products, { p => p.currency == code && invoice.same_item(p.name, item.name) }) { continue }
+            seen.push(key.clone())
+            billed.push(setting(esc(item.name), esc(invoice.format_price(code, item.unit_price)), button("outline xs", "preset.new", "item/$key", "Save as product")))
+        }
+    }
+    let table = if rows.is_empty() { empty("No products yet", "Save one, and typing its name on an invoice fills in its price and description.", button("", "preset.new", "product", "${icon("plus")}New item")) } else { "<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\" class=\"number\">Price</th><th scope=\"col\" class=\"number\">Sold</th><th scope=\"col\" class=\"number\">Billed so far</th><th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div>" }
+    let suggested = when(!billed.is_empty(), group("From your invoices", "You billed these before. They're offered while you type, at the price of the last invoice.", billed))
+    Page { left, right, body: "<div class=\"page-body\">${app.preset_notes()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\">$table$suggested</div></div></div>" }
+}
+
+fn App.discounts_page(app: App) -> Page {
+    let right = button("", "preset.new", "discount", "${icon("plus")}<span>New discount</span>")
+    if app.presets_first() is .Some(body) { return Page { right, body } }
+    let all = app.library.presets_of(.Discount)
+    if all.is_empty() { return Page { right, body: "<div class=\"page-body\">${app.preset_notes()}${blank(invoices_art(), "No discounts yet", "Save one here, and add it to an invoice with one click.", button("", "preset.new", "discount", "${icon("plus")}New discount"))}</div>" } }
+    let (rows, active) = ("", 0u64)
+    let used: Vec<(str, u64)> = []
+    for p in all {
+        let n: u64 = 0
+        for r in app.library.records() {
+            let d = r.invoice_fields.invoice_details
+            if (p.percent || std.text.upper(d.currency) == p.currency) && std.slice.any(d.billing_details, { x => x.role is .Discount && std.text.lower(x.label.trim()) == std.text.lower(p.name) }) { n += 1 }
+        }
+        if n > 0 { active += 1 }
+        used.push((p.name.clone(), n))
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\">${esc(p.name)}</th><td>${if p.percent { "Percentage" } else { "Fixed" }}</td><td>${if n > 0 { "On ${plural(n, "document", "documents")}" } else { "Not used yet" }}</td><td class=\"number\">${esc(preset_value(p, app.point))}</td><td class=\"row-actions\">${preset_actions(p)}</td></tr>")
+    }
+    used.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { std.text.cmp(a.0, b.0) } }
+    let top = ""
+    for (name, n) in used[0..std.num.min(used.len(), HIGHLIGHTS)] { if n > 0 { top.push("<li><div><span>${esc(name)}</span><b>$n</b></div></li>") } }
+    let cards = "${when(!top.is_empty(), "<section class=\"panel\"><div class=\"shares\"><h3>Top discounts</h3><ul>$top</ul></div></section>")}<section class=\"panel\"><h2>Discounts in use</h2><p class=\"figure\">$active<small> of ${all.len()}</small></p></section>"
+    Page { right, body: "<div class=\"page-body\">${app.preset_notes()}<div class=\"split\"><div class=\"split-cards\">$cards</div><div class=\"split-main\"><div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th><th scope=\"col\">Status</th><th scope=\"col\" class=\"number\">Rate</th><th scope=\"col\"><span class=\"unseen\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div></div></div></div>" }
+}
+
+/// Departments or Locations: every name in use, and what it earned and spent in the period.
+fn App.tags_page(app: App, d: invoice.Dimension) -> Page {
+    let many: str = if d is .Department { "departments" } else { "locations" }
+    if !app.library.books_settled() { return Page { body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your $many…")}</div>" } }
+    let b = app.books(app.ledger.basis)
+    let currency = app.books_currency(b)
+    let period = app.books_period(b.months(currency))
+    let names = b.tag_names(d, currency, "")
+    let aside = "<aside class=\"panel\"><h2>Where these come from</h2><p>Type a ${d.name()} on an invoice, an expense or an adjustment, under “Department and location”. It's listed here from then on.</p>${when(!names.is_empty(), "<p><a href=\"${esc(app.report_link("/statements", "show=profit&by=${d.name()}"))}\">See them side by side</a></p>")}</aside>"
+    if names.is_empty() { return Page { body: "<div class=\"page-body with-aside\"><div>${app.trouble_note()}${empty("No $many yet", "Use them to see what each part of your business earns and spends.", "<a class=\"button\" href=\"/expenses/new\">Add expense</a>")}</div>$aside</div>" } }
+    names.push("")
+    let rows = ""
+    for name in names {
+        let one = b.tagged(d, name)
+        let (earned, spent) = (one.flows(.Earned, currency, period).total, one.flows(.Spent, currency, period).total)
+        if name.is_empty() && earned.is_zero() && spent.is_zero() { continue }
+        let address = app.report_link("/statements", "show=profit")
+        push_part(mut address, d.name(), "=$name")
+        rows.push("<tr><th scope=\"row\" class=\"invoice-name\"><a href=\"${esc(address)}\">${if name.is_empty() { d.nothing() } else { esc(name) }}</a></th><td class=\"number\">${statement_amount(currency, earned)}</td><td class=\"number\">${statement_amount(currency, spent)}</td><td class=\"number\">${statement_amount(currency, earned.saturating_sub(spent))}</td></tr>")
+    }
+    Page { left: "${app.period_picker(period)}${currency_picker(b.currencies, currency)}", body: "<div class=\"page-body with-aside\"><div>${app.trouble_note()}<div class=\"table-wrap invoices\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\" class=\"number\">Earned</th><th scope=\"col\" class=\"number\">Spent</th><th scope=\"col\" class=\"number\">Profit</th></tr></thead><tbody>$rows</tbody></table></div></div>$aside</div>" }
+}

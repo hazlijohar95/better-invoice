@@ -5,22 +5,38 @@ namespace web
 @derive(Eq)
 pub enum Route {
     Dashboard
-    Invoices
+    /// One of the dashboard's figures by itself, by the name of its card.
+    Figure(str)
+    Expenses
+    Revenue
+    /// The category that's the cost of what was sold.
+    CostOfRevenue
+    Statements
+    /// Reports that somebody put together, and the ones to start from.
+    Reports
+    /// What the bank says, line by line.
+    Bank
     /// What is still to be paid.
     Bills
-    Expenses
-    /// What the bank says, next to the books.
-    Bank
-    NewPurchase
-    Purchase(Place)
+    Invoices
+    Products
+    Discounts
     /// The people and companies that invoices and expenses name.
     Contacts
-    Reports
+    Vendors
+    Customers
+    NewPurchase
+    Purchase(Place)
     Books
-    /// What to check before a month is closed.
-    MonthEnd
     NewAdjustment
     Adjustment(Place)
+    /// The bank next to the books.
+    Reconciliations
+    Categories
+    /// The departments or the locations.
+    Tags(invoice.Dimension)
+    /// What needs its owner, and what to check before a month is closed.
+    MonthEnd
     Vault
     /// One document in the vault.
     Paper(Place)
@@ -47,6 +63,8 @@ pub struct Filter {
     pub to: str = ""
     pub sort: str = "created"
     pub descending: bool = true
+    /// `board`, `list` or `summary`. Any filter shows the list.
+    pub view: str = "board"
 }
 
 /// How many invoices a table or list shows at a time.
@@ -78,6 +96,11 @@ pub struct App {
     reporting: Reporting = Reporting {}
     contacts: Contacts = Contacts {}
     month_end: MonthEnd = MonthEnd {}
+    flowing: Flowing = Flowing {}
+    board: Board = Board {}
+    /// How many things need their owner, for the sidebar. Counting them takes the whole of the books, so that isn't done while
+    /// someone is typing.
+    waiting: u64 = 0
     banking: Banking = Banking {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
@@ -112,21 +135,33 @@ fn route_of(address: str) -> Route {
     let (path, _) = split_address(address)
     match path {
         "/dashboard" => .Dashboard
-        "/invoices" => .Invoices
-        "/bills" => .Bills
         "/expenses" => .Expenses
-        "/expenses/new" => .NewPurchase
-        "/bank" => .Bank
-        "/contacts" => .Contacts
+        "/revenue" => .Revenue
+        "/cost-of-revenue" => .CostOfRevenue
+        "/statements" => .Statements
         "/reports" => .Reports
+        "/bank" => .Bank
+        "/bills" => .Bills
+        "/invoices" => .Invoices
+        "/products" => .Products
+        "/discounts" => .Discounts
+        "/contacts" => .Contacts
+        "/vendors" => .Vendors
+        "/customers" => .Customers
+        "/expenses/new" => .NewPurchase
         "/books" => .Books
-        "/month-end" => .MonthEnd
         "/books/adjustments/new" => .NewAdjustment
+        "/reconciliations" => .Reconciliations
+        "/categories" => .Categories
+        "/departments" => .Tags(.Department)
+        "/locations" => .Tags(.Location)
+        "/checklist" | "/month-end" => .MonthEnd
         "/vault" => .Vault
         "/create/invoice" => .Create
         "/connect" => .Connect
         _ => {
             if Section.at(path) is .Some(section) { return .Settings(section) }
+            if after(path, "/figures/") is .Some(name) && std.slice.any(FIGURES, { f => f.0 == name }) { return .Figure(name.clone()) }
             if after(path, invoice.LINK) is .Some(link) && invoice.is_id(link) { return .Shared(link.clone()) }
             if place_of(after(path, "/vault/file/") ?? "") is .Some(place) { return .Paper(place.clone()) }
             if place_of(after(path, "/expenses/") ?? "") is .Some(place) { return .Purchase(place.clone()) }
@@ -214,6 +249,7 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(Command { name: "recall", key: "vault-view", then: "vault.recalled" })
             app.commands.push(Command { name: "recall", key: "books-basis", then: "books.recalled" })
             app.commands.push(Command { name: "recall", key: "starred", then: "star.recalled" })
+            app.commands.push(Command { name: "recall", key: "board", then: "board.recalled" })
             app.arrive(e.key)
         }
         "star.recalled" => { app.asks_star = e.value.is_empty() }
@@ -234,7 +270,8 @@ fn App.handle(mut app: App, e: Event) {
             if app.may_leave() {
                 app.leave(e)
                 // Going back to a screen without anything chosen takes back what was.
-                if split_address(e.key).1.is_empty() { app.read_view(route_of(e.key), "") }
+                let to = moved(e.key)
+                if split_address(to).1.is_empty() { app.read_view(route_of(to), "") }
                 app.arrive(e.key)
             } else {
                 app.commands.push(Command { name: "address", key: app.address() })
@@ -262,12 +299,14 @@ fn App.handle(mut app: App, e: Event) {
             app.commands.push(Command { name: "theme", key: e.value.clone() })
         }
         "months" => { app.months = if e.value == "12" { 12 } else { 6 } }
+        "period" | "period.from" | "period.to" | "period.unit" => app.choose_period(e)
         "currency" => {
             app.currency = e.value.clone()
             app.ledger.page = 0
             app.buying.page = 0
         }
         "filter" => app.filter_by(e.key, e.value)
+        "filter.view" => { app.filter = Filter { view: one_of("view=${e.value}", "view", ["list", "summary"], "board") } }
         "sort" => {
             app.page = 0
             if app.filter.sort == e.key {
@@ -316,10 +355,13 @@ fn App.handle(mut app: App, e: Event) {
         _ if e.name.starts_with("statement.") => app.on_statements(e)
         _ if e.name.starts_with("preset.") => app.on_presets(e)
         // A month in the dashboard's chart shows where its money came from and went.
-        "money.month" => app.visit("/reports?show=cash&period=${e.key}", e)
+        "money.month" => app.visit("/statements?show=cash&period=${e.key}", e)
         "printing" => { app.reporting.whole = e.value == "on" }
         _ if e.name.starts_with("reports.") => app.on_reports(e)
         _ if e.name.starts_with("contacts.") => app.on_contacts(e)
+        _ if e.name.starts_with("flow.") => app.on_flow(e)
+        _ if e.name.starts_with("board.") => app.on_board(e)
+        _ if e.name.starts_with("bank.") => app.on_bank(e)
         _ if e.name.starts_with("books.") => app.on_books(e)
         _ if e.name.starts_with("search") => app.on_search(e)
         _ => { if !app.library.on(e, mut app.commands) && !app.on_settings(e) && !app.on_categories(e) && !app.on_keys(e) && !app.on_webhooks(e) && !app.on_links(e) && !app.on_connect(e) && !app.on_editor(e) { app.on_prompt(e) } }
@@ -346,12 +388,18 @@ fn App.handle(mut app: App, e: Event) {
     app.settle()
     app.settle_purchase()
     app.settle_adjustment()
+    if !is_typing(e.name) { app.waiting = app.tasks().len() }
     app.show_address()
+}
+
+/// Whether an event is one of the many that come with typing, and changes nothing that's saved.
+fn is_typing(name: str) -> bool {
+    name.ends_with("field") || name.ends_with("text") || name.ends_with(".name") || name.starts_with("search") || name.starts_with("vault.") || name == "find" || name == "preview" || name == "visit"
 }
 
 /// Keeps what's chosen on a screen in its address, so that a reload or going back shows the same.
 fn App.show_address(mut app: App) {
-    if !(app.route is .Dashboard | .Invoices | .Expenses | .Bank | .Contacts | .Reports | .Books | .MonthEnd) { return }
+    if app.fills() || app.route is .Vault | .Shared(_) | .Connect | .Missing { return }
     let now = app.address()
     if now == app.at { return }
     app.commands.push(Command { name: "replace", key: now.clone() })
@@ -373,7 +421,7 @@ fn App.filter_by(mut app: App, key: str, value: str) {
         "date" => { app.filter.date = value.clone() }
         "from" => { app.filter.from = value.clone() }
         "to" => { app.filter.to = value.clone() }
-        "clear" => { app.filter = Filter { sort: app.filter.sort.clone(), descending: app.filter.descending } }
+        "clear" => { app.filter = Filter { view: "list", sort: app.filter.sort.clone(), descending: app.filter.descending } }
         _ => {}
     }
 }
@@ -399,6 +447,7 @@ fn App.forget_account(mut app: App) {
     // These can name a client, or hold a statement that isn't saved.
     app.reporting = Reporting {}
     app.contacts = Contacts {}
+    app.flowing = Flowing {}
     app.banking = Banking {}
     app.filter = Filter.read("")
     app.buying.category = ""
@@ -414,28 +463,52 @@ fn App.forget_account(mut app: App) {
 /// Takes from an address what a screen shows.
 fn App.read_view(mut app: App, route: Route, query: str) {
     match route {
-        .Dashboard => app.read_dashboard(query)
+        .Dashboard | .Figure(_) | .Tags(_) => app.read_period(query)
         .Invoices => {
             app.filter = Filter.read(query)
             app.page = 0
+            app.months = if (std.url.query_param(query, "months") ?? "") == "12" { 12 } else { 6 }
         }
-        .Expenses => app.read_expenses(query)
-        .Bank => { app.currency = std.url.query_param(query, "currency") ?? "" }
-        .Contacts => app.read_contacts(query)
+        .Bills => { app.buying.listed = (std.url.query_param(query, "view") ?? "") == "list" }
+        .Expenses | .Revenue | .CostOfRevenue => app.read_flow(query)
+        .Statements => {
+            app.read_reports(query)
+            if !is_statement(app.reporting.tab) { app.reporting.tab = "profit" }
+        }
         .Reports => app.read_reports(query)
+        .Bank => app.read_bank(query)
+        .Reconciliations => { app.currency = std.url.query_param(query, "currency") ?? "" }
+        .Contacts | .Vendors | .Customers => app.read_contacts(query)
         .Books => app.read_ledger(query)
         .MonthEnd => app.read_month_end(query)
         _ => {}
     }
 }
 
+/// The screen that's gone to by its name alone starts at its first part. The period and the currency stay.
+fn App.start_over(mut app: App, route: Route) {
+    match route {
+        .Expenses | .Revenue | .CostOfRevenue => {
+            app.flowing = Flowing {}
+            app.buying.category = ""
+            app.buying.vendor = ""
+        }
+        .Statements => app.reporting = Reporting { tab: "profit", span: app.reporting.span }
+        .Reports => app.reporting = Reporting { tab: "" }
+        .Contacts | .Vendors | .Customers => app.contacts = Contacts {}
+        _ => {}
+    }
+}
+
 /// Opens an address. The vault's says which documents to show.
-fn App.arrive(mut app: App, address: str) {
+fn App.arrive(mut app: App, given: str) {
+    let address = moved(given)
+    if address != given { app.commands.push(Command { name: "replace", key: address.clone() }) }
     let (_, query) = split_address(address)
     let route = route_of(address)
     app.at = address.clone()
     // Without a query these stay as they were left.
-    if !query.is_empty() { app.read_view(route, query) }
+    if query.is_empty() { app.start_over(route) } else { app.read_view(route, query) }
     if route is .Vault {
         app.vault.filter = VaultFilter.read(query)
         app.vault.found = Set.new<str>()

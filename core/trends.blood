@@ -150,10 +150,21 @@ pub struct Cash {
     pub left: Option<f64>
 }
 
-/// Loans and what the owner puts in aren't counted in `burn`: they'd hide it. Nor is what there was to start with.
+/// What there is today. The month that isn't over doesn't count: it has the rent and not yet the sales.
 pub fn Books.cash(b: Books, currency: str, today: str) -> Cash {
     let window = months_ending(today, BURN_MONTHS + 1)
     let _ = window.pop() ?? ""
+    b.cash_on(currency, today, window)
+}
+
+/// The same at the end of a period, going by its own last months once it's over.
+pub fn Books.cash_after(b: Books, currency: str, period: str, today: str) -> Cash {
+    let day = last_day(period, today)
+    if !(std.text.cmp(day, today) is .Less) { return b.cash(currency, today) }
+    b.cash_on(currency, day, months_ending(day, BURN_MONTHS))
+}
+
+fn Books.cash_on(b: Books, currency: str, day: str, move window: Vec<str>) -> Cash {
     let first: str = ""
     for p in b.postings {
         if p.about.currency == currency {
@@ -164,19 +175,48 @@ pub fn Books.cash(b: Books, currency: str, today: str) -> Cash {
     window.retain({ m => !first.is_empty() && !is_after(first, m) })
     let held = decimal.Decimal.ZERO
     for p in b.postings {
-        if p.about.currency != currency || std.text.cmp(p.day, today) is .Greater { continue }
+        if p.about.currency != currency || std.text.cmp(p.day, day) is .Greater { continue }
         for l in p.lines { if l.account is .Bank { held = sum(held, l.amount) } }
     }
     let used = decimal.Decimal.ZERO
-    if !window.is_empty() {
-        let run = Books.new()
-        for p in b.postings { if !(p.about.kind is .Adjustment && std.slice.any(p.lines, { l => l.account is .Equity })) { run.postings.push(p.clone()) } }
-        if run.statement(.Cash, currency, window, []).row(FROM_WORK) is .Some(r) { used = r.total.neg() }
-    }
+    for x in b.burn_by_month(currency, window) { used = sum(used, x) }
     let n = window.len()
     let burn = if n == 0 { used } else { payable(used.checked_div(decimal.Decimal.from_i64_scale(n.to_i64(), 0) ?? used) ?? used, currency) ?? used }
     let left: Option<f64> = if burn.is_positive() && !held.is_negative() { .Some(held.to_f64() / burn.to_f64()) } else { .None }
     Cash { held, burn, months: n, left }
+}
+
+/// What running the business took from the bank in each of these months, less than zero when it brought money in.
+/// Loans and what the owner puts in aren't counted: they'd hide it. Nor is what there was to start with.
+pub fn Books.burn_by_month(b: Books, currency: str, months: [str]) -> Vec<decimal.Decimal> {
+    if months.is_empty() { return [] }
+    let run = Books.new()
+    for p in b.postings { if !(p.about.kind is .Adjustment && std.slice.any(p.lines, { l => l.account is .Equity })) { run.postings.push(p.clone()) } }
+    if run.statement(.Cash, currency, months, []).row(FROM_WORK) is .Some(r) { turned(r.amounts) } else { no_amounts(months.len()) }
+}
+
+/// What came into the bank in each of these months, and what went out of it.
+pub fn Books.bank_by_month(b: Books, currency: str, months: [str]) -> (Vec<decimal.Decimal>, Vec<decimal.Decimal>) {
+    let (into, out) = (no_amounts(months.len()), no_amounts(months.len()))
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        let i = months.find_index({ m => p.is_in(m) }) ?? { continue }
+        for l in p.lines { if l.account is .Bank { if l.amount.is_negative() { out[i] = sum(out[i], l.amount.neg()) } else { into[i] = sum(into[i], l.amount) } } }
+    }
+    (into, out)
+}
+
+/// The same books with only the cost of what was sold, or with every other cost and not that. `direct` are the names of
+/// its categories. What's left is for adding up what was spent.
+pub fn Books.costs(b: Books, direct: [str], sold: bool) -> Books {
+    let keys = [squeeze(d) for d in direct]
+    let out = Books.new()
+    for p in b.postings {
+        let lines: Vec<Line> = [l.clone() for l in p.lines if l.account.flow() == .Some(.Spent) && (l.account is .Expenses && keys.contains(squeeze(l.label))) == sold]
+        if !lines.is_empty() { out.postings.push(Posting { lines: move lines, ..p.clone() }) }
+    }
+    out.currencies = b.currencies.clone()
+    out
 }
 
 /// What the bank had at the end of each month.
@@ -188,6 +228,55 @@ pub fn Books.cash_by_month(b: Books, currency: str, months: [str]) -> Vec<decima
             if !(l.account is .Bank) { continue }
             for i in 0..months.len() { if !is_past(p.day, months[i]) { out[i] = sum(out[i], l.amount) } }
         }
+    }
+    out
+}
+
+/// One category, client or vendor over time.
+@derive(Eq)
+pub struct Track {
+    pub name: str
+    pub by_month: Vec<decimal.Decimal>
+    /// What it came to in the period, and in how many entries.
+    pub now: decimal.Decimal = decimal.Decimal.ZERO
+    pub count: u64 = 0
+}
+
+/// Everyone or everything in a flow, with each of these months. The largest in the period first, and after those the
+/// ones that only have something in the months.
+pub fn Books.tracks(b: Books, flow: Flow, side: Side, currency: str, months: [str], period: str) -> Vec<Track> {
+    let out: Vec<Track> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    for p in b.postings {
+        if p.about.currency != currency { continue }
+        let month = months.find_index({ m => p.is_in(m) })
+        let inside = p.is_in(period)
+        if month is .None && !inside { continue }
+        // One entry can have two lines of the same category.
+        let counted: Vec<u64> = []
+        for l in p.lines {
+            if l.account.flow() != .Some(flow) { continue }
+            let name = if side is .Kind { l.kind() } else { p.about.party.clone() }
+            let key = squeeze(name)
+            let at = (try places.get(key)).ok() ?? out.len()
+            if at == out.len() {
+                places.insert(key, at)
+                out.push(Track { name: move name, by_month: no_amounts(months.len()) })
+            }
+            let amount = if flow is .Earned { l.amount.neg() } else { l.amount }
+            if month is .Some(i) { out[at].by_month[i] = sum(out[at].by_month[i], amount) }
+            if !inside { continue }
+            out[at].now = sum(out[at].now, amount)
+            if !counted.contains(at) {
+                out[at].count += 1
+                counted.push(at)
+            }
+        }
+    }
+    out.retain({ t => t.count > 0 || !is_nothing(t.by_month) })
+    out.sort_by { x, y =>
+        let by_amount = decimal.Decimal.cmp(y.now, x.now)
+        if by_amount is .Equal { std.text.cmp(x.name, y.name) } else { by_amount }
     }
     out
 }

@@ -1,0 +1,155 @@
+/// Where everything is: the sidebar's entries in their order and groups, and the addresses that have moved.
+namespace web
+
+/// The group of each place, or "" for one that stands by itself, its address, icon and name.
+const PLACES: [(str, str, str, str); 23] = [
+    ("", "/checklist", "checks", "Checklist"),
+    ("Home", "/dashboard", "trend", "Dashboard"),
+    ("Home", "/expenses", "receipt-dollar", "Expenses"),
+    ("Home", "/revenue", "wallet", "Revenue"),
+    ("Home", "/cost-of-revenue", "briefcase", "Cost of revenue"),
+    ("Financials", "/statements", "file-check", "Statements"),
+    ("Financials", "/reports", "presentation", "Custom reports"),
+    ("", "/bank", "bank", "Banks & cards"),
+    ("Bills & invoices", "/bills", "bill", "Bills"),
+    ("Bills & invoices", "/invoices", "versions", "Invoices"),
+    ("Bills & invoices", "/products", "package", "Products & services"),
+    ("Bills & invoices", "/discounts", "discount", "Discounts"),
+    ("", "/contacts", "users", "All contacts"),
+    ("", "/vendors", "store", "Vendors"),
+    ("", "/customers", "user", "Customers"),
+    ("Accounting", "/books", "book", "Ledger"),
+    ("Accounting", "/reconciliations", "tick", "Reconciliations"),
+    ("Accounting", "/categories", "tag", "Categories"),
+    ("Accounting", "/departments", "departments", "Departments"),
+    ("Accounting", "/locations", "location", "Locations"),
+    ("", "/vault", "vault", "Vault"),
+    ("", "/connections", "plug", "Connections"),
+    ("foot", "/settings", "settings", "Settings"),
+]
+
+/// The icon of each group.
+const GROUPS: [(str, str); 4] = [("Home", "home"), ("Financials", "chart"), ("Bills & invoices", "send-money"), ("Accounting", "ledger")]
+
+/// A line goes before each of these.
+const BREAKS: [str; 3] = ["/dashboard", "/bank", "/books"]
+
+/// What an address was called before, with everything it said kept. An address that hasn't moved stays as it is.
+fn moved(address: str) -> str {
+    let (path, query) = split_address(address)
+    let rest: str = if query.is_empty() { "" } else { "?$query" }
+    match path {
+        "/month-end" => "/checklist$rest"
+        "/settings/products" => "/products"
+        "/settings/categories" => "/categories"
+        "/settings/apps" => "/connections"
+        "/settings/keys" => "/connections/keys"
+        "/settings/webhooks" => "/connections/webhooks"
+        "/contacts" => match std.url.query_param(query, "show") ?? "" { "vendors" => "/vendors", "clients" => "/customers", _ => address.clone() }
+        "/reports" => {
+            if focus_in(query) is .Some(f) {
+                let to = tags_of(query)
+                for key in ["period", "currency"] { push_part(mut to, key, std.url.query_param(query, key) ?? "") }
+                push_part(mut to, if f.side is .Kind { "kind" } else { "name" }, f.name)
+                return "${focus_path(f.flow, f.side)}$to"
+            }
+            if is_statement(std.url.query_param(query, "show") ?? "") { "/statements$rest" } else { address.clone() }
+        }
+        _ => address.clone()
+    }
+}
+
+/// The department and the location that an address names, as another one can have them.
+fn tags_of(query: str) -> str {
+    let out: str = ""
+    for d in invoice.DIMENSIONS { push_part(mut out, d.name(), std.url.query_param(query, d.name()) ?? "") }
+    out
+}
+
+/// The entry in the sidebar that the open screen belongs to.
+fn App.path(app: App) -> str {
+    match app.route {
+        .Dashboard | .Figure(_) => "/dashboard"
+        .Expenses => if app.is_direct(app.flowing.kind) { "/cost-of-revenue" } else { "/expenses" }
+        .Revenue => "/revenue"
+        .CostOfRevenue => "/cost-of-revenue"
+        .Statements => "/statements"
+        .Reports => "/reports"
+        .Bank => "/bank"
+        .Bills => "/bills"
+        .Invoices => "/invoices"
+        .Products => "/products"
+        .Discounts => "/discounts"
+        .Contacts => "/contacts"
+        .Vendors => "/vendors"
+        .Customers => "/customers"
+        .NewPurchase | .Purchase(_) => app.buying.back()
+        .Books | .NewAdjustment | .Adjustment(_) => "/books"
+        .Reconciliations => "/reconciliations"
+        .Categories => "/categories"
+        .Tags(d) => if d is .Department { "/departments" } else { "/locations" }
+        .MonthEnd => "/checklist"
+        .Vault | .Paper(_) => "/vault"
+        .Settings(section) => if section.connects() { "/connections" } else { "/settings" }
+        .Create | .Edit(_) => "/invoices"
+        .Shared(_) | .Connect | .Missing => ""
+    }
+}
+
+fn App.is_direct(app: App, name: str) -> bool { !name.is_empty() && std.slice.any(app.direct_costs(), { d => invoice.same_party(d, name) }) }
+
+/// The rail at the side: icons only, until it's pointed at or something in it has the focus. Then it opens over the
+/// page, which stays where it is.
+fn App.sidebar(app: App) -> str {
+    let open = app.path()
+    let out = "<aside class=\"rail sidebar\">${app.rail_head()}<nav aria-label=\"Main\">"
+    let group: str = ""
+    for (each, path, picture, name) in PLACES {
+        if each == "foot" { continue }
+        if each != group && !group.is_empty() { out.push("</div></details>") }
+        if std.slice.any(BREAKS, { b => b == path }) { out.push("<hr>") }
+        if each != group && !each.is_empty() {
+            let on = std.slice.any(PLACES, { p => p.0 == each && p.1 == open })
+            let look = std.text.join([g.1.clone() for g in GROUPS if g.0 == each], "")
+            // Another name makes it another element, which starts out open or closed as it says here.
+            out.push("<details class=\"rail-group\" data-id=\"$look-${if on { "on" } else { "off" }}\"${when(on, " open")}><summary class=\"rail-item\" title=\"${esc(each)}\">${icon(look)}<span>${esc(each)}</span>${icon("chevron-down")}</summary><div>")
+        }
+        group = each.clone()
+        let count = if path == "/checklist" { app.task_badge() } else if path == "/bills" { app.late_count() } else { "" }
+        out.push(rail_link(path, picture, name, path == open, count))
+    }
+    if !group.is_empty() { out.push("</div></details>") }
+    out.push("</nav><div class=\"rail-foot\">")
+    if app.library.user is .Some(u) {
+        // An account starts without sync, and logging in looks as if it were enough.
+        if !u.syncs { out.push("<div class=\"rail-more sync-off\"><span>Sync is off</span>${button("xs", "sync.on", "", "Turn on")}</div>") }
+    } else if app.library.me is .Ready {
+        out.push(if app.library.can_sign_in { "<div class=\"rail-more login\"><p>Sync across your devices</p>${app.google_button()}</div>" } else { "<p class=\"rail-more note\">Your invoices are kept in this browser.</p>" })
+    }
+    // Only GitHub can add the star, so this opens the page it's given on.
+    if app.asks_star { out.push("<a class=\"rail-item source\" href=\"$REPO\" target=\"_blank\" rel=\"noreferrer noopener\" data-on=\"starred\">${icon("github")}<span>Star us on GitHub</span>${icon("star")}</a>") }
+    out.push("${rail_link("/settings", "settings", "Settings", open == "/settings", "")}</div></aside>")
+    out
+}
+
+fn rail_link(path: str, picture: str, name: str, on: bool, count: str) -> str {
+    "<a class=\"rail-item\" href=\"$path\" title=\"${esc(name)}\"${when(on, " aria-current=\"page\"")}>${icon(picture)}<span>${esc(name)}</span>$count</a>"
+}
+
+/// Whose books these are, and what's done with the account.
+fn App.rail_head(app: App) -> str {
+    let (name, more, items): (str, str, str) = if app.library.user is .Some(u) {
+        (if u.name.is_empty() { u.email.clone() } else { u.name.clone() }, "Invoice by Better-Accountant", "<div class=\"who\"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></div>")
+    } else { ("Invoice", "by Better-Accountant", "") }
+    let menu = "$items<a href=\"/settings\">${icon("settings")}<span>Settings</span></a><a href=\"/\">${icon("home")}<span>Home page</span></a><a href=\"/developers\">${icon("connect")}<span>Guide for developers</span></a>${when(app.library.user is .Some(_), menu_item("sign-out", "", "log-out", "Log out"))}"
+    "<button type=\"button\" class=\"rail-head\" popovertarget=\"user-menu\" aria-label=\"${if app.library.user is .Some(_) { "Your account" } else { "Menu" }}\"><img src=\"/official/mark.svg\" alt=\"\" width=\"24\" height=\"24\"><span><strong>${esc(name)}</strong><small>$more</small></span>${icon("chevron-down")}</button><div popover id=\"user-menu\" class=\"menu\">$menu</div>"
+}
+
+/// How many things are waiting to be done, next to the checklist.
+fn App.task_badge(app: App) -> str { when(app.waiting > 0, "<b class=\"count\" title=\"${plural(app.waiting, "thing", "things")} to do\">${app.waiting}</b>") }
+
+/// The bar that floats over every page: the search, the checklist, and what can be added.
+fn App.dock(app: App) -> str {
+    let adds = "<a href=\"/create/invoice\">${icon("receipt")}<span>Invoice</span></a><a href=\"/expenses/new?as=bill\">${icon("bill")}<span>Bill</span></a><a href=\"/expenses/new\">${icon("receipt-dollar")}<span>Expense</span></a><a href=\"/books/adjustments/new\">${icon("book")}<span>Adjustment</span></a><a href=\"/reconciliations\">${icon("bank")}<span>Bank statement</span></a><a href=\"/vault\">${icon("vault")}<span>Document</span></a>"
+    "<div class=\"dock\" data-id=\"dock\"><button type=\"button\" class=\"dock-find\" data-on=\"search\" data-key=\"\" aria-keyshortcuts=\"Meta+K Control+K\">${icon("search")}<span>Search or go to…</span><kbd class=\"for-mac\">⌘K</kbd><kbd class=\"for-others\">Ctrl K</kbd></button><a class=\"dock-button\" href=\"/checklist\" aria-label=\"Checklist\" title=\"Checklist\">${icon("checks")}${app.task_badge()}</a><button type=\"button\" class=\"dock-button\" popovertarget=\"dock-add\" aria-label=\"Add\" title=\"Add\">${icon("plus")}</button><div popover id=\"dock-add\" class=\"menu\">$adds</div></div>"
+}
