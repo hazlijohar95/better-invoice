@@ -456,6 +456,7 @@ fn App.forget_account(mut app: App) {
     app.filter = Filter.read("")
     app.buying.category = ""
     app.buying.vendor = ""
+    app.buying.find = ""
     app.ledger = Ledger { basis: app.ledger.basis }
     app.keys = Keys {}
     app.webhooks = Webhooks {}

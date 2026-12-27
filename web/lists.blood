@@ -7,7 +7,8 @@ fn App.only_here(app: App, storage: invoice.Storage) -> str { when(storage is .L
 /// The filters and the order as an address, which shows the same list again.
 fn Filter.address(f: Filter) -> str {
     let query: str = ""
-    if f.view != "board" && !(f.view == "list" && f.active()) { push_part(mut query, "view", f.view) }
+    // Without a view, a filter means the list.
+    if if f.view == "board" { f.active() } else { !(f.view == "list" && f.active()) } { push_part(mut query, "view", f.view) }
     push_part(mut query, "query", f.text.trim())
     push_part(mut query, "kind", f.kind)
     push_part(mut query, "status", f.status)
@@ -48,8 +49,9 @@ fn Filter.read(query: str) -> Filter {
         descending: (std.url.query_param(query, "order") ?? "") != "ascending"
         view: one_of(query, "view", ["list", "summary"], "board")
     }
-    // Only the list has filters and an order.
-    if out.active() || out.sort != "created" || !out.descending { out.view = "list" }
+    // Only the list has every filter and an order. The board can be searched, and says that it's the board.
+    let board = (std.url.query_param(query, "view") ?? "") == "board" && !(Filter { text: "", ..out.clone() }).active()
+    if out.active() && !board || out.sort != "created" || !out.descending { out.view = "list" }
     out
 }
 

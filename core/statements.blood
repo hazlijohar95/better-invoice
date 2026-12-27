@@ -67,11 +67,11 @@ pub fn periods_ending(period: str, count: u64) -> Vec<str> {
 }
 
 /// The periods to show when `count` of them are asked for, without those before there was anything. For a year, 12 is each of
-/// its months. `months` are the ones with entries, newest first.
+/// its months. Of years and of runs of months there are at most three. `months` are the ones with entries, newest first.
 pub fn periods_shown(months: [str], period: str, count: u64) -> Vec<str> {
     let year = period.len() == 4
     if year && count == 12 { return months_of_year(period) }
-    let out = periods_ending(period, if year { std.num.min(count, 3) } else { count })
+    let out = periods_ending(period, if year || is_run(period) { std.num.min(count, 3) } else { count })
     if period.is_empty() || months.is_empty() { return out }
     let first = months[months.len() - 1].clone()
     out.retain({ p => p == period || !(std.text.cmp(if ends_of(p) is .Some(e) { e.to } else { p }, first) is .Less) })

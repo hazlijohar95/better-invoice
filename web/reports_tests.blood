@@ -239,9 +239,10 @@ test "nothing that names someone is left after logging out" {
     let app = started("/invoices", true)
     app.filter.text = "Orbit"
     app.buying.vendor = "Cloudy"
+    app.buying.find = "Cloudy"
     app.ledger.account = "Expenses: Software"
     tell(mut app, "signed-out", "", "")
-    assert app.filter.text.is_empty() && app.buying.vendor.is_empty() && app.ledger.account.is_empty()
+    assert app.filter.text.is_empty() && app.buying.vendor.is_empty() && app.buying.find.is_empty() && app.ledger.account.is_empty()
 }
 
 test "the dashboard is in one currency, and offers every one there is" {

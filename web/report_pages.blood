@@ -53,7 +53,9 @@ fn App.statements_page(app: App) -> Page {
     let (tabs, open): (Vec<(str, str)>, str) = ([], "")
     for (key, name) in TABS {
         if !is_statement(key) { continue }
-        tabs.push((app.report_link("/statements", "show=$key"), name.clone()))
+        // What's chosen goes along to the next one.
+        let settings = Reporting { tab: key.clone(), focus: .None, ..app.reporting.clone() }.query()
+        tabs.push((app.report_link("/statements", after(settings, "?") ?? ""), name.clone()))
         if key == tab { open = name.clone() }
     }
     let head = app.tabs_view("Statements", tabs, open)

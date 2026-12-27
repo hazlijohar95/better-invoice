@@ -135,3 +135,40 @@ test "the bank is shown for an account or a currency that there isn't" {
     tell(mut app, "statements", "local", std.json.encode(stated("a", "Main", "USD", ["2026-11-02"])))
     assert app.view().contains("Main</h2>")
 }
+
+test "a searched board stays a board, and a link with a filter opens the list" {
+    let app = reporting("/invoices")
+    tell(mut app, "filter", "text", "orb")
+    assert app.address() == "/invoices?view=board&query=orb" && app.view().contains("class=\"lanes\"")
+    tell(mut app, "back", app.address(), "")
+    assert app.filter.view == "board" && app.filter.text == "orb"
+    tell(mut app, "go", "/invoices?query=orb", "")
+    assert app.filter.view == "list" && app.address() == "/invoices?query=orb"
+    // The board has no other filters.
+    tell(mut app, "go", "/invoices?view=board&status=overdue", "")
+    assert app.filter.view == "list"
+}
+
+test "the page of a vendor keeps the department it was opened with" {
+    let app = departments("/statements?period=2026-12")
+    tell(mut app, "go", "/customers?department=%3DDesign&period=2026-12&currency=USD&name=Orbit", "")
+    assert app.view().contains("Only Design") && app.address().contains("department=")
+    tell(mut app, "go", "/customers", "")
+    assert app.contacts.department is .None
+}
+
+test "what's chosen for one statement goes along to the next" {
+    let app = departments("/statements?show=profit&period=2026-12&span=12&department=%3DDesign")
+    let page = app.view()
+    assert page.contains("show=balance&amp;span=12&amp;department=")
+    // Of a quarter there are at most three.
+    tell(mut app, "period", "2026-10..2026-12", "")
+    assert invoice.periods_shown(["2026-12", "2020-01"], "2026-10..2026-12", 12).len() == 3
+}
+
+test "what a vendor sold on is listed when it's asked for" {
+    let app = reporting("/expenses?show=all&period=all&currency=USD")
+    assert !app.view().contains("/expenses/local/p\"")
+    tell(mut app, "go", "/expenses?show=all&period=all&currency=USD&vendor=Mill", "")
+    assert app.view().contains("/expenses/local/p\"") && !app.view().contains("Nothing was bought")
+}

@@ -6,6 +6,9 @@ pub struct Contacts {
     pub text: str = ""
     /// The one whose own page it is, or "".
     pub name: str = ""
+    /// What the page of one is narrowed to, or None for the whole business.
+    pub department: Option<str> = .None
+    pub location: Option<str> = .None
     /// The row that's unfolded, by name.
     pub open: str = ""
     pub page: u64 = 0
@@ -29,6 +32,7 @@ fn App.contacts_address(app: App) -> str {
     let query: str = ""
     if app.route is .Contacts { push_part(mut query, "currency", app.currency) } else { query = app.period_query() }
     push_part(mut query, "name", app.contacts.name)
+    for (key, tag) in [("department", app.contacts.department.clone()), ("location", app.contacts.location.clone())] { if tag is .Some(name) { push_part(mut query, key, "=$name") } }
     push_part(mut query, "text", app.contacts.text)
     "${app.path()}$query"
 }
@@ -38,6 +42,11 @@ fn App.read_contacts(mut app: App, query: str) {
     app.currency = std.url.query_param(query, "currency") ?? ""
     app.reporting.page = 0
     app.contacts = Contacts { text: std.url.query_param(query, "text") ?? "", name: std.url.query_param(query, "name") ?? "" }
+    // The lists are of the whole business, so only the page of one can be narrowed.
+    if !app.contacts.name.is_empty() {
+        app.contacts.department = tag_in(std.url.query_param(query, "department") ?? "")
+        app.contacts.location = tag_in(std.url.query_param(query, "location") ?? "")
+    }
 }
 
 fn App.on_contacts(mut app: App, e: Event) {
@@ -162,7 +171,7 @@ fn App.party_page(app: App) -> Page {
     let head = if one { back_link("${app.path()}${app.period_query()}", "All ${std.text.lower(title)}") } else { "" }
     if !app.library.books_settled() { return Page { tabs: head, right, body: "<div class=\"page-body\">${app.trouble_note()}${bones("Loading your ${std.text.lower(title)}…")}</div>" } }
     if one {
-        let s = app.shown_books(app.reporting.of_one())
+        let s = app.shown_books(Reporting { department: app.contacts.department.clone(), location: app.contacts.location.clone(), ..app.reporting.of_one() })
         return Page { tabs: head, left: "${app.period_picker(s.period)}${currency_picker(s.books.currencies, s.currency)}", right, body: "<div class=\"page-body flows contacts\">${app.trouble_note()}<div class=\"split\"><div class=\"split-cards\">${app.about_party(s, vendors)}</div><div class=\"split-main one-party\">${app.focus_view(s, Focus { flow, side: .Party, name: app.contacts.name.clone() })}</div></div></div>" }
     }
     let b = app.books(.Accrual)

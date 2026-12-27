@@ -237,16 +237,17 @@ fn has_category(p: invoice.Purchase, name: str) -> bool {
     std.slice.any(p.lines, { l => std.text.lower(if l.category.is_empty() { invoice.UNSORTED } else { l.category }) == low })
 }
 
-/// Each expense of the period, what's still to pay, and the tax to claim back.
-/// Whether any of it is on the Expenses screen: what was sold cost has its own, and a department can be chosen.
-fn App.is_expense(app: App, p: invoice.Purchase) -> bool {
-    let direct = app.direct_costs()
+/// Whether any of it is on the Expenses screen: a department can be chosen, and what was sold cost has a screen of its own,
+/// so that's only here when `sold` says so.
+fn App.is_expense(app: App, p: invoice.Purchase, sold: bool) -> bool {
+    let direct = if sold { [] } else { app.direct_costs() }
     let f = app.flowing
     std.slice.any(p.lines, { l =>
         !std.slice.any(direct, { d => invoice.same_party(d, l.category) }) && (f.department is .None || invoice.same_party(f.department.clone() ?? "", l.department)) && (f.location is .None || invoice.same_party(f.location.clone() ?? "", l.location))
     })
 }
 
+/// Each expense of the period, what's still to pay, and the tax to claim back.
 fn App.expenses_view(app: App, s: Shown) -> str {
     if !app.library.purchases_settled() { return bones("Loading your expenses…") }
     let (currency, period) = (s.currency.clone(), s.period.clone())
@@ -257,7 +258,8 @@ fn App.expenses_view(app: App, s: Shown) -> str {
         owed = owed.saturating_add(app.left_of(p))
         count += 1
     }
-    all.retain({ p => app.is_expense(p) })
+    let bought = app.library.purchases.all()
+    all.retain({ p => app.is_expense(p, false) })
     // Payroll and the like are spent too, and aren't something that was bought.
     let adjusted = decimal.Decimal.ZERO
     for p in s.books.postings {
@@ -267,6 +269,11 @@ fn App.expenses_view(app: App, s: Shown) -> str {
     let claimable = invoice.Books.of([], all, .Accrual).spending(currency, period).claimable
     let out = "<dl class=\"cards\"><div class=\"card\"><dt>Spent</dt><dd class=\"figure\">${esc(invoice.format_money(currency, s.books.flows(.Spent, currency, period).total))}</dd>${when(!adjusted.is_zero(), "<dd>${esc(invoice.format_money(currency, adjusted))} of it from <a href=\"/books\">adjustments</a></dd>")}</div><div class=\"card\"><dt>Still to pay</dt><dd class=\"figure\">${esc(invoice.format_money(currency, owed))}</dd>${when(count > 0, "<dd><a href=\"/bills\">${plural(count, "bill", "bills")} from any month</a></dd>")}</div><div class=\"card\" title=\"Not counted in what you spent\"><dt>Tax to claim back</dt><dd class=\"figure\">${esc(invoice.format_money(currency, claimable))}</dd></div></dl>"
     let (chosen, vendor) = (app.buying.category.clone(), app.buying.vendor.clone())
+    // Asked for by name, everything of that is here: no other screen lists the purchases of what was sold.
+    if !chosen.is_empty() || !vendor.is_empty() {
+        all = move bought
+        all.retain({ p => app.is_expense(p, true) })
+    }
     all.retain({ p => p.currency == currency && invoice.in_period(p.date, period) && (chosen.is_empty() || has_category(p, chosen)) && (vendor.is_empty() || invoice.same_party(p.vendor, vendor)) })
     out.push("<section class=\"panel\" aria-labelledby=\"bought\"><header><h2 id=\"bought\">Expenses${when(!chosen.is_empty(), " in ${esc(chosen)}")}${when(!vendor.is_empty(), " from ${esc(vendor)}")}</h2>${when(!chosen.is_empty(), button("ghost xs", "purchase.category", chosen, "${icon("x")}All categories"))}${when(!vendor.is_empty(), button("ghost xs", "purchase.vendor", vendor, "${icon("x")}All vendors"))}</header>")
     if all.is_empty() { return "$out<p class=\"note\">Nothing was bought in ${period_text(period)}.</p></section>" }

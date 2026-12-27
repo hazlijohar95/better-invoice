@@ -391,8 +391,8 @@ function commit() {
 }
 
 root.addEventListener("change", (e) => {
-  // A date is a change with each digit of it, such as the 1st on the way to the 15th.
-  if (writing?.field === e.target && e.target.type !== "date") commit()
+  // A date or a month is a change with each digit of it, such as the 1st on the way to the 15th.
+  if (writing?.field === e.target && !["date", "month"].includes(e.target.type)) commit()
 })
 
 root.addEventListener("focusout", (e) => {
