@@ -1,0 +1,89 @@
+/// What's worth asking about a month before it's closed. Nothing here is wrong for certain, so it's only pointed out.
+namespace invoice
+
+/// How many months in a row something has to be there before the next one is expected.
+const EXPECTED: u64 = 3
+
+/// Something that was in each of the last months, and isn't in this one.
+@derive(Eq)
+pub struct Absent {
+    pub flow: Flow
+    /// The client, the vendor, or what an adjustment such as payroll is for.
+    pub name: str
+    pub currency: str
+    /// What it came to the month before.
+    pub amount: decimal.Decimal
+    /// The last document it was on.
+    pub last: Subject
+}
+
+struct Seen { about: Absent, months: Vec<bool> }
+
+/// What comes back every month and is missing from this one, the largest first. These have to be the books that count things
+/// when they're invoiced, as if no month were closed: a closed one has what was there then.
+pub fn Books.absent(b: Books, month: str) -> Vec<Absent> {
+    let window = months_ending("$month-01", EXPECTED + 1)
+    let seen: Vec<Seen> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    let voided = Set.new<str>()
+    for p in b.postings { if p.cause is .Voided { let _ = voided.insert(p.about.key(p.about.storage)) } }
+    for p in b.postings {
+        if !(p.cause is .Issued) || p.about.kind is .Credit || voided.contains(p.about.key(p.about.storage)) { continue }
+        let m = window.find_index({ w => p.is_in(w) }) ?? { continue }
+        for l in p.lines {
+            let flow = l.account.flow() ?? { continue }
+            // The title of an adjustment often has its month in it.
+            let name: str = if p.about.kind is .Adjustment { l.kind() } else { p.about.party.clone() }
+            if name.is_empty() { continue }
+            let key = "${if flow is .Earned { "+" } else { "-" }}${p.about.currency} ${squeeze(name)}"
+            let at = places.lookup(key) ?? seen.len()
+            if at == seen.len() {
+                places.insert(move key, at)
+                seen.push(Seen { about: Absent { flow, name: move name, currency: p.about.currency.clone(), amount: decimal.Decimal.ZERO, last: p.about.clone() }, months: [false for _ in window] })
+            }
+            seen[at].months[m] = true
+            if m + 2 == window.len() {
+                seen[at].about.amount = sum(seen[at].about.amount, if flow is .Earned { l.amount.neg() } else { l.amount })
+                seen[at].about.last = p.about.clone()
+            }
+        }
+    }
+    let out: Vec<Absent> = []
+    for s in seen {
+        if s.months.len() != EXPECTED + 1 || s.months[EXPECTED] || std.slice.any(s.months[..EXPECTED], { x => !x }) { continue }
+        // One adjustment can be for several things, such as wages and the tax on them.
+        if s.about.last.kind is .Adjustment && std.slice.any(out, { a => a.last == s.about.last }) { continue }
+        out.push(s.about.clone())
+    }
+    out.sort_by { x, y =>
+        let by_size = decimal.Decimal.cmp(y.amount, x.amount)
+        if by_size is .Equal { std.text.cmp(x.name, y.name) } else { by_size }
+    }
+    out
+}
+
+/// Whether two purchases seem to be the same one: the vendor's number is the same, or without one the day and the total are.
+pub fn Purchase.is_twin(p: Purchase, other: Purchase) -> bool {
+    if p.id == other.id || p.vendor.is_empty() { return false }
+    let numbered = !p.number.is_empty() && !other.number.is_empty()
+    if !numbered && (p.date != other.date || p.currency != other.currency) { return false }
+    if std.text.lower(p.vendor) != std.text.lower(other.vendor) { return false }
+    if numbered { std.text.lower(p.number) == std.text.lower(other.number) } else { (try p.total()).ok() == (try other.total()).ok() }
+}
+
+/// The purchases of a month that seem to be here twice, each with the other one.
+pub fn twins(purchases: [view Purchase], month: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..purchases.len() {
+        if !purchases[i].date.starts_with(month) { continue }
+        for j in 0..purchases.len() {
+            // Two in the same month find each other.
+            if j < i && purchases[j].date.starts_with(month) { continue }
+            if purchases[i].is_twin(purchases[j]) {
+                out.push((i, j))
+                break
+            }
+        }
+    }
+    out
+}

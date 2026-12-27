@@ -785,6 +785,35 @@ i.collected { width: 14px; height: 2px; background: var(--collected); }
   tr { break-inside: avoid; }
 }
 
+/* The checklist for closing a month */
+
+.month-tabs { display: flex; gap: 6px; margin-inline: -4px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+.month-tabs a { display: flex; flex: none; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 99px; background: var(--secondary); font-size: 13px; }
+.month-tabs a[aria-current] { background: var(--key); color: var(--key-foreground); }
+.month-tabs .left { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--canary); color: #17181d; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.month-tabs .icon { width: 14px; height: 14px; }
+.month-state { font-size: 18px; font-weight: 550; }
+.steps { display: flex; flex-direction: column; margin-top: -20px; }
+.step { display: flex; gap: 14px; padding: 16px 0; }
+.step + .step { border-top-width: 1px; }
+.step > div { display: flex; flex: 1; flex-direction: column; gap: 8px; min-width: 0; }
+.step h2 { font-size: 15px; line-height: 24px; }
+.step.done h2 { font-weight: 450; }
+.step > div > p { margin-top: -6px; color: var(--muted-foreground); font-size: 13px; }
+.step p a { text-decoration: underline; text-underline-offset: 3px; }
+.step-mark { display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: 99px; background: var(--secondary); color: var(--muted-foreground); }
+.step-mark .icon { width: 14px; height: 14px; }
+.done > .step-mark { background: color-mix(in oklab, var(--green) 14%, transparent); color: var(--green); }
+.open > .step-mark { background: var(--canary); color: #17181d; }
+.step-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.remarks li { display: flex; align-items: center; gap: 6px 8px; padding: 9px 0; font-size: 13px; }
+.remarks li + li { border-top-width: 1px; }
+.remarks li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.remarks li > :is(.button, b) { flex: none; font-weight: 550; }
+.remarks strong { font-weight: 500; }
+.remarks p { color: var(--muted-foreground); }
+.step .note { padding: 0; }
+
 /* Bills and expenses */
 
 .cards.five { grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 24px; }
@@ -1223,6 +1252,8 @@ thead .mark.some input { opacity: 0.45; }
   .contacts .invoices :is(th, td):nth-child(2) { display: none; }
   .contacts .invoice-name { max-width: 150px; }
   .closing { flex-wrap: wrap; }
+  .remarks li:has(.button) { flex-wrap: wrap; }
+  .remarks li:has(.button) > div { flex-basis: 100%; }
   .closing > div { flex-basis: 100%; }
   .books :is(th, td) { padding-inline: 8px; }
   .books .accounts :is(th, td) { padding-inline: 6px; white-space: normal; }

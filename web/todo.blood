@@ -25,16 +25,17 @@ fn App.tasks(app: App) -> Vec<Task> {
     if !app.library.books_settled() { return out }
     let b = app.books(.Accrual)
     if !b.findings.is_empty() { out.push(Task { title: "${plural(b.findings.len(), "thing", "things")} to put right in your books", text: "Books says what each one is and how to correct it.", to: "/books" }) }
-    if app.bank_settled() {
+    if app.bank_settled() && !app.bank_currencies().is_empty() {
         let before = month_before(app.today[0..7])
-        let (open, _) = app.bank_gaps(app.closed(), app.today[0..7])
-        let (_, ends) = app.bank_gaps(app.closed(), before)
+        let sides = app.bank_sides(app.open_books(.Accrual))
+        let (open, _) = app.bank_gaps(sides, app.closed(), app.today[0..7])
+        let (_, ends) = app.bank_gaps(sides, app.closed(), before)
         if open > 0 { out.push(Task { title: "${plural(open, "bank line isn't", "bank lines aren't")} in your books", text: "Match ${if open == 1 { "it" } else { "each" }} to a payment, or add what's missing.", to: "/bank" }) }
         if !ends.is_empty() { out.push(Task { title: "Your bank statements end on ${ends[0]}", text: "Add the next one to check ${month_text(before)}.", to: "/bank" }) }
     }
     // Only for those who close their books: nobody has to.
     let month = app.closable(b, "")
-    if !app.closed().is_empty() && !month.is_empty() { out.push(Task { title: "${month_text(month)} can be closed", text: "Its figures then stay the same, whatever you change later.", to: "/books?period=$month" }) }
+    if !app.closed().is_empty() && !month.is_empty() { out.push(Task { title: "${month_text(month)} can be closed", text: "The checklist has what to look at first.", to: "/month-end?month=$month" }) }
     out
 }
 

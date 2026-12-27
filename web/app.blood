@@ -17,6 +17,8 @@ pub enum Route {
     Contacts
     Reports
     Books
+    /// What to check before a month is closed.
+    MonthEnd
     NewAdjustment
     Adjustment(Place)
     Vault
@@ -75,6 +77,7 @@ pub struct App {
     ledger: Ledger = Ledger {}
     reporting: Reporting = Reporting {}
     contacts: Contacts = Contacts {}
+    month_end: MonthEnd = MonthEnd {}
     banking: Banking = Banking {}
     vault: Vault = Vault {}
     keys: Keys = Keys {}
@@ -117,6 +120,7 @@ fn route_of(address: str) -> Route {
         "/contacts" => .Contacts
         "/reports" => .Reports
         "/books" => .Books
+        "/month-end" => .MonthEnd
         "/books/adjustments/new" => .NewAdjustment
         "/vault" => .Vault
         "/create/invoice" => .Create
@@ -347,7 +351,7 @@ fn App.handle(mut app: App, e: Event) {
 
 /// Keeps what's chosen on a screen in its address, so that a reload or going back shows the same.
 fn App.show_address(mut app: App) {
-    if !(app.route is .Dashboard | .Invoices | .Expenses | .Bank | .Contacts | .Reports | .Books) { return }
+    if !(app.route is .Dashboard | .Invoices | .Expenses | .Bank | .Contacts | .Reports | .Books | .MonthEnd) { return }
     let now = app.address()
     if now == app.at { return }
     app.commands.push(Command { name: "replace", key: now.clone() })
@@ -420,6 +424,7 @@ fn App.read_view(mut app: App, route: Route, query: str) {
         .Contacts => app.read_contacts(query)
         .Reports => app.read_reports(query)
         .Books => app.read_ledger(query)
+        .MonthEnd => app.read_month_end(query)
         _ => {}
     }
 }
