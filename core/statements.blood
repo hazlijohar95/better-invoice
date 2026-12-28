@@ -47,7 +47,7 @@ pub struct ReportRow {
 pub struct Statement {
     pub report: Report
     pub currency: str
-    /// Months `2026-12` or years `2026`, the first one first, or only "" for all time. In a profit and loss by
+    /// Months `2026-12`, years `2026` or runs of months, the first one first, or only "" for all time. In a profit and loss by
     /// department or location, these are their names.
     pub periods: Vec<str>
     pub rows: Vec<ReportRow>
@@ -59,6 +59,7 @@ const FROM_WORK: str = "Cash from running the business"
 /// The periods that are shown side by side, ending with this one.
 pub fn periods_ending(period: str, count: u64) -> Vec<str> {
     if period.len() == 7 { return months_ending("$period-01", count) }
+    if is_run(period) { return [period_plus(period, 0 - (count - 1 - i).to_i64()) for i in 0..count] }
     let year = std.num.parse_u64(period) ?? { return [period.clone()] }
     let out: Vec<str> = []
     for i in 0..count { if year + i + 1 > count { out.push("${year + i + 1 - count}") } }
@@ -66,14 +67,14 @@ pub fn periods_ending(period: str, count: u64) -> Vec<str> {
 }
 
 /// The periods to show when `count` of them are asked for, without those before there was anything. For a year, 12 is each of
-/// its months. `months` are the ones with entries, newest first.
+/// its months. Of years and of runs of months there are at most three. `months` are the ones with entries, newest first.
 pub fn periods_shown(months: [str], period: str, count: u64) -> Vec<str> {
     let year = period.len() == 4
     if year && count == 12 { return months_of_year(period) }
-    let out = periods_ending(period, if year { std.num.min(count, 3) } else { count })
+    let out = periods_ending(period, if year || is_run(period) { std.num.min(count, 3) } else { count })
     if period.is_empty() || months.is_empty() { return out }
     let first = months[months.len() - 1].clone()
-    out.retain({ p => p == period || !(std.text.cmp(p, first[0..p.len()]) is .Less) })
+    out.retain({ p => p == period || !(std.text.cmp(if ends_of(p) is .Some(e) { e.to } else { p }, first) is .Less) })
     out
 }
 
@@ -83,9 +84,6 @@ pub fn periods_of(report: Report, months: [str], period: str, count: u64, today:
 }
 
 pub fn months_of_year(year: str) -> Vec<str> { months_ending("$year-12-01", 12) }
-
-/// Whether a day comes after the whole of a period. A period's own days start with it, and sort after it.
-fn is_past(day: str, period: str) -> bool { !day.starts_with(period) && std.text.cmp(day, period) is .Greater }
 
 /// One account in every period of a statement.
 struct Slot {
@@ -112,7 +110,9 @@ fn Books.slots(b: Books, currency: str, periods: [str]) -> Vec<Slot> {
                 if is_past(p.day, periods[i]) { continue }
                 out[at].held[i] = sum(out[at].held[i], l.amount)
                 if p.is_in(periods[i]) { out[at].moved[i] = sum(out[at].moved[i], l.amount) }
-                if periods[i].len() >= 4 && std.text.cmp(p.day[0..4], periods[i][0..4]) is .Less { out[at].earlier[i] = sum(out[at].earlier[i], l.amount) }
+                // A run may start in the year before the one it ends in.
+                let year = if ends_of(periods[i]) is .Some(e) { e.to[0..4].clone() } else { periods[i].clone() }
+                if year.len() >= 4 && std.text.cmp(p.day[0..4], year[0..4]) is .Less { out[at].earlier[i] = sum(out[at].earlier[i], l.amount) }
             }
         }
     }

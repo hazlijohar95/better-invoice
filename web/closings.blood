@@ -101,7 +101,7 @@ fn App.closing_view(app: App, b: invoice.Books, period: str) -> str {
     } else {
         "<strong>Closed through ${month_text(last)}</strong><p>What changes in those months is posted in ${month_text(invoice.month_after(last))}, as a correction.</p>"
     }
-    "<section class=\"closing\" aria-label=\"Closed months\"><div>$text</div>${when(!last.is_empty(), button("ghost xs", "books.reopen", last, "Reopen"))}${when(!month.is_empty(), "<a class=\"button ghost xs\" href=\"/month-end?month=$month\">Checklist</a>${button("outline xs", "books.close", month, "Close ${month_text(month)}")}")}</section>"
+    "<section class=\"closing\" aria-label=\"Closed months\"><div>$text</div>${when(!last.is_empty(), button("ghost xs", "books.reopen", last, "Reopen"))}${when(!month.is_empty(), "<a class=\"button ghost xs\" href=\"/checklist?month=$month\">Checklist</a>${button("outline xs", "books.close", month, "Close ${month_text(month)}")}")}</section>"
 }
 
 /// Asks to close the books up to this month, or to open the last ones again.

@@ -1,0 +1,168 @@
+/// The period that a screen is of: the selector with its arrows and its menu, and what a period is called.
+namespace web
+
+/// The shortcuts of the menu, in groups. Each is a period as it is today.
+fn quick_periods(today: str) -> Vec<Vec<(str, str)>> {
+    let now: str = today[0..7].clone()
+    let year: str = today[0..4].clone()
+    let quarter = quarter_of(now)
+    let before = invoice.period_plus(quarter, -1)
+    [
+        [("This month", now.clone()), ("Last month", invoice.month_plus(now, -1)), ("Last 3 months", invoice.run_of(invoice.month_plus(now, -2), now)), ("Last 12 months", invoice.run_of(invoice.month_plus(now, -11), now))],
+        [("This quarter", quarter.clone()), ("Last quarter", before)],
+        [("This year", year.clone()), ("Last year", invoice.period_plus(year, -1)), ("Year to date", invoice.run_of("$year-01", now)), ("Last 10 years", invoice.run_of("${invoice.month_plus("$year-01", -108)}", "$year-12"))],
+        [("All time", "")],
+    ]
+}
+
+/// The quarter that a month is in, as a run of its months.
+fn quarter_of(month: str) -> str {
+    let m = month_number(month) ?? { return month.clone() }
+    let first = invoice.month_plus(month, 0 - (m % 3).to_i64())
+    invoice.run_of(first, invoice.month_plus(first, 2))
+}
+
+/// `December 2026`, `Oct to Dec 2026`, `2026` or `All time`.
+fn period_text(period: str) -> str {
+    if period.is_empty() { return "All time" }
+    if period.len() != 16 { return month_text(period) }
+    let .Some(e) = invoice.ends_of(period) else { return period.clone() }
+    let (a, b) = (month_number(e.from) ?? 0, month_number(e.to) ?? 0)
+    if e.from[0..4] == e.to[0..4] { "${MONTHS[a][0..3]} to ${MONTHS[b][0..3]} ${e.to[0..4]}" } else { "${MONTHS[a][0..3]} ${e.from[0..4]} to ${MONTHS[b][0..3]} ${e.to[0..4]}" }
+}
+
+/// The same with what it is in bold: **December** 2026.
+fn period_name(period: str) -> str { if period.len() == 7 && month_number(period) is .Some(m) { "<b>${MONTHS[m]}</b> ${period[0..4]}" } else { "<b>${period_text(period)}</b>" } }
+
+/// The same as short as it goes: `Dec '26`.
+fn period_short(period: str) -> str { if period.len() == 7 && month_number(period) is .Some(m) { "${MONTHS[m][0..3]} '${period[2..4]}" } else { period_text(period) } }
+
+/// When something was, in a sentence: `in December`, `in 2026` or `in all`.
+fn period_in(period: str) -> str { if period.is_empty() { "in all" } else if period.len() == 7 && month_number(period) is .Some(m) { "in ${MONTHS[m]}" } else { "in ${period_text(period)}" } }
+
+/// What came before it, in a sentence.
+fn prior_text(period: str) -> str { match period.len() { 7 => "the prior month", 4 => "the prior year", _ => period_text(period_before(period)) } }
+
+/// The same for the head of a column.
+fn period_head(period: str) -> str {
+    if period.len() == 16 { return period_text(period) }
+    if period.len() != 7 { return period_text(period) }
+    let m = month_number(period) ?? { return period.clone() }
+    "${MONTHS[m][0..3]} ${period[0..4]}"
+}
+
+/// The last month of a period, or the one that today is in for all time.
+fn last_month(period: str, today: str) -> str { if invoice.ends_of(period) is .Some(e) { e.to } else { today[0..7].clone() } }
+
+/// The period to compare one with: the same length just before, or "" for all time.
+fn period_before(period: str) -> str { if period.is_empty() { "" } else { invoice.period_plus(period, -1) } }
+
+/// Whether a period has begun.
+fn App.has_begun(app: App, period: str) -> bool {
+    let .Some(e) = invoice.ends_of(period) else { return period.is_empty() }
+    !(std.text.cmp(e.from, app.today[0..7]) is .Greater)
+}
+
+/// Whether it's a period at all: a month, a year, a run of months or all time.
+fn is_any_period(text: str) -> bool { invoice.is_period(text) || invoice.is_run(text) }
+
+/// What the menu, the arrows and the two months of a range choose.
+fn App.choose_period(mut app: App, e: Event) {
+    app.ledger.page = 0
+    app.reporting.page = 0
+    app.flowing.page = 0
+    app.buying.page = 0
+    match e.name {
+        "period" => { app.ledger.period = .Some(e.key.clone()) }
+        "period.unit" => {
+            let last = last_month(app.period_open(), app.today)
+            app.ledger.period = .Some(match e.value { "year" => last[0..4].clone(), "all" => "", _ => if std.text.cmp(last, app.today) is .Greater { app.today[0..7].clone() } else { last } })
+        }
+        _ => {
+            if !invoice.is_day("${e.value}-01") { return }
+            let now = app.period_open()
+            let (from, to): (str, str) = if invoice.ends_of(now) is .Some(x) { (x.from, x.to) } else { (e.value.clone(), app.today[0..7].clone()) }
+            if e.name == "period.from" { from = e.value.clone() } else { to = e.value.clone() }
+            // Whichever was typed last holds; the other one goes along with it.
+            if std.text.cmp(from, to) is .Greater { if e.name == "period.from" { to = from.clone() } else { from = to.clone() } }
+            app.ledger.period = .Some(invoice.run_of(from, to))
+        }
+    }
+}
+
+/// The period that the open screen shows, as it was worked out from the books.
+fn App.period_open(app: App) -> str {
+    if app.ledger.period is .Some(p) && is_any_period(p) { return p.clone() }
+    if !app.library.books_settled() { return app.today[0..7].clone() }
+    let b = app.books(app.ledger.basis)
+    app.books_period(b.months(app.books_currency(b)))
+}
+
+/// `‹ | December 2026 | ›`. The menu has the shortcuts and a range of months.
+fn App.period_picker(app: App, period: str) -> str {
+    let (before, after_it) = (invoice.period_plus(period, -1), invoice.period_plus(period, 1))
+    let forward = !period.is_empty() && app.has_begun(after_it)
+    let items = ""
+    for part in quick_periods(app.today) {
+        if !items.is_empty() { items.push("<hr>") }
+        for (name, value) in part { items.push("<button type=\"button\" data-on=\"period\" data-key=\"$value\"${when(value == period, " aria-current=\"true\"")}><span>$name</span>${when(value == period, icon("tick"))}</button>") }
+    }
+    let (from, to): (str, str) = if invoice.ends_of(period) is .Some(e) { (e.from, e.to) } else { ("", "") }
+    items.push("<hr><fieldset class=\"custom\"><legend>Custom</legend><input type=\"month\" aria-label=\"From\" data-commit=\"period.from\" value=\"$from\"><span>to</span><input type=\"month\" aria-label=\"To\" data-commit=\"period.to\" value=\"$to\"></fieldset>")
+    "<div class=\"period\" role=\"group\" aria-label=\"Period\"><button type=\"button\" data-on=\"period\" data-key=\"$before\" aria-label=\"Previous period\"${when(period.is_empty(), " disabled")}>${icon("chevron-left")}</button><button type=\"button\" class=\"period-name\" popovertarget=\"period-menu\">${icon("calendar")}<span>${period_name(period)}</span></button><button type=\"button\" data-on=\"period\" data-key=\"$after_it\" aria-label=\"Next period\"${when(!forward, " disabled")}>${icon("chevron-right")}</button><div popover id=\"period-menu\" class=\"menu period-menu\">$items</div></div>"
+}
+
+/// The currency, when there's more than one, and nothing otherwise.
+fn currency_picker(codes: [str], chosen: str) -> str {
+    if codes.len() < 2 { return "" }
+    let options = ""
+    for c in codes { options.push(option(c, c, chosen)) }
+    picker("currency", "", "Currency", options)
+}
+
+/// How many months or years are chips.
+const CHIPS: u64 = 6
+
+/// The periods that are chips, newest first: months, or years when a year is chosen. Any other one that's chosen comes
+/// before them.
+fn chip_periods(months: [str], period: str, today: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if period.len() == 4 {
+        for m in months { if !out.contains(m[0..4]) && out.len() < CHIPS { out.push(m[0..4].clone()) } }
+    } else {
+        // Around the one that's chosen, when that's long ago.
+        let last: str = today[0..7].clone()
+        if period.len() == 7 && std.text.cmp(period, invoice.month_plus(last, 1 - CHIPS.to_i64())) is .Less { last = invoice.month_plus(period, 2) }
+        for i in 0..CHIPS { out.push(invoice.month_plus(last, 0 - i.to_i64())) }
+    }
+    if out.contains(period) { return out }
+    let all = [period.clone()]
+    for each in out { all.push(each.clone()) }
+    all
+}
+
+/// The periods side by side, each with how much is in it.
+fn period_chips(counts: [(str, u64)], period: str, what: str) -> str {
+    let out = "<div class=\"chips\" role=\"group\" aria-label=\"Period\">"
+    // They're newest first, and a calendar isn't.
+    for i in 0..counts.len() {
+        let (each, n) = (counts[counts.len() - 1 - i].0.clone(), counts[counts.len() - 1 - i].1)
+        out.push("<button type=\"button\" data-on=\"period\" data-key=\"$each\" aria-pressed=\"${each == period}\">${period_head(each)} <b>$n<span class=\"unseen\"> $what</span></b></button>")
+    }
+    "$out</div>"
+}
+
+/// How the periods go by, the ones that are near, and an arrow at each end.
+fn App.period_rail(app: App, counts: [(str, u64)], period: str, what: str) -> str {
+    let chips = period_chips(counts, period, what)
+    let (before, after_it) = (invoice.period_plus(period, -1), invoice.period_plus(period, 1))
+    let arrow = when(!period.is_empty(), "<button type=\"button\" class=\"button square ghost\" data-on=\"period\" data-key=\"$before\" aria-label=\"Previous period\">${icon("chevron-left")}</button>")
+    let on = when(!period.is_empty(), "<button type=\"button\" class=\"button square ghost\" data-on=\"period\" data-key=\"$after_it\" aria-label=\"Next period\"${when(!app.has_begun(after_it), " disabled")}>${icon("chevron-right")}</button>")
+    "${unit_picker(period)}<i class=\"bar-line\"></i>$arrow$chips$on"
+}
+
+/// Whether the chips are months or years, or everything is shown at once.
+fn unit_picker(period: str) -> str {
+    let now: str = if period.is_empty() { "all" } else if period.len() == 4 { "year" } else { "month" }
+    picker("period.unit", "", "Show by", "${option("month", "Monthly", now)}${option("year", "Yearly", now)}${option("all", "All time", now)}")
+}

@@ -124,7 +124,7 @@ The same assertion works as often as you like, until nobody has used it for 30 d
 
 ## When you're done
 
-Send either token to `{origin}/api/oauth/revoke` as `token=...`, form-encoded. That ends the connection, so both stop working. The user can do the same under [Settings, Connected apps]({origin}/settings/apps).
+Send either token to `{origin}/api/oauth/revoke` as `token=...`, form-encoded. That ends the connection, so both stop working. The user can do the same under [Connections]({origin}/connections).
 
 ## Errors when you register
 

@@ -17,7 +17,7 @@ test "a month is closed with the ones before it, and then keeps its figures" {
     let app = autumn_books()
     assert app.view().contains("November 2026 is open") && app.view().contains("data-on=\"books.close\" data-key=\"2026-11\"")
     // The one that's shown is offered first.
-    tell(mut app, "books.period", "", "2026-10")
+    tell(mut app, "period", "2026-10", "")
     assert app.view().contains("data-on=\"books.close\" data-key=\"2026-10\"")
 
     tell(mut app, "books.close", "2026-11", "")
@@ -32,7 +32,7 @@ test "a month is closed with the ones before it, and then keeps its figures" {
     let edited = booked("2", "2026-11-05", [])
     edited.invoice_fields.items[0].unit_price = dec("200")
     tell(mut app, "local", "", std.json.encode(edited))
-    tell(mut app, "books.period", "", "2026-12")
+    tell(mut app, "period", "2026-12", "")
     let page = app.view()
     assert page.contains("<span>Correction of INV-1</span>") && page.contains("Correction of INV-2</a>")
     tell(mut app, "go", "/edit/local/2", "")

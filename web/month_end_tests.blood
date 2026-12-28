@@ -6,13 +6,24 @@ fn november() -> App {
     tell(mut app, "local", "", std.json.encode(billed_on("b", "Orbit", "2026-11-05", "400")))
     let rows = [paid_for("r", "Landlord", "2026-08-01", "Rent", "900"), paid_for("s", "Landlord", "2026-09-01", "Rent", "900"), paid_for("t", "Landlord", "2026-10-01", "Rent", "900"), paid_for("q", "Zzyx", "2026-11-08", "", "50")]
     tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in rows], "\n"))
-    tell(mut app, "go", "/month-end", "")
+    tell(mut app, "go", "/checklist", "")
     app
+}
+
+/// The page with each step open in turn, since it shows one at a time.
+fn steps_of(app: App) -> str {
+    let out = ""
+    let one = app.clone()
+    for (id, _) in STEPS {
+        one.month_end.step = id.clone()
+        out.push(one.view())
+    }
+    out
 }
 
 test "the checklist opens on the month to close, and says what's left" {
     let app = november()
-    let page = app.view()
+    let page = steps_of(app)
     assert page.contains("1 thing to do in November 2026") && page.contains("1 cost has no category") && page.contains("Zzyx")
     assert page.contains("There's no bank statement to compare with") && page.contains("Your books add up")
     assert page.contains("Nothing from Landlord") && page.contains("had $$900.00") && page.contains("1 invoice is overdue")
@@ -28,36 +39,36 @@ test "answering ticks a step off, and then the month can be closed" {
     let sent = std.json.decode<SentPurchase>((asked(app, "db.save") ?? return assert false).value)?.record
     assert sent.lines[0].category == "Software"
     tell(mut app, "purchase.sorted", "local/q", std.json.encode(sent))
-    let page = app.view()
+    let page = steps_of(app)
     assert page.contains("Every cost has a category") && page.contains("Nothing left to do in November 2026")
     assert page.contains("button xs\" data-on=\"books.close\" data-key=\"2026-11\"")
     close_in(mut app, "2026-11")?
-    page = app.view()
+    page = steps_of(app)
     assert page.contains("November 2026 is closed") && page.contains("data-on=\"books.reopen\" data-key=\"2026-11\"") && !page.contains("data-on=\"books.close\"")
 }
 
 test "a month that isn't over can't be closed, and one that's made up isn't shown" {
     let app = november()
-    tell(mut app, "go", "/month-end?month=2026-12", "")
-    assert app.view().contains("Nothing to do in December 2026 so far") && app.view().contains("Close December 2026 once it's over") && !app.view().contains("Nothing from")
+    tell(mut app, "go", "/checklist?month=2026-12", "")
+    assert steps_of(app).contains("Nothing to do in December 2026 so far") && steps_of(app).contains("Close December 2026 once it's over") && !steps_of(app).contains("Nothing from")
     for made_up in ["2027-05", "%3Cb%3E", "2026", "2026-99"] {
-        tell(mut app, "go", "/month-end?month=$made_up", "")
-        assert app.view().contains("in November 2026")
+        tell(mut app, "go", "/checklist?month=$made_up", "")
+        assert steps_of(app).contains("in November 2026")
     }
     // What's still to do in an earlier month is said before it's closed too.
     tell(mut app, "purchases", "local", std.json.encode(paid_for("q", "Zzyx", "2026-09-08", "", "50")))
-    tell(mut app, "go", "/month-end?month=2026-11", "")
-    assert app.view().contains("<a href=\"/month-end?month=2026-09\">1 thing is still to do there</a>") && app.view().contains("Nothing left to do in November 2026")
+    tell(mut app, "go", "/checklist?month=2026-11", "")
+    assert steps_of(app).contains("<a href=\"/checklist?month=2026-09\">1 thing is still to do there</a>") && steps_of(app).contains("Nothing left to do in November 2026")
 }
 
 test "bank lines and statements that are missing are to do in their own month" {
     let app = with_file(DECEMBER_FILE)?
-    tell(mut app, "go", "/month-end?month=2026-12", "")
-    let page = app.view()
+    tell(mut app, "go", "/checklist?month=2026-12", "")
+    let page = steps_of(app)
     assert page.contains("2 bank lines aren't in your books") && page.contains("Bank fee") && page.contains("2 things to do in December 2026")
     // November is from before the first statement.
-    tell(mut app, "go", "/month-end?month=2026-11", "")
-    assert app.view().contains("No bank statement covers November 2026")
+    tell(mut app, "go", "/checklist?month=2026-11", "")
+    assert steps_of(app).contains("No bank statement covers November 2026")
 }
 
 test "what the books point out is put right in the month it's from" {
@@ -65,15 +76,15 @@ test "what the books point out is put right in the month it's from" {
     let paid = billed_on("b", "Orbit", "2026-10-05", "400")
     paid.events = [invoice.Event { id: "p", act: .Paid, day: "2026-10-09", amount: .Some(dec("500")) }]
     tell(mut app, "local", "", std.json.encode(paid))
-    tell(mut app, "go", "/month-end?month=2026-10", "")
-    assert app.view().contains("1 thing to put right") && app.view().contains("1 thing to do in October 2026")
-    tell(mut app, "go", "/month-end?month=2026-11", "")
-    assert app.view().contains("Your books add up")
+    tell(mut app, "go", "/checklist?month=2026-10", "")
+    assert steps_of(app).contains("1 thing to put right") && steps_of(app).contains("1 thing to do in October 2026")
+    tell(mut app, "go", "/checklist?month=2026-11", "")
+    assert steps_of(app).contains("Your books add up")
 }
 
 test "nobody has to start with an empty checklist" {
-    let app = started("/month-end", false)
-    assert app.view().contains("Nothing to close yet") && app.address() == "/month-end"
+    let app = started("/checklist", false)
+    assert steps_of(app).contains("Nothing to close yet") && app.address() == "/checklist"
 }
 
 /// Statements that match nothing: one line on each of these days, in one account and currency.
@@ -92,7 +103,7 @@ test "a closed month says what it was closed with, and asks for nothing" {
     let app = november()
     tell(mut app, "statements", "local", std.json.encode(stated("s", "Main", "USD", ["2026-11-02", "2026-11-29"])))
     close_in(mut app, "2026-11")?
-    let page = app.view()
+    let page = steps_of(app)
     assert page.contains("November 2026 is closed") && page.contains("1 cost has no category") && page.contains("2 bank lines aren't in your books") && page.contains("The month was closed like this.")
     assert !page.contains("Every cost has a category") && !page.contains("Every bank line is in your books") && !page.contains("to do in November") && !page.contains("class=\"left\"")
 }
@@ -100,7 +111,7 @@ test "a closed month says what it was closed with, and asks for nothing" {
 test "a month isn't ready while categories are being saved" {
     let app = november()
     tell(mut app, "purchase.sort", "local/q 0 Software", "")
-    assert app.view().contains("1 thing to do in November 2026") && app.view().contains("Saving what you chose…")
+    assert steps_of(app).contains("1 thing to do in November 2026") && steps_of(app).contains("Saving what you chose…")
     tell(mut app, "books.close", "2026-11", "")
     assert app.prompt.dialog is .None && (asked(app, "toast") ?? { return assert false }).value == "Still saving categories"
 }
@@ -123,9 +134,9 @@ test "an account that ended isn't to do for ever, but the next statement of the 
     let main = stated("b", "Main", "USD", ["2026-08-05", "2026-11-02", "2026-11-29"])
     tell(mut app, "statements", "local", "${std.json.encode(old)}\n${std.json.encode(main)}")
     // The cost and the two lines.
-    assert app.view().contains("3 things to do in November 2026") && !app.view().contains("Add the bank statement")
+    assert steps_of(app).contains("3 things to do in November 2026") && !steps_of(app).contains("Add the bank statement")
     tell(mut app, "statements", "local", std.json.encode(old))
-    assert app.view().contains("Add the bank statement for November 2026") && app.view().contains("Old (USD) stops on Aug 5, 2026.")
+    assert steps_of(app).contains("Add the bank statement for November 2026") && steps_of(app).contains("Old (USD) stops on Aug 5, 2026.")
 }
 
 test "a charge that may be a discount is put right in the month it's billed, not when it's paid" {
@@ -134,35 +145,35 @@ test "a charge that may be a discount is put right in the month it's billed, not
     odd.invoice_fields.invoice_details.billing_details = [invoice.Rate { role: .Tax, kind: .Fixed, label: "Off", value: dec("10") }]
     odd.events = [invoice.Event { id: "p", act: .Paid, day: "2026-11-09" }]
     tell(mut app, "local", "", std.json.encode(odd))
-    tell(mut app, "go", "/month-end?month=2026-08", "")
-    assert app.view().contains("1 thing to put right")
-    tell(mut app, "go", "/month-end?month=2026-11", "")
-    assert app.view().contains("Your books add up")
+    tell(mut app, "go", "/checklist?month=2026-08", "")
+    assert steps_of(app).contains("1 thing to put right")
+    tell(mut app, "go", "/checklist?month=2026-11", "")
+    assert steps_of(app).contains("Your books add up")
     // Once that month is closed, it's put right in the first one that isn't.
     close_in(mut app, "2026-10")?
-    assert app.view().contains("1 thing to put right")
+    assert steps_of(app).contains("1 thing to put right")
 }
 
 test "the figures count sales the way the reports do" {
     let app = november()
     tell(mut app, "books.basis", "", "cash")
     // The invoice of 400 isn't paid yet.
-    assert app.view().contains("count when they're paid.") && app.view().contains("<td class=\"number\">(50.00)</td>") && !app.view().contains("350.00")
+    assert steps_of(app).contains("count when they're paid.") && steps_of(app).contains("<td class=\"number\">(50.00)</td>") && !steps_of(app).contains("350.00")
 }
 
 test "what's added to a closed month isn't missing any more" {
     let app = november()
     close_in(mut app, "2026-11")?
-    assert app.view().contains("Nothing from Landlord")
+    assert steps_of(app).contains("Nothing from Landlord")
     let rows = [paid_for("r", "Landlord", "2026-08-01", "Rent", "900"), paid_for("s", "Landlord", "2026-09-01", "Rent", "900"), paid_for("t", "Landlord", "2026-10-01", "Rent", "900"), paid_for("u", "Landlord", "2026-11-01", "Rent", "900")]
     tell(mut app, "purchases", "local", std.text.join([std.json.encode(p) for p in rows], "\n"))
-    assert !app.view().contains("Nothing from Landlord")
+    assert !steps_of(app).contains("Nothing from Landlord")
 }
 
 test "a month that's only in this browser is listed, and can't be closed in the account" {
     let app = started("/dashboard", true)
     tell(mut app, "local", "", std.json.encode(billed_on("b", "Orbit", "2026-11-05", "400")))
-    tell(mut app, "go", "/month-end", "")
-    let page = app.view()
-    assert page.contains("href=\"/month-end?month=2026-11\"") && page.contains("November 2026 isn't in your account") && !page.contains("data-on=\"books.close\"")
+    tell(mut app, "go", "/checklist", "")
+    let page = steps_of(app)
+    assert page.contains("href=\"/checklist?month=2026-11\"") && page.contains("November 2026 isn't in your account") && !page.contains("data-on=\"books.close\"")
 }

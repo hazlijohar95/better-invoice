@@ -1,0 +1,90 @@
+namespace web
+
+test "an invoice opens beside its list, and the address keeps it" {
+    let app = with_one(false)
+    assert app.view().contains("<a href=\"/edit/local/x\" data-on=\"peek\" data-key=\"invoice/local/x\">") && !app.view().contains("class=\"peek\"")
+    tell(mut app, "peek", "invoice/local/x", "")
+    assert (asked(app, "address") ?? { return assert false }).key == "/invoices?view=list&open=invoice%2Flocal%2Fx"
+    let page = app.view()
+    assert page.contains("data-peek=\"invoice/local/x\"") && page.contains("aria-current=\"true\"") && page.contains("href=\"/edit/local/x\" aria-label=\"Open the whole of it\"")
+    tell(mut app, "peek", "", "")
+    assert app.address() == "/invoices?view=list" && !app.view().contains("data-peek=")
+    tell(mut app, "go", "/invoices?view=list&open=invoice%2Flocal%2Fx", "")
+    assert app.view().contains("data-peek=\"invoice/local/x\"")
+    // Another screen doesn't take it along, and what's made up opens nothing.
+    tell(mut app, "go", "/dashboard?open=invoice%2Flocal%2Fx", "")
+    assert app.peek is .None
+    tell(mut app, "go", "/invoices?open=%3Cb%3E", "")
+    assert app.peek is .None
+    tell(mut app, "go", "/invoices?open=invoice%2Flocal%2Fgone", "")
+    assert !app.view().contains("data-peek=")
+}
+
+test "a payment is noted next to what it's for" {
+    let app = with_one(false)
+    tell(mut app, "events", "local/x", "")
+    assert app.view().contains("<dialog") && !app.view().contains("data-id=\"noting\"")
+    tell(mut app, "peek", "invoice/local/x", "")
+    assert app.prompt.dialog is .None
+    tell(mut app, "events", "local/x", "")
+    let page = app.view()
+    assert page.contains("data-id=\"noting\"") && page.contains("Left to pay") && !page.contains("<dialog")
+    tell(mut app, "event", "amount", "0")
+    assert app.view().contains("above zero")
+    tell(mut app, "close", "", "")
+    assert !app.view().contains("data-id=\"noting\"") && app.view().contains("data-peek=")
+}
+
+test "an expense and a line of the bank open beside their lists" {
+    let app = bought("/expenses?show=all", false, [purchase("a", "Acme & Co", "2026-12-01", "100"), purchase("b", "Mill", "2026-12-02", "20.50")])
+    // What the list comes to is under it.
+    assert app.view().contains("<span>2 expenses</span>") && app.view().contains("$$120.50</strong></footer>")
+    tell(mut app, "peek", "expense/local/a", "")
+    let page = app.view()
+    assert page.contains("data-peek=\"expense/local/a\"") && page.contains("Acme &amp; Co") && page.contains("Travel") && page.contains("data-on=\"purchase.pay\"")
+
+    let bank = with_file(DECEMBER_FILE)?
+    tell(mut bank, "go", "/bank", "")
+    let place = place_in(bank.library.statements.all()[0]).key()
+    tell(mut bank, "peek", "line/$place/2", "")
+    assert bank.view().contains("Not in your books") && bank.view().contains("What was it?") && bank.view().contains("-$$3.50")
+    tell(mut bank, "peek", "line/$place/1", "")
+    assert bank.view().contains("Matched to") && bank.view().contains("Not this one")
+    tell(mut bank, "peek", "line/$place/99", "")
+    assert !bank.view().contains("data-peek=")
+}
+
+test "one line stands out in the chart, next to its year before" {
+    let rows = [purchase("a", "Acme", "2026-11-01", "100"), purchase("b", "Acme", "2025-10-01", "40"), purchase("c", "New Ltd", "2026-11-01", "5")]
+    let app = bought("/expenses?show=parties&period=2026-11&chart=total", false, rows)
+    assert app.view().contains("class=\"chart running\"")
+    assert app.view().contains("class=\"before\"")
+    assert app.view().contains("data-key=\"Acme\" aria-pressed=\"true\"")
+    assert app.view().contains("$$105.00 in the 12 months to December 2026")
+    tell(mut app, "flow.track", "New Ltd", "")
+    // Nothing went there a year before, so there's no line for it.
+    assert app.address() == "/expenses?period=2026-11&show=parties&chart=total&track=New+Ltd" && app.view().contains("data-key=\"New Ltd\" aria-pressed=\"true\"") && !app.view().contains("class=\"before\"")
+    tell(mut app, "flow.chart", "", "months")
+    assert !app.address().contains("chart=") && !app.view().contains("chart running")
+    // A name that isn't there leaves the first one standing out.
+    tell(mut app, "go", "/expenses?show=parties&period=2026-11&track=Nobody&chart=total", "")
+    assert app.view().contains("data-key=\"Acme\" aria-pressed=\"true\"")
+}
+
+test "names at the end of the lines keep apart, and inside the chart" {
+    let at = spread([50.0, 49.0, 3.0, 2.0, 1.0])
+    for i in 1..at.len() { assert at[i - 1] - at[i] >= APART - 0.001 }
+    assert at[at.len() - 1] >= 0.0 && spread([]).is_empty()
+}
+
+test "a customer's page has how to reach them" {
+    let app = started("/dashboard", false)
+    let inv = new_invoice("2026-12-01")
+    inv.client_details.name = "Orbit"
+    inv.client_details.address = "1 <Main> Street"
+    inv.client_details.metadata = [invoice.Field { label: "Email", value: "hello@orbit.example" }]
+    tell(mut app, "local", "", std.json.encode(invoice.Record { id: "o", storage: .Local, invoice_fields: move inv, created_at: 5, created_day: "2026-12-01", events: [invoice.Event { id: "s", act: .Sent, day: "2026-12-01" }] }))
+    tell(mut app, "go", "/customers?name=Orbit&period=2026-12", "")
+    let page = app.view()
+    assert page.contains("href=\"mailto:hello@orbit.example\"") && page.contains("1 &lt;Main&gt; Street") && page.contains("Last activity")
+}

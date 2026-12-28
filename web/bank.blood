@@ -25,6 +25,10 @@ pub struct Banking {
     pub page: u64 = 0
     /// The lines that a payment is being noted for.
     pub paying: Vec<str> = []
+    /// On Banks & cards: the account that's open, what its lines are narrowed to, and the page of them.
+    pub account: str = ""
+    pub text: str = ""
+    pub at: u64 = 0
 }
 
 /// What a line of a statement says about the expense or the adjustment that's written for it.
@@ -53,12 +57,6 @@ fn line_at(key: str) -> Option<(Place, u64)> {
     let start: str = key[..at].clone()
     let place = place_of(start)?
     .Some((move place, row))
-}
-
-fn App.bank_address(app: App) -> str {
-    let query: str = ""
-    push_part(mut query, "currency", app.currency)
-    "/bank$query"
 }
 
 /// Everything both sides are worked out from is here, or won't be coming.

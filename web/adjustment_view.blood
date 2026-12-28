@@ -10,6 +10,26 @@ fn group_of(a: invoice.BookAccount) -> str {
     }
 }
 
+/// The colour that each group has.
+fn group_look(a: invoice.BookAccount) -> str {
+    match a {
+        .Bank | .Receivable | .Withheld | .Claimable | .Assets => "assets"
+        .Payable | .Tax | .Debts => "debts"
+        .Equity => "equity"
+        .Sales | .Refunds | .Income | .Expenses | .Returns => "result"
+    }
+}
+
+fn account_picture(a: invoice.BookAccount) -> str {
+    match a {
+        .Bank => "bank"
+        .Receivable | .Sales | .Income => "receipt"
+        .Payable | .Expenses => "receipt-dollar"
+        .Equity => "briefcase"
+        _ => "ledger"
+    }
+}
+
 fn account_options(chosen: invoice.BookAccount) -> str {
     let (out, group) = ("", "")
     for a in invoice.ACCOUNTS {

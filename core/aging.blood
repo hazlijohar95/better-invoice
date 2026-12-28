@@ -48,10 +48,10 @@ pub fn add_due_days(mut out: std.Map<str, PayDays>, records: [view Record], purc
     for p in purchases { let _ = out.insert(p.subject().key(p.storage), PayDays { day: p.date.clone(), due: if p.due_date is .Some(day) { day.clone() } else { "" } }) }
 }
 
-/// The last day of a month or a year, or today for all time.
+/// The last day of a period, or today for all time.
 pub fn last_day(period: str, today: str) -> str {
     if period.is_empty() || period == today { return today.clone() }
-    let month: str = if period.len() == 4 { "$period-12" } else { period }
+    let month: str = if ends_of(period) is .Some(e) { e.to.clone() } else { period }
     let next = std.time.parse_date("${month_after(month)}-01") ?? { return today.clone() }
     std.time.format_date(std.time.add_days(next, -1))
 }

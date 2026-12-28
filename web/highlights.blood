@@ -1,0 +1,71 @@
+/// The short lists on cards: the most, or what grew or shrank the most, each with a mark, its amount, and how much that
+/// changed.
+namespace web
+
+/// What stands before a name: its letters on a colour, or for a category a picture.
+fn mark_of(side: invoice.Side, name: str) -> str { if side is .Party { monogram(name) } else { icon("tag") } }
+
+/// How much more or less it is than before, small, or that it's new.
+fn shift_mark(currency: str, flow: invoice.Flow, now: decimal.Decimal, was: decimal.Decimal) -> str {
+    if was.is_zero() { return "<small>New</small>" }
+    let by = now.saturating_sub(was)
+    if by.is_zero() { return "<small>Same</small>" }
+    let up = by.is_positive()
+    "<small>${change_mark(up, up == (flow is .Earned), esc(invoice.mark_money(currency, invoice.format_number(currency, by.abs()))))}</small>"
+}
+
+/// The largest of them, or those that grew or shrank the most. Each leads to its own page.
+fn highlights(s: Shown, flow: invoice.Flow, side: invoice.Side, sort: str, now: invoice.Flows, was: invoice.Flows) -> str {
+    let (these, those) = if side is .Kind { (now.kinds.clone(), was.kinds.clone()) } else { (now.parties.clone(), was.parties.clone()) }
+    let compares = !was.kinds.is_empty()
+    let all: Vec<(str, decimal.Decimal, decimal.Decimal)> = []
+    if sort == "largest" { for x in these { all.push((x.name.clone(), x.amount, if those.find_index({ w => invoice.same_party(w.name, x.name) }) is .Some(i) { those[i].amount } else { decimal.Decimal.ZERO })) } } else {
+        for c in invoice.shifts(these, those) { if c.by().is_positive() == (sort == "growing") { all.push((c.name.clone(), c.now, c.before)) } }
+    }
+    if all.is_empty() { return "<p class=\"note\">${match sort { "growing" => "Nothing grew.", "shrinking" => "Nothing shrank.", _ => "Nothing in ${period_text(s.period)}." }}</p>" }
+    let rows = ""
+    for (name, amount, before) in all[0..std.num.min(all.len(), HIGHLIGHTS)] {
+        // What somebody is paid for says more than their name does.
+        let about: str = ""
+        if side is .Party && !name.is_empty() {
+            let kinds: Vec<str> = [esc(k.name) for k in s.books.only(flow, .Party, name).flows(flow, s.currency, s.period).kinds]
+            about = std.text.join(kinds, ", ")
+        }
+        rows.push("<li>${mark_of(side, name)}<span>${focus_link(flow, side, name, s.period, s.currency, s.only)}${when(!about.is_empty(), "<small>$about</small>")}</span><b class=\"number\">${esc(invoice.format_money(s.currency, amount))}${when(compares, shift_mark(s.currency, flow, amount, before))}</b></li>")
+    }
+    "<ul class=\"tops\">$rows</ul>"
+}
+
+/// The largest single entries, each with its day. They lead to their documents.
+fn App.top_moves(app: App, s: Shown, flow: invoice.Flow) -> str {
+    let all = s.books.moves(flow, s.currency, s.period)
+    all.sort_by { a, b => decimal.Decimal.cmp(b.amount, a.amount) }
+    if all.is_empty() { return "<p class=\"note\">Nothing in ${period_text(s.period)}.</p>" }
+    let rows = ""
+    for m in all[0..std.num.min(all.len(), HIGHLIGHTS)] {
+        let p = s.books.postings[m.at]
+        let name = if p.about.party.is_empty() { p.title() } else { p.about.party.clone() }
+        let link = if app.is_there(p.about) { "<a href=\"${esc(address_of(p.about))}\">${esc(name)}</a>" } else { esc(name) }
+        let kinds: Vec<str> = []
+        for l in p.lines { if l.account.is_result() { let kind = esc(if l.label.is_empty() { l.account.name() } else { l.label.clone() })
+            if !kinds.contains(kind) { kinds.push(move kind) } } }
+        let day = day_text(p.day)
+        rows.push("<li><time datetime=\"${p.day}\">${day[0..day.len() - 6]}<small>${p.day[0..4]}</small></time>${monogram(name)}<span>$link<small>${std.text.join(kinds, ", ")}</small></span><b class=\"number\">${esc(invoice.format_money(s.currency, m.amount))}</b></li>")
+    }
+    "<ul class=\"tops\">$rows</ul>"
+}
+
+/// The same in a narrow column: only the name and the amount.
+fn short_tops(s: Shown, flow: invoice.Flow, side: invoice.Side, shares: [invoice.Share]) -> str {
+    let rows = ""
+    for x in shares { rows.push("<li>${mark_of(side, x.name)}<span>${focus_link(flow, side, x.name, s.period, s.currency, s.only)}</span><b class=\"number\">${esc(invoice.format_money(s.currency, x.amount))}</b></li>") }
+    "<ul class=\"tops short\">$rows</ul>"
+}
+
+/// One bar of what the largest are of it all, in the colours of a chart. The list below it has the amounts.
+fn share_bar(shares: [invoice.Share], total: decimal.Decimal) -> str {
+    if !total.is_positive() { return "" }
+    let out = ""
+    for i in 0..std.num.min(shares.len(), PARTS) { if shares[i].amount.is_positive() { out.push("<i class=\"part-$i\" style=\"width:${number(shares[i].amount.to_f64() / total.to_f64() * 100.0)}%\"></i>") } }
+    "<div class=\"share-bar\" aria-hidden=\"true\">$out</div>"
+}

@@ -1,8 +1,9 @@
-/// Reports: what changed, the statements, and who owes what for how long. `core` adds everything up from the same
+/// Statements and reports: what changed, the statements, and who owes what for how long. `core` adds everything up from the same
 /// books that the Books screen shows; each account here leads to its entries there.
 namespace web
 
-/// What's shown: a statement by its own name, `trends`, `items`, or `owed` and `owing`.
+/// What's shown: a statement by its own name, `trends`, `items`, or `owed` and `owing`. The statements have a screen of their
+/// own, and the others are among the reports. "" is the list of those.
 const TABS: [(str, str); 7] = [("trends", "What changed"), ("items", "What you sold"), ("profit", "Profit and loss"), ("balance", "Balance sheet"), ("cash", "Cash flow"), ("owed", "Owed to you"), ("owing", "You owe")]
 
 pub struct Reporting {
@@ -24,6 +25,8 @@ pub struct Reporting {
     pub whole: bool = false
     /// The saved report that's open instead, like `server/9f2c`, or "".
     pub saved: str = ""
+    /// The headings of a statement whose accounts are folded away, by name.
+    pub folded: Vec<str> = []
 }
 
 /// One category, client or vendor, and which way its money goes.
@@ -46,14 +49,19 @@ fn App.reports_address(app: App) -> str {
     if app.reporting.saved.is_empty() { query = app.reporting.query() } else { push_part(mut query, "saved", app.reporting.saved) }
     if app.ledger.period is .Some(p) { push_part(mut query, "period", if p.is_empty() { "all" } else { p }) }
     push_part(mut query, "currency", app.currency)
-    "/reports$query"
+    "${app.path()}$query"
 }
+
+/// The ones with a tab on Statements.
+const STATEMENT_TABS: [str; 5] = ["profit", "balance", "cash", "owed", "owing"]
+
+fn is_statement(tab: str) -> bool { std.slice.any(STATEMENT_TABS, { t => t == tab }) }
 
 /// Every setting of a report as an address has it, and as a saved report keeps it. The period, the currency and when
 /// things count aren't part of that.
 fn Reporting.query(r: Reporting) -> str {
     let query: str = ""
-    if r.tab != "trends" { push_part(mut query, "show", r.tab) }
+    push_part(mut query, "show", r.tab)
     if r.by is .Some(d) { push_part(mut query, "by", d.name()) } else if r.span != 3 { push_part(mut query, "span", "${r.span}") }
     for d in invoice.DIMENSIONS { if r.only(d) is .Some(name) { push_part(mut query, d.name(), "=$name") } }
     if r.earned != "largest" { push_part(mut query, "earned", r.earned) }
@@ -80,14 +88,21 @@ fn Reporting.read(query: str) -> Reporting {
     }
 }
 
+/// What the page of one takes from it: which of its entries are shown.
+fn Reporting.of_one(r: Reporting) -> Reporting { Reporting { tab: "trends", page: r.page, whole: r.whole } }
+
 /// The page of one category, client or vendor. One without a name has none.
 fn focus_address(flow: invoice.Flow, side: invoice.Side, name: str, period: str, currency: str, only: str) -> str {
     let query: str = only.clone()
     push_part(mut query, "period", if period.is_empty() { "all" } else { period })
     push_part(mut query, "currency", currency)
-    push_part(mut query, "flow", if flow is .Earned { "earned" } else { "spent" })
-    push_part(mut query, if side is .Kind { "kind" } else { "party" }, name)
-    "/reports$query"
+    push_part(mut query, if side is .Kind { "kind" } else { "name" }, name)
+    "${focus_path(flow, side)}$query"
+}
+
+/// The screen that has the page of one.
+fn focus_path(flow: invoice.Flow, side: invoice.Side) -> str {
+    match (flow, side) { (.Earned, .Kind) => "/revenue", (.Spent, .Kind) => "/expenses", (.Earned, .Party) => "/customers", (.Spent, .Party) => "/vendors" }
 }
 
 fn focus_link(flow: invoice.Flow, side: invoice.Side, name: str, period: str, currency: str, only: str) -> str {
@@ -105,6 +120,9 @@ fn focus_in(query: str) -> Option<Focus> {
 fn App.read_reports(mut app: App, query: str) {
     app.read_period(query)
     app.reporting = Reporting.read(query)
+    let named = std.url.query_param(query, "show") ?? ""
+    // Without a name it's the list of reports.
+    if named.is_empty() || !app.reporting.saved.is_empty() { app.reporting.tab = "" }
 }
 
 /// The name after the `=`, or None for all of them.
@@ -122,11 +140,8 @@ fn known_span(text: str) -> u64 { match text { "1" => 1, "2" => 2, "6" => 6, "12
 fn App.on_reports(mut app: App, e: Event) {
     if e.name != "reports.print" && e.name != "reports.export" { app.reporting.page = 0 }
     match e.name {
-        "reports.tab" => {
-            app.reporting.tab = known_tab(e.value)
-            app.reporting.focus = .None
-            app.reporting.saved = ""
-        }
+        "reports.fold" => { if app.reporting.folded.contains(e.key) { app.reporting.folded.retain({ f => f != e.key }) } else { app.reporting.folded.push(e.key.clone()) } }
+        "reports.fold-all" => { app.reporting.folded = if app.reporting.folded.is_empty() { app.headings() } else { [] } }
         "reports.earned" => { app.reporting.earned = known_sort(e.value) }
         "reports.spent" => { app.reporting.spent = known_sort(e.value) }
         "reports.page" => { app.reporting.page = std.num.parse_u64(e.key) ?? 0 }
@@ -134,28 +149,22 @@ fn App.on_reports(mut app: App, e: Event) {
             app.reporting.by = invoice.Dimension.parse(e.value)
             if app.reporting.by is .None { app.reporting.span = known_span(e.value) }
         }
+        "reports.by" => { app.reporting.by = invoice.Dimension.parse(e.value) }
         "reports.department" => { app.reporting.department = tag_in(e.value) }
         "reports.location" => { app.reporting.location = tag_in(e.value) }
         "reports.month" => { app.ledger.period = .Some(e.key.clone()) }
         "reports.print" => app.commands.push(Command { name: "print" })
         "reports.export" => app.export_report()
+        "reports.export-all" => app.export_statements()
         _ => {}
     }
 }
 
-fn App.reports_actions(app: App) -> str {
-    let some = !app.library.records().is_empty() || !app.library.purchases.all().is_empty() || !app.library.adjustments.all().is_empty()
-    let out = icon_button("ghost", "refresh", "", "refresh-cw", "Refresh")
-    if !some { return out }
-    out.push(button("outline", "reports.print", "", "${icon("file")}<span>Print</span>"))
-    if app.reporting.saved.is_empty() { out.push(button("outline", "preset.keep", "", "${icon("star")}<span>Save report</span>")) }
-    let whole = if app.saved_report() is .Some(p) { std.slice.any(p.parts, { x => Reporting.read(x).tab != "trends" }) } else { app.reporting.tab != "trends" }
-    if whole { out.push(button("", "reports.export", "", "${icon("download")}<span>Export CSV</span>")) }
-    out
-}
-
 /// What a report is worked out from. `how` are its settings, and `part` tells it from the others on the same page, or is "". `only` is the department and location it's of, as in an address.
-struct Shown { how: Reporting, part: str, books: invoice.Books, currency: str, months: Vec<str>, period: str, departments: Vec<str>, locations: Vec<str>, only: str }
+struct Shown { how: Reporting, part: str, books: invoice.Books, currency: str, months: Vec<str>, period: str, departments: Vec<str>, locations: Vec<str>, only: str, tools: str = "" }
+
+/// The same with other books, such as a part of them.
+fn Shown.with(s: Shown, move books: invoice.Books) -> Shown { Shown { how: s.how.clone(), part: s.part.clone(), books: move books, currency: s.currency.clone(), months: s.months.clone(), period: s.period.clone(), departments: s.departments.clone(), locations: s.locations.clone(), only: s.only.clone() } }
 
 /// Nothing is owed in the books that count money as it moves, and a payment is for no line in particular. So aging and
 /// what was sold always go by the others.
@@ -233,41 +242,12 @@ fn Shown.only_text(s: Shown) -> str {
     when(!names.is_empty(), "Only ${std.text.join(names, ", ")}.")
 }
 
-fn App.reports_view(app: App) -> str {
-    let out = "<div class=\"page-body reports\">"
-    let trouble = app.books_trouble()
-    if !trouble.is_empty() { out.push(alert("warn", "Some data is unavailable", trouble)) }
-    if !app.library.books_settled() { return "$out${bones("Loading your reports…")}</div>" }
-    let s = app.shown_books(app.reporting.clone())
-    if s.books.currencies.is_empty() {
-        if !trouble.is_empty() { return "$out${empty("Your reports couldn't be loaded", "", button("outline", "refresh", "", "Retry"))}</div>" }
-        return "$out${blank(figures_art(), "Nothing to report yet", "Your profit, balance sheet and cash flow write themselves from your invoices and expenses.", "<div class=\"blank-actions\"><a class=\"button\" href=\"/create/invoice\">Create invoice</a><a class=\"button outline\" href=\"/expenses/new\">Add expense</a></div>")}</div>"
-    }
-    let saved = app.saved_report()
-    let several = !s.how.saved.is_empty()
-    let tabs: Vec<(str, str)> = [t.clone() for t in TABS]
-    out.push("<div class=\"tabs\">${segments("reports.tab", "Report", tabs, if several { "" } else { s.how.tab.clone() })}</div>${app.saved_links(s)}")
-    if several && saved is .None {
-        if !app.library.presets.settled(app.library.user is .Some(_)) { return "$out${bones("Loading the report…")}</div>" }
-        return "$out${empty("Report not found", "It may have been deleted, or it's in another account or browser.", "")}</div>"
-    }
-    let currencies = ""
-    for c in s.books.currencies { currencies.push(option(c, c, s.currency)) }
-    let report: Option<invoice.Report> = if several { .None } else { invoice.Report.parse(s.how.tab) }
-    let split = when(report is .Some(r) && r is .Profit, "${when(!s.departments.is_empty(), option("department", "By department", s.how.by_name()))}${when(!s.locations.is_empty(), option("location", "By location", s.how.by_name()))}")
-    let spans = when(!s.period.is_empty(), span_options(s.period, if s.how.by is .Some(_) && !split.is_empty() { 0 } else { s.how.span }))
-    let side = when(report is .Some(_) && !(spans.is_empty() && split.is_empty()), picker("reports.span", "", "Compare with", "${when(spans.is_empty(), option("1", "Everything together", s.how.by_name()))}$spans$split"))
-    let only = when(!several && s.how.splits(), "${tag_picker(.Department, s.departments, s.how.department)}${tag_picker(.Location, s.locations, s.how.location)}")
-    let basis = when(several || !s.how.goes_by_invoice(), segments("books.basis", "When sales and expenses count", [("accrual", "When invoiced"), ("cash", "When paid")], app.ledger.basis.name()))
-    out.push("<div class=\"dash-controls\">${picker("books.period", "", "Period", period_options(s.months, s.period))}${when(s.books.currencies.len() > 1, picker("currency", "", "Currency", currencies))}$side$only<span></span>$basis</div>")
-    if saved is .Some(p) { out.push(app.saved_view(p, s)) } else { out.push(app.report_view(s)) }
-    out.push("</div>")
-    out
-}
-
 /// One report, without what it's chosen with.
+/// What a statement has in its head, when there is no statement: what's chosen there may be why.
+fn Shown.tools_alone(s: Shown) -> str { when(!s.tools.is_empty(), "<div class=\"dash-controls\">${s.tools}</div>") }
+
 fn App.report_view(app: App, s: Shown) -> str {
-    if s.months.is_empty() { return empty("Nothing in ${esc(s.currency)} for this yet", "Choose “When invoiced” to see what you billed and bought.", "") }
+    if s.months.is_empty() { return "${s.tools_alone()}${empty("Nothing in ${esc(s.currency)} for this yet", "Choose “When invoiced” to see what you billed and bought.", "")}" }
     if invoice.Report.parse(s.how.tab) is .Some(r) { return app.statement_view(s, r) }
     if s.how.focus is .Some(f) { return app.focus_view(s, f) }
     match s.how.tab { "trends" => app.trends_view(s), "items" => app.items_view(s), _ => app.aging_view(s) }
@@ -287,21 +267,6 @@ fn App.items_view(app: App, s: Shown) -> str {
 }
 
 fn Reporting.by_name(r: Reporting) -> str { if r.by is .Some(d) { d.name() } else { "" } }
-
-fn span_options(period: str, span: u64) -> str {
-    let year = period.len() == 4
-    let now = if year { if span == 12 { 12 } else { std.num.min(span, 3) } } else { span }
-    let chosen: str = "$now"
-    if year { return "${option("1", "This year only", chosen)}${option("2", "2 years", chosen)}${option("3", "3 years", chosen)}${option("12", "Each month", chosen)}" }
-    "${option("1", "This month only", chosen)}${option("2", "2 months", chosen)}${option("3", "3 months", chosen)}${option("6", "6 months", chosen)}${option("12", "12 months", chosen)}"
-}
-
-/// `2026-12` as `Dec 2026`, for the head of a column.
-fn period_head(period: str) -> str {
-    if period.len() != 7 { return period_text(period) }
-    let m = month_number(period) ?? { return period.clone() }
-    "${MONTHS[m][0..3]} ${period[0..4]}"
-}
 
 fn statement_title(r: invoice.Report) -> str {
     for (name, title) in TABS { if name == r.name() { return title.clone() } }
@@ -333,22 +298,26 @@ fn percent_text(now: decimal.Decimal, before: decimal.Decimal) -> str {
 fn App.statement_view(app: App, s: Shown, r: invoice.Report) -> str {
     let t = app.shown_statement(s, r)
     let title = statement_title(r)
-    if t.rows.is_empty() { return empty("Nothing to show", "", "") }
+    if t.rows.is_empty() { return "${s.tools_alone()}${empty("Nothing to show", "", "")}" }
     let n = t.periods.len()
     let moment = r is .Balance
     let split = r is .Profit && s.how.by is .Some(_)
     let totals = n > 1 && !moment
     let head = "<th scope=\"col\"><span class=\"unseen\">Account</span></th>"
-    for p in t.periods { head.push("<th scope=\"col\" class=\"number\">${if split { esc(p) } else { period_head(p) }}</th>") }
+    for p in t.periods { head.push("<th scope=\"col\" class=\"number\">${if split { esc(p) } else { period_short(p) }}</th>") }
     if n > 1 && !split { head.push("<th scope=\"col\" class=\"number\">Change</th>") }
     if totals { head.push("<th scope=\"col\" class=\"number\">Total</th>") }
     let rows = ""
+    let folded = false
     for row in t.rows {
         let look: str = match row.weight { .Heading => "heading", .Item => "item", .Total => "total", .Result => "result" }
         if row.weight is .Heading {
-            rows.push("<tr class=\"heading\"><th scope=\"rowgroup\" colspan=\"${n + 1 + if n > 1 && !split { 1 } else { 0 } + if totals { 1 } else { 0 }}\">${esc(row.name)}</th></tr>")
+            folded = s.part.is_empty() && s.how.folded.contains(row.name)
+            let name = if s.part.is_empty() { "<button type=\"button\" data-on=\"reports.fold\" data-key=\"${esc(row.name)}\" aria-expanded=\"${!folded}\">${icon("chevron-down")}${esc(row.name)}</button>" } else { esc(row.name) }
+            rows.push("<tr class=\"heading\"><th scope=\"rowgroup\" colspan=\"${n + 1 + if n > 1 && !split { 1 } else { 0 } + if totals { 1 } else { 0 }}\">$name</th></tr>")
             continue
         }
+        if folded && row.weight is .Item { continue }
         // The books of a period have the balance at its end too. All time has no end but today.
         let from: str = if split { s.period.clone() } else if (moment || r is .Cash && row.weight is .Result) && t.periods[n - 1].len() == 10 { "" } else { t.periods[n - 1].clone() }
         let earned = row.account.starts_with(invoice.BookAccount.Sales.name()) || row.account.starts_with(invoice.BookAccount.Refunds.name()) || row.account.starts_with(invoice.BookAccount.Income.name())
@@ -364,7 +333,7 @@ fn App.statement_view(app: App, s: Shown, r: invoice.Report) -> str {
     let when_text = if moment { "At the end of ${if s.period.is_empty() { "today" } else { day_text(last) }}" } else { period_text(s.period) }
     let how: str = if app.ledger.basis is .Accrual { "Sales and expenses count when invoiced" } else { "Sales and expenses count when paid" }
     let early = when(!s.period.is_empty() && !(std.text.cmp(last, app.today) is .Less), " This period isn't over yet.")
-    "<section class=\"panel statement\" aria-labelledby=\"statement${s.part}\"><header><div><h2 id=\"statement${s.part}\">$title</h2><p>$when_text, in ${esc(s.currency)}. ${when(!s.only.is_empty(), "${esc(s.only_text())} ")}$how.$early</p></div></header><div class=\"table-wrap\"><table><thead><tr>$head</tr></thead><tbody>$rows</tbody></table></div></section>"
+    "<section class=\"panel statement\" aria-labelledby=\"statement${s.part}\"><header><div><h2 id=\"statement${s.part}\">$title</h2><p>$when_text, in ${esc(s.currency)}. ${when(!s.only.is_empty(), "${esc(s.only_text())} ")}$how.$early</p></div>${s.tools}</header><div class=\"table-wrap${when(t.periods.len() < 7, " slim")}\"><table><thead><tr>$head</tr></thead><tbody>$rows</tbody></table></div></section>"
 }
 
 fn App.aging_view(app: App, s: Shown) -> str {
@@ -401,13 +370,6 @@ fn App.aging_view(app: App, s: Shown) -> str {
     "<section class=\"panel aging\" aria-labelledby=\"aging${s.part}\"><header><h2 id=\"aging${s.part}\">$title</h2><strong class=\"number\">${esc(invoice.format_money(s.currency, a.total))}</strong></header><ul class=\"ages\">$bars</ul><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\"><span class=\"unseen\">Name</span></th>$head<th scope=\"col\" class=\"number\">Total</th></tr></thead>$rows<tfoot><tr><th scope=\"row\">Total</th>$foot<td class=\"number\">${statement_amount(s.currency, a.total)}</td></tr></tfoot></table></div></section>"
 }
 
-/// The period to compare one with: the month or the year before, or "" for all time.
-fn period_before(period: str) -> str {
-    if period.is_empty() { return "" }
-    let two = invoice.periods_ending(period, 2)
-    if two.len() == 2 { two[0].clone() } else { "" }
-}
-
 fn App.trends_view(app: App, s: Shown) -> str { "${app.flow_view(s, .Earned)}${app.flow_view(s, .Spent)}" }
 
 /// What came in or went out: twelve months of it, what it was, and what's different from the period before.
@@ -416,7 +378,7 @@ fn App.flow_view(app: App, s: Shown, flow: invoice.Flow) -> str {
     let now = s.books.flows(flow, s.currency, s.period)
     let before = period_before(s.period)
     let was = if before.is_empty() { invoice.Flows {} } else { s.books.flows(flow, s.currency, before) }
-    let last: str = if s.period.len() == 4 { "${s.period}-12" } else if s.period.is_empty() { app.today[0..7].clone() } else { s.period.clone() }
+    let last = last_month(s.period, app.today)
     let months = invoice.months_ending("$last-01", SPENT_MONTHS)
     let title: str = if earned { "Earned" } else { "Spent" }
     let id: str = if earned { "earned" } else { "spent" }
@@ -433,19 +395,24 @@ fn App.flow_view(app: App, s: Shown, flow: invoice.Flow) -> str {
     let sort: str = if !compares { "largest" } else if earned { s.how.earned } else { s.how.spent }
     let options: Vec<(str, str)> = [o.clone() for o in RANKINGS]
     out.push("<div class=\"ranking\"><h3>${if s.part.is_empty() || sort == "largest" { "Highlights" } else if sort == "growing" { "What grew" } else { "What shrank" }}</h3>${when(compares && s.part.is_empty(), segments("reports.$id", "Which to list for ${std.text.lower(title)}", options, sort))}</div><div class=\"went three\">")
-    out.push(ranked(s, flow, .Kind, if earned { "What it was" } else { "Categories" }, sort, now.kinds, was.kinds, now.total))
-    out.push(ranked(s, flow, .Party, if earned { "Clients" } else { "Who it went to" }, sort, now.parties, was.parties, now.total))
-    out.push("${app.top_entries(s, flow)}</div></section>")
+    out.push(ranked(s, flow, .Kind, if earned { "What it was" } else { "Categories" }, sort, now.kinds, was.kinds, now.total, LISTED))
+    out.push(ranked(s, flow, .Party, if earned { "Clients" } else { "Who it went to" }, sort, now.parties, was.parties, now.total, LISTED))
+    out.push("${app.top_entries(s, flow, TOP)}</div></section>")
     out
 }
 
+/// The most categories or names that a report lists.
+const LISTED: u64 = 50
+
 /// The largest, or else those that grew or shrank the most. Each leads to its own page.
-fn ranked(s: Shown, flow: invoice.Flow, side: invoice.Side, title: str, sort: str, now: [invoice.Share], was: [invoice.Share], total: decimal.Decimal) -> str {
-    if sort == "largest" { return linked_shares(s, flow, side, title, now, total) }
+fn ranked(s: Shown, flow: invoice.Flow, side: invoice.Side, title: str, sort: str, now: [invoice.Share], was: [invoice.Share], total: decimal.Decimal, most: u64) -> str {
+    if sort == "largest" { return linked_shares(s, flow, side, title, now[0..std.num.min(now.len(), most)], total) }
     let up = sort == "growing"
     let rows = ""
+    let count: u64 = 0
     for c in invoice.shifts(now, was) {
-        if c.by().is_positive() != up { continue }
+        if c.by().is_positive() != up || count == most { continue }
+        count += 1
         let part: str = if c.before.is_zero() { "New" } else if c.now.is_zero() { "Gone" } else { percent_text(c.now, c.before) }
         rows.push("<li><div><span>${focus_link(flow, side, c.name, s.period, s.currency, s.only)}</span><small>$part</small><b>${when(up, "+")}${esc(invoice.format_money(s.currency, c.by()))}</b></div></li>")
     }
@@ -456,11 +423,11 @@ fn ranked(s: Shown, flow: invoice.Flow, side: invoice.Side, title: str, sort: st
 const TOP: u64 = 6
 
 /// The largest single entries, each of which leads to its document.
-fn App.top_entries(app: App, s: Shown, flow: invoice.Flow) -> str {
+fn App.top_entries(app: App, s: Shown, flow: invoice.Flow, most: u64) -> str {
     let all = s.books.moves(flow, s.currency, s.period)
     all.sort_by { a, b => decimal.Decimal.cmp(b.amount, a.amount) }
     let rows = ""
-    for i in 0..std.num.min(all.len(), TOP) {
+    for i in 0..std.num.min(all.len(), most) {
         let p = s.books.postings[all[i].at]
         let name = esc(if p.about.party.is_empty() { p.title() } else { p.about.party.clone() })
         let link = if app.is_there(p.about) { "<a href=\"${esc(address_of(p.about))}\">$name</a>" } else { name }
@@ -477,19 +444,15 @@ fn App.focus_view(app: App, s: Shown, f: Focus) -> str {
     let now = one.flows(f.flow, s.currency, s.period)
     let before = period_before(s.period)
     let was = if before.is_empty() { invoice.Flows {} } else { one.flows(f.flow, s.currency, before) }
-    let last: str = if s.period.len() == 4 { "${s.period}-12" } else if s.period.is_empty() { app.today[0..7].clone() } else { s.period.clone() }
+    let last = last_month(s.period, app.today)
     let months = invoice.months_ending("$last-01", SPENT_MONTHS)
     let sums = one.flow_by_month(f.flow, s.currency, months)
     let year = decimal.Decimal.ZERO
     for x in sums { year = year.saturating_add(x) }
     let what: str = if f.side is .Kind { if earned { "Earned as this" } else { "Spent on this" } } else if earned { "Earned from them" } else { "Spent with them" }
     let compared: str = if before.is_empty() { "" } else if was.total.is_zero() { "Nothing in ${period_text(before)}" } else { change_sentence(now.total, was.total, s.currency, before) }
-    let everything: str = s.only.clone()
-    push_part(mut everything, "period", if s.period.is_empty() { "all" } else { s.period })
-    push_part(mut everything, "currency", s.currency)
     let id: str = if earned { "earned" } else { "spent" }
-    let back = "<p class=\"back\"><a class=\"button ghost xs\" href=\"/reports${esc(everything)}\">${icon("arrow-left")}Everything earned and spent</a></p>"
-    let out = "${when(s.part.is_empty(), back)}<section class=\"panel flow $id\" aria-labelledby=\"focus${s.part}\"><header><div><h2 id=\"focus${s.part}\">${esc(f.name)}</h2><p>$what ${if s.period.is_empty() { "in all" } else { "in ${period_text(s.period)}" }}.${when(!compared.is_empty(), " $compared.")}${when(!s.only.is_empty(), " ${esc(s.only_text())}")}</p></div><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong></header>"
+    let out = "<section class=\"panel flow $id\" aria-labelledby=\"focus${s.part}\"><header><div><h2 id=\"focus${s.part}\">${esc(f.name)}</h2><p>$what ${if s.period.is_empty() { "in all" } else { "in ${period_text(s.period)}" }}.${when(!compared.is_empty(), " $compared.")}${when(!s.only.is_empty(), " ${esc(s.only_text())}")}</p></div><strong class=\"number\">${esc(invoice.format_money(s.currency, now.total))}</strong></header>"
     out.push(month_bars(s.currency, months, sums, s.period, "reports.month", "${esc(f.name)} in each month"))
     out.push("<dl class=\"cards\">${card("", "12 months to ${month_text(last)}", s.currency, year, "")}${card("", "All time", s.currency, one.flows(f.flow, s.currency, "").total, "")}")
     // An adjustment, such as payroll, is with nobody, so there's nothing that could be owed.
@@ -498,6 +461,7 @@ fn App.focus_view(app: App, s: Shown, f: Focus) -> str {
         let owed = app.books(.Accrual).open_with(f.name, if earned { .Receivable } else { .Payable }, s.currency)
         let query: str = ""
         if earned { push_part(mut query, "query", f.name) } else {
+            push_part(mut query, "show", "all")
             push_part(mut query, "period", "all")
             push_part(mut query, "currency", s.currency)
             push_part(mut query, "vendor", f.name)
@@ -509,7 +473,7 @@ fn App.focus_view(app: App, s: Shown, f: Focus) -> str {
     let list = if other is .Kind { now.kinds } else { now.parties }
     let old = if other is .Kind { was.kinds } else { was.parties }
     let heading: str = if other is .Kind { if earned { "What it was" } else { "Categories" } } else if earned { "Clients" } else { "Who it went to" }
-    if !list.is_empty() || !old.is_empty() { out.push("<div class=\"went\">${ranked(s, f.flow, other, heading, "largest", list, old, now.total)}${when(!old.is_empty(), changes(s, f.flow, other, list, old))}</div>") }
+    if !list.is_empty() || !old.is_empty() { out.push("<div class=\"went\">${ranked(s, f.flow, other, heading, "largest", list, old, now.total, LISTED)}${when(!old.is_empty(), changes(s, f.flow, other, list, old))}</div>") }
     "$out</section>${app.moves_view(s, one, f)}"
 }
 

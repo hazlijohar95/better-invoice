@@ -88,9 +88,10 @@ test "a report is saved with its settings, joined by another, and shown for any 
     let s = sent_preset(app)?
     assert s.record.kind is .Report && s.record.parts == ["show=profit&span=1"]
     tell(mut app, "preset.saved", "open", std.json.encode(s.record))
+    tell(mut app, "go", (asked(app, "go") ?? { return assert false }).key, "")
     let key = "local/${s.record.id}"
     assert app.reporting.saved == key && app.view().contains("Board pack") && app.view().contains("id=\"statement-0\"") && app.address().contains("saved=")
-    tell(mut app, "reports.tab", "", "owed")
+    tell(mut app, "go", "/statements?show=owed", "")
     assert app.reporting.saved.is_empty()
     tell(mut app, "preset.keep", "", "")
     tell(mut app, "preset.into", "", key)
@@ -98,13 +99,14 @@ test "a report is saved with its settings, joined by another, and shown for any 
     let two = sent_preset(app)?
     assert two.from == .Some(s.record.revision) && two.record.parts.len() == 2 && two.record.name == "Board pack"
     tell(mut app, "preset.saved", "open", std.json.encode(two.record))
+    tell(mut app, "go", (asked(app, "go") ?? { return assert false }).key, "")
     let page = app.view()
     assert page.contains("id=\"statement-0\"") && page.contains("id=\"aging-1\"")
     tell(mut app, "reports.export", "", "")
     let file = asked(app, "text") ?? { return assert false }
     assert file.tag.starts_with("board-pack-2026-12-usd") && file.value.starts_with("Profit and loss\r\n") && file.value.contains("\r\n\r\nOwed to you\r\n")
     // The other month, with the same settings.
-    tell(mut app, "books.period", "", "2026-11")
+    tell(mut app, "period", "2026-11", "")
     assert app.view().contains("November 2026") && app.reporting.saved == key
     tell(mut app, "preset.up", "$key/1", "")
     let turned = sent_preset(app)?.record.parts.clone()
@@ -122,7 +124,10 @@ test "a saved report has the same figures as the report by itself" {
     let page = whole.view()
     for i in 0..parts.len() {
         let one = keeping("/reports?${parts[i]}&period=2026-12", [])
-        let table = one.report_view(one.shown_books(one.reporting.clone()))
+        let shown = one.shown_books(one.reporting.clone())
+        // By itself its headings can be folded, which isn't a figure.
+        shown.part = "x"
+        let table = one.report_view(shown)
         let at = table.find("<tbody>") ?? { continue }
         let end = table.find("</tbody>") ?? { return assert false }
         assert page.contains(table[at..end])

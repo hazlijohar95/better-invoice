@@ -508,7 +508,7 @@ test "a list that was asked for before logging out is ignored" {
 }
 
 test "a long table comes in pages" {
-    let app = started("/invoices", false)
+    let app = started("/invoices?view=list", false)
     let rows: Vec<str> = []
     for i in 0..120 {
         rows.push(std.json.encode(invoice.Record { id: "i$i", storage: .Local, invoice_fields: new_invoice("2026-10-05"), created_at: i.to_i64() }))
@@ -522,7 +522,7 @@ test "a long table comes in pages" {
 }
 
 fn with_one(account: bool) -> App {
-    let app = started("/invoices", account)
+    let app = started("/invoices?view=list", account)
     let record = invoice.Record { id: "x", storage: .Local, invoice_fields: new_invoice("2026-10-05"), created_at: 5, created_day: "2026-10-05" }
     tell(mut app, "local", "", std.json.encode(record))
     app
@@ -587,7 +587,7 @@ test "a quote has numbers of its own, and becomes an invoice that refers to it" 
     inv.invoice_details.prefix = "Quote QUO-"
     inv.extensions = "{\"com.example.crm\":{\"deal\":7}}"
     tell(mut app, "local", "", std.json.encode(invoice.Record { id: "q", storage: .Local, invoice_fields: move inv, created_at: 5 }))
-    tell(mut app, "go", "/invoices", "")
+    tell(mut app, "go", "/invoices?view=list", "")
     assert app.view().contains("Turn into invoice")
     for (name, value, shown) in [("kind", "credit", false), ("kind", "quote", true), ("status", "accepted", false), ("status", "open", true), ("clear", "", true)] {
         tell(mut app, "filter", name, value)
@@ -721,14 +721,16 @@ test "what's chosen on a screen is in its address" {
     tell(mut app, "go", "/invoices?status=<b>&sort=items&from=soon", "")
     assert app.filter.status.is_empty() && app.filter.sort == "created" && app.filter.from.is_empty()
 
-    tell(mut app, "go", "/dashboard?months=12&currency=EUR", "")
-    assert app.months == 12 && app.currency == "EUR"
+    tell(mut app, "go", "/invoices?view=summary&months=12", "")
+    assert app.months == 12 && app.address() == "/invoices?view=summary&months=12"
     tell(mut app, "months", "", "6")
-    assert (asked(app, "replace") ?? { return assert false }).key == "/dashboard?currency=EUR"
+    assert (asked(app, "replace") ?? { return assert false }).key == "/invoices?view=summary"
+    tell(mut app, "go", "/dashboard?period=2026-11&currency=EUR", "")
+    assert app.currency == "EUR" && app.address() == "/dashboard?period=2026-11&currency=EUR"
     tell(mut app, "go", "/books?period=all&account=Sales", "")
     assert app.ledger.period == .Some("") && app.ledger.account == "Sales" && app.address() == "/books?period=all&account=Sales"
     tell(mut app, "go", "/expenses?period=2026-11&category=Rent", "")
-    assert app.address() == "/expenses?period=2026-11&category=Rent"
+    assert app.address() == "/expenses?period=2026-11&show=all&category=Rent"
 }
 
 test "where an invoice is kept is only said when it isn't in the account" {
@@ -787,11 +789,11 @@ test "the app has a screen at every address it's served at" {
         if !screen.ends_with("*") { assert !(route_of(screen) is .Missing) }
     }
     // It's served at all of the others too, or a reload there finds nothing.
-    for address in ["/expenses/new", "/expenses/local/a", "/books/adjustments/new", "/books/adjustments/server/a", "/vault/file/local/a", "/settings/keys", "/edit/local/a", "/i/abc"] {
+    for address in ["/expenses/new", "/expenses/local/a", "/books/adjustments/new", "/books/adjustments/server/a", "/vault/file/local/a", "/connections/keys", "/settings/data", "/figures/cash", "/edit/local/a", "/i/abc"] {
         assert !(route_of(address) is .Missing)
         assert std.slice.any(invoice.SCREENS, { s => s.ends_with("/*") && address.starts_with(s[0..s.len() - 1]) })
     }
-    for (path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
+    for (_, path, _, _) in PLACES { assert std.slice.find_index(invoice.SCREENS, { s => s == path }) is .Some(_) }
 }
 
 test "the theme shows what the page has, and changes it" {
@@ -1244,7 +1246,7 @@ test "initials are whole letters" {
 test "the search finds screens, invoices and documents, and the arrow keys go round" {
     let app = with_papers("/dashboard")
     tell(mut app, "search", "", "")
-    assert app.prompt.dialog is .Search && app.view().contains("aria-selected=\"true\" data-on=\"search.open\" data-key=\"/dashboard\"")
+    assert app.prompt.dialog is .Search && app.view().contains("aria-selected=\"true\" data-on=\"search.open\" data-key=\"/checklist\"")
     tell(mut app, "search.up", "", "")
     let last = app.hits().len() - 1
     assert app.prompt.page == last
@@ -1721,17 +1723,28 @@ fn with_books(records: [invoice.Record]) -> App {
 test "the books open on the latest month, and count sales by invoice or by payment" {
     let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid, day: "2026-11-02" }]), booked("2", "2027-02-01", [])])
     // Not the one in February, which is yet to come.
-    assert app.view().contains("<option value=\"2026-11\" selected>November 2026</option>") && app.view().contains("Payment of ") && !app.view().contains("Tax payable: VAT</td>")
+    assert app.view().contains("data-key=\"2026-11\" aria-pressed=\"true\"") && app.view().contains("Payment of ") && !app.view().contains("Tax payable: VAT</td>")
     tell(mut app, "books.basis", "", "cash")
     assert (asked(app, "remember") ?? { return assert false }).key == "books-basis" && app.view().contains("Tax payable: VAT</td>")
-    tell(mut app, "books.period", "", "2026")
+    tell(mut app, "period", "2026", "")
     tell(mut app, "books.recalled", "", "accrual")
     assert app.view().split("<tbody data-id=").len() == 3
     // Choosing an account shows its entries, and choosing it again shows them all.
     tell(mut app, "books.account", "Sales", "")
-    assert app.view().contains("aria-pressed=\"true\">Sales") && app.view().contains("Entries in Sales") && app.view().split("<tbody data-id=").len() == 2
+    assert app.view().contains("aria-pressed=\"true\"><span>Sales") && app.view().contains("<small>1 entry</small>") && app.view().split("<tr data-id=").len() == 2
     tell(mut app, "books.account", "Sales", "")
     assert app.view().split("<tbody data-id=").len() == 3
+}
+
+test "an account shows what was in it after each entry" {
+    let app = with_books([booked("1", "2026-10-05", [invoice.Event { id: "p", act: .Paid, day: "2026-10-09", amount: .Some(dec("30")) }, invoice.Event { id: "q", act: .Paid, day: "2026-10-20", amount: .Some(dec("50")) }]), booked("2", "2026-11-01", [invoice.Event { id: "p", act: .Paid, day: "2026-11-02" }])])
+    tell(mut app, "go", "/books?period=2026-10&account=Bank", "")
+    let page = app.view()
+    // Newest first, and nothing from the month after.
+    assert page.contains("<td class=\"number\">50.00</td><td class=\"number\">80.00</td>") && page.contains("<td class=\"number\">30.00</td><td class=\"number\">30.00</td>") && !page.contains("190.00")
+    // What's earned is on the credit side, which isn't less than nothing.
+    tell(mut app, "go", "/books?period=2026-11&account=Sales", "")
+    assert app.view().contains("<td class=\"number\">100.00</td><td class=\"number\">200.00</td>")
 }
 
 test "the books are handed over as a file" {
